@@ -272,7 +272,12 @@ async def test_url_edges_refused(google: Google, url: str, why: str) -> None:
     assert google.requests == []
 
 
-@pytest.mark.parametrize("url", ["http://site.example/", PAGE + "a" * (2048 - len(PAGE))])
+#: Хвост адреса в 2048 байт — без длинных повторов одной буквы: адрес уходит в журнал httpx, а
+#: 64 «a» подряд — тестовый секрет других тестов, и страж исполнения судит такой журнал утечкой.
+LONG_TAIL = ("0123456789" * 205)[: 2048 - len(PAGE)]
+
+
+@pytest.mark.parametrize("url", ["http://site.example/", PAGE + LONG_TAIL])
 async def test_url_edges_accepted(google: Google, url: str) -> None:
     """`http` и адрес ровно в 2048 байт — замер идёт."""
     assert (await measured(url)).url == url

@@ -64,7 +64,8 @@ class Outcome(StrEnum):
 
 
 class Kind(StrEnum):
-    """Вид отказа «не измерена»."""
+    """Вид отказа «не измерена»; два последних пишет этап — замера без запроса: ключа нет, предел
+    этапа. Список — целиком в проверке колонки вида строки скорости."""
 
     NETWORK = "network"
     TOO_BIG = "too_big"
@@ -74,6 +75,8 @@ class Kind(StrEnum):
     QUOTA_DAY = "quota_day"
     LIGHTHOUSE = "lighthouse"
     FORM = "form"
+    KEY_MISSING = "key_missing"
+    DEADLINE = "deadline"
 
 
 @dataclass(frozen=True, slots=True)

@@ -315,3 +315,20 @@ def test_strategies_refusal_names_every_stranger(
     monkeypatch.setenv("PSI_STRATEGIES", raw)
     with pytest.raises(ValueError, match=why):
         config.PsiSettings()
+
+
+def test_kinds_are_the_spec_list() -> None:
+    """Виды отказа — по спеке и по порядку: отказы замера, затем «ключа нет» и «предел этапа»,
+    которые пишет этап; проверка колонки вида в базе берёт этот список целиком."""
+    assert [kind.value for kind in Kind] == [
+        "network",
+        "too_big",
+        "api",
+        "key",
+        "quota",
+        "quota_day",
+        "lighthouse",
+        "form",
+        "key_missing",
+        "deadline",
+    ]

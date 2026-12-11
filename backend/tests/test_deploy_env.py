@@ -46,6 +46,7 @@ OWNER = [
     "AUDIT_PARALLEL_DEFAULT",
     "AUDIT_PARALLEL_MAX",
     "CRAWL_ECONOMY_PAUSE_SECONDS",
+    "CRAWL_PAGE_HREFS_MAX",
 ]
 DEPLOY = ["BACKEND_IMAGE", "WEB_IMAGE"]
 #: Имена файла сервера, которые читает только скрипт, не compose.

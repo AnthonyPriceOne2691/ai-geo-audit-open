@@ -18,7 +18,7 @@ from pydantic import Field, ValidationInfo, field_validator
 from pydantic_settings import SettingsConfigDict
 
 from ai_geo_audit.config._base import Settings
-from ai_geo_audit.config.domains import CrawlSettings
+from ai_geo_audit.config.crawl import CrawlSettings, hrefs_max
 
 #: Целое больше нуля — только ASCII-цифры: `int()` взял бы и знак, и подчёркивание, и цифры других
 #: письменностей.
@@ -120,6 +120,7 @@ _READ: dict[str, Callable[[str], int | tuple[int, ...]]] = {
     "competitors_max": number,
     "parallel_max": number,
     "parallel_default": number,
+    "page_hrefs_max": hrefs_max,
 }
 NumberField = Literal[
     "page_limit_default",
@@ -136,12 +137,13 @@ def need(settings: AuditSettings, field: Literal["page_limits"]) -> tuple[int, .
 def need(settings: AuditSettings, field: NumberField) -> int: ...
 @overload
 def need(settings: CrawlSettings, field: Literal["economy_pause_seconds"]) -> float: ...
+@overload
+def need(settings: CrawlSettings, field: Literal["page_hrefs_max"]) -> int: ...
 def need(settings: Settings, field: str) -> object:
     """Значение ключа в момент вызова, разобранное; не задан — `NotSetError` «не задан `<ключ>`».
     Читатель зовёт `need` там, где значение нужно: модульных копий значений нет."""
     value = getattr(settings, field)
     if value is None:
         raise NotSetError(f"не задан `{type(settings).model_fields[field].validation_alias}`")
-    if isinstance(settings, AuditSettings):
-        return _READ[field](value)
-    return value
+    read = _READ.get(field)
+    return value if read is None else read(value)

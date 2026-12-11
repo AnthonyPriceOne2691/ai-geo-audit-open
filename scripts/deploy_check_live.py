@@ -53,6 +53,7 @@ OWNER = (
     "AUDIT_PARALLEL_DEFAULT",
     "AUDIT_PARALLEL_MAX",
     "CRAWL_ECONOMY_PAUSE_SECONDS",
+    "CRAWL_PAGE_HREFS_MAX",
 )
 #: Порт, что вымышленный чужой стек объявляет строкой портов, — из окружения.
 DECLARED = "NB_DECLARED_PORT"

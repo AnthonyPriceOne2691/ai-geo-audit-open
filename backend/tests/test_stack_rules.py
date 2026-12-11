@@ -262,7 +262,7 @@ WORKER = {
         "DATABASE_URL": "${WORKER_DATABASE_URL:?адрес базы}",
         "REDIS_URL": "${WORKER_REDIS_URL:?адрес очереди}",
         "KEYS_MASTER_KEY_FILE": "/run/secrets/master_key",
-        **keys(*WORKER_KEYS, params_sample.PAUSE),
+        **keys(*WORKER_KEYS, params_sample.PAUSE, params_sample.HREFS),
     },
     "secrets": [{"source": "master_key", "target": "/run/secrets/master_key"}],
     "healthcheck": {"test": ["CMD", "python", "-m", "ai_geo_audit.worker.health"]},

@@ -63,6 +63,11 @@ SPOILS = [
         sr.Violation("required-vars", "worker", params_sample.PAUSE, UNLISTED),
     ),
     (
+        "worker-без-предела-ссылок",
+        drop("worker", params_sample.HREFS),
+        sr.Violation("required-vars", "worker", params_sample.HREFS, UNLISTED),
+    ),
+    (
         "ключ-api-у-worker",
         put(env("worker"), "AUDIT_PAGE_LIMITS", "${AUDIT_PAGE_LIMITS:-}"),
         sr.Violation("foreign-secret", "worker", "AUDIT_PAGE_LIMITS", FOREIGN),

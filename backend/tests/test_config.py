@@ -83,6 +83,7 @@ CASES = [
     ("CRAWL_SITEMAP_MAX_FILES", "50", config.CrawlSettings, "sitemap_max_files", 50),
     ("CRAWL_SITEMAP_MAX_URLS", "75000", config.CrawlSettings, "sitemap_max_urls", 75000),
     ("CRAWL_SITEMAP_SECONDS", "120", config.CrawlSettings, "sitemap_seconds", 120),
+    ("CRAWL_PAGE_HREFS_MAX", "12", config.CrawlSettings, "page_hrefs_max", None),
     # Ключи параметров аудита — строкой как есть; значения из наборов `params_sample`, согласные со
     # связями набора `ONE`, что ставит автофикстура (умолчание среди вариантов, не выше предела).
     *(

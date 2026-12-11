@@ -37,8 +37,9 @@ AUDIT_KEYS = (
     COPIES_KEY,
     GROWTH_KEY,
 )
-#: Числа блока «сервер», что поиск не ищет: параметры аудита и пауза экономного обхода worker.
-NUMBER_KEYS = (*AUDIT_KEYS, "CRAWL_ECONOMY_PAUSE_SECONDS")
+#: Числа блока «сервер», что поиск не ищет: параметры аудита, пауза экономного обхода и предел
+#: разных `href` страницы worker.
+NUMBER_KEYS = (*AUDIT_KEYS, "CRAWL_ECONOMY_PAUSE_SECONDS", "CRAWL_PAGE_HREFS_MAX")
 DIGITS_RE = re.compile(r"[0-9]+")
 #: Предел памяти compose: число байт или с единицей.
 LIMIT_RE = re.compile(r"([0-9]+)([kmg]?)b?")

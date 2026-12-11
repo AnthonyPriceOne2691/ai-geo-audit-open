@@ -58,7 +58,7 @@ python3 -I deploy/deploy.py last
    `WEB_ADDRESS`, `NEIGHBOR_HEALTH_URLS`, `ALERT_TELEGRAM_BOT_TOKEN`, `ALERT_TELEGRAM_CHAT_ID`,
    `AUDIT_PAGE_LIMITS`, `AUDIT_PAGE_LIMIT_DEFAULT`, `AUDIT_PRIORITY_PAGES_MAX`,
    `AUDIT_COMPETITORS_MAX`, `AUDIT_PARALLEL_DEFAULT`, `AUDIT_PARALLEL_MAX`,
-   `CRAWL_ECONOMY_PAUSE_SECONDS`.
+   `CRAWL_ECONOMY_PAUSE_SECONDS`, `CRAWL_PAGE_HREFS_MAX`.
    Файл с правами 600 кладёт сам владелец из своего терминала —
    `scp -p <файл> <сервер>:<каталог входящих>/`; сессии его каталог секретов не читают.
    Затем, по его слову, ведущая запускает `put-secret` с путём к файлу: строки имён в файле
@@ -71,9 +71,9 @@ python3 -I deploy/deploy.py last
    - Ключи параметров аудита — значения у владельца, в репозитории их нет: без своего ключа api
      и worker в бою не стартуют и называют его. Копий worker — столько, сколько
      `AUDIT_PARALLEL_DEFAULT`: `up` пишет из него наложение копий. Пауза экономного режима
-     `CRAWL_ECONOMY_PAUSE_SECONDS` — так же: значение у владельца, без неё worker в бою не
-     стартует.
-   - На сервере, где `env-init` прошёл до ключей параметров аудита и паузы, их строк в файле
+     `CRAWL_ECONOMY_PAUSE_SECONDS` и предел разных `href` страницы `CRAWL_PAGE_HREFS_MAX` — так
+     же: значение у владельца, без них worker в бою не стартует.
+   - На сервере, где `env-init` прошёл до ключей параметров аудита и обхода, их строк в файле
      нет, и `put-secret` такие имена не вносит. Сначала их дописывают заглушками — команда ниже,
      — затем значения вносит `put-secret` файлом владельца. До того `check` называет их красной
      строкой, без значений.
@@ -81,7 +81,7 @@ python3 -I deploy/deploy.py last
      ```sh
      for name in AUDIT_PAGE_LIMITS AUDIT_PAGE_LIMIT_DEFAULT AUDIT_PRIORITY_PAGES_MAX \
        AUDIT_COMPETITORS_MAX AUDIT_PARALLEL_DEFAULT AUDIT_PARALLEL_MAX \
-       CRAWL_ECONOMY_PAUSE_SECONDS; do
+       CRAWL_ECONOMY_PAUSE_SECONDS CRAWL_PAGE_HREFS_MAX; do
        grep -q "^$name=" .env && continue
        [ -n "$(tail -c1 .env)" ] && echo >> .env
        echo "$name=CHANGE_ME" >> .env

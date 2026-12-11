@@ -704,19 +704,19 @@ def test_a900_each_process_names_only_its_own_keys(
     assert prod(monkeypatch, "migrate", **env | {"DATABASE_URL": DSN_MIGRATE}) == []
 
 
+@pytest.mark.parametrize("key", list(params_sample.CRAWL_FIELDS))
 def test_crawl_key_without_a_value_is_judged_by_the_same_rule(
-    monkeypatch: pytest.MonkeyPatch, master_key: str
+    monkeypatch: pytest.MonkeyPatch, master_key: str, key: str
 ) -> None:
     """Поле `CrawlSettings` без значения, чьё имя в списке процесса, — та же причина «не задан» с
-    именем ключа; судится `config.crawl` в момент вызова. Пауза экономного режима — ключ из списка
-    worker, без подмены списка в тесте."""
-    pause = "CRAWL_ECONOMY_PAUSE_SECONDS"
+    именем ключа; судится `config.crawl` в момент вызова, окружение то же. Пауза экономного режима
+    и предел разных `href` страницы — ключи из списка worker, без подмены списка в тесте."""
     env = full_env(master_key)
     assert prod(monkeypatch, "worker", **env) == []
-    empty = config.CrawlSettings.model_construct(economy_pause_seconds=None)
+    empty = config.crawl.model_copy(update={params_sample.CRAWL_FIELDS[key]: None})
     monkeypatch.setattr(config, "crawl", empty)
     given = prod(monkeypatch, "worker", **env)
-    assert (given, sc.UNSET) == ([sc.Problem(pause, sc.UNSET)], "не задан")
+    assert (given, sc.UNSET) == ([sc.Problem(key, sc.UNSET)], "не задан")
     assert prod(monkeypatch, "api", **env) == []
 
 

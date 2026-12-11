@@ -58,7 +58,8 @@ _CHAT_ID = re.compile(r"-?[0-9]+")
 
 #: Миграциям не нужен секрет входа, воркеру — тоже; адреса прокси и пара бота тревог (A192) нужны
 #: только api. Ключи параметров аудита — у читателей: api судит ввод аудита, worker берёт
-#: одновременные (A900); пауза экономного режима — только worker: её читает обход.
+#: одновременные (A900); пауза экономного режима и предел разных `href` страницы — только worker:
+#: их читает обход.
 _NEEDS: dict[Process, frozenset[str]] = {
     "api": frozenset(
         {
@@ -83,6 +84,7 @@ _NEEDS: dict[Process, frozenset[str]] = {
             "AUDIT_PARALLEL_DEFAULT",
             "AUDIT_PARALLEL_MAX",
             "CRAWL_ECONOMY_PAUSE_SECONDS",
+            "CRAWL_PAGE_HREFS_MAX",
         }
     ),
     "migrate": frozenset({"DATABASE_URL"}),

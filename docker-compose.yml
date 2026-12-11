@@ -157,6 +157,8 @@ services:
       AUDIT_PARALLEL_MAX: ${AUDIT_PARALLEL_MAX:-}
       # Пауза экономного режима — из файла сервера; пусто — старт worker откажет с именем ключа.
       CRAWL_ECONOMY_PAUSE_SECONDS: ${CRAWL_ECONOMY_PAUSE_SECONDS:-}
+      # Предел разных href страницы — так же.
+      CRAWL_PAGE_HREFS_MAX: ${CRAWL_PAGE_HREFS_MAX:-}
     secrets:
       - master_key
     healthcheck:

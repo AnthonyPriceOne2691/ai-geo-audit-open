@@ -150,6 +150,8 @@ AUDIT_PARAMS = {
     "AUDIT_PARALLEL_MAX": "6",
     # Пауза экономного обхода — условное число: без неё worker в бою не стартует.
     "CRAWL_ECONOMY_PAUSE_SECONDS": "0.45",
+    # Предел разных href страницы — условное число: без него worker в бою не стартует.
+    "CRAWL_PAGE_HREFS_MAX": "3046",
 }
 
 

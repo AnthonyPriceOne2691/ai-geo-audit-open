@@ -39,9 +39,9 @@ async def api(
         yield found
 
 
-async def test_a953_defaults_are_current_first_page_of_twenty(api: httpx.AsyncClient) -> None:
-    """A953: без параметров — `current`, страница 1, по 20; пустой список — `total` 0; числа
-    семи статусов — нулями; `actions` очереди пуст, `user_pause` — `true`."""
+async def test_a953_defaults_from_the_address_numbers(api: httpx.AsyncClient) -> None:
+    """A953: без параметров — `current` и умолчания из «Числа в адресе»; пустой список — `total`
+    0; числа семи статусов — нулями; `actions` очереди пуст, `user_pause` — `true`."""
     response = await api.get("/api/audits")
     body = response.json()
     assert (response.status_code, body["items"], body["total"]) == (200, [], 0)

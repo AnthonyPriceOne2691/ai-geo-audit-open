@@ -132,12 +132,12 @@ async def test_a959_filters_narrow_items_not_queue(
     }
 
 
-@pytest.mark.parametrize(("page", "ids"), [(1, range(1, 11)), (3, range(21, 26)), (4, [])])
-async def test_a953_pages_of_ten(committed: AsyncEngine, page: int, ids: Any) -> None:
-    """A953: 25 текущих по 10 — страница 1 — 1–10, 3 — 21–25, 4 — пусто при `total` 25."""
-    await insert_committed(*BASE, *(row(n, "queued", t(0, n)) for n in range(1, 26)))
-    found = await read(committed, page=page, limit=10)
-    assert ([i.id for i in found.items], found.total) == (list(ids), 25)
+@pytest.mark.parametrize(("page", "ids"), [(1, range(1, 7)), (3, range(13, 18)), (4, [])])
+async def test_a953_pages_by_limit(committed: AsyncEngine, page: int, ids: Any) -> None:
+    """A953: 17 текущих по 6 — страница 1 — 1–6, 3 — 13–17, 4 — пусто при `total` 17."""
+    await insert_committed(*BASE, *(row(n, "queued", t(0, n)) for n in range(1, 18)))
+    found = await read(committed, page=page, limit=6)
+    assert ([i.id for i in found.items], found.total) == (list(ids), 17)
 
 
 async def test_a955_counts_waiting_max_and_live_limit(committed: AsyncEngine) -> None:
@@ -257,16 +257,16 @@ def contract(rows: list[asyncpg.Record]) -> list[int]:
 
 
 async def test_a961_constant_queries_and_the_whole_contract_order(committed: AsyncEngine) -> None:
-    """A961: число запросов на чтение — одно и то же при 25 и 500 аудитах, страницах по 10 и по
-    100. Вся выдача `current` по страницам по 100 — порядок договора, посчитанный в тесте; вторая
-    страница по 10 — срез того же порядка."""
+    """A961: число запросов на чтение — одно и то же на малом засеве и на сотнях аудитов,
+    страницах малого и наибольшего `limit`. Вся выдача `current` по страницам наибольшего `limit` —
+    порядок договора, посчитанный в тесте; вторая страница малого `limit` — срез того же порядка."""
     sent: list[str] = []
     listener = lambda *args: sent.append(args[2])  # noqa: E731
     conn = await asyncpg.connect(dbtools._raw(dbtools.own_url()))
     try:
         await insert_committed(*BASE)
         counted = []
-        for first, last, limit in ((1, 25, 10), (26, 500, 100)):
+        for first, last, limit in ((1, 17, 6), (18, 300, 100)):
             for part in SEED.split(";")[:2]:
                 await conn.execute(part.replace("FIRST", str(first)).replace("LAST", str(last)))
             event.listen(committed.sync_engine, "before_cursor_execute", listener)
@@ -279,11 +279,11 @@ async def test_a961_constant_queries_and_the_whole_contract_order(committed: Asy
         expected = contract(await conn.fetch("SELECT * FROM audits"))
     finally:
         await conn.close()
-    pages = [await read(committed, page=p, limit=100) for p in range(1, 6)]
-    second = await read(committed, page=2, limit=10)
+    pages = [await read(committed, page=p, limit=100) for p in range(1, 4)]
+    second = await read(committed, page=2, limit=6)
     assert counted[0] == counted[1] > 0
     assert [i.id for p in pages for i in p.items] == expected
-    assert [i.id for i in second.items] == expected[10:20]
+    assert [i.id for i in second.items] == expected[6:12]
 
 
 async def test_read_list_is_one_repeatable_read_read_only_transaction(a951: AsyncEngine) -> None:

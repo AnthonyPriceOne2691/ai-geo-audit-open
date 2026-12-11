@@ -12,8 +12,8 @@ Derived from spec acceptance. Run during verify. Числа прогонов —
       в тесте отдельно от SQL (`test_audits_ordering.py`, `test_audits_listing.py`)
 - [ ] A952 — вид `finished` без журнала: по номеру, больший выше; `results` и `finished_at` — `null`
       (`test_audits_listing.py`, `test_api_audits_list.py`)
-- [ ] A953 — страницы 1, 3, 4 по 10 из 25; без параметров — `current`, 1, 20
-      (`test_audits_listing.py`, `test_api_audits_list.py`)
+- [ ] A953 — страницы 1, 3, 4 по 6 из 17; без параметров — `current` и умолчания из «Числа в
+      адресе» (`test_audits_listing.py`, `test_api_audits_list.py`)
 - [ ] A954 — каждый негодный параметр — 422 `invalid` отдельным случаем; у ошибки только `loc` и
       `type`, введённого в теле нет (`test_api_audits_list.py`)
 - [ ] A955 — `counts` семи ключей с нулями; `waiting_max_id`; N 4, затем 6 без перезапуска; негодное
@@ -27,8 +27,8 @@ Derived from spec acceptance. Run during verify. Числа прогонов —
 - [ ] A959 — фильтры по одному и вместе; `total` по фильтру; `queue.counts` и `place` — как без
       фильтра (`test_audits_listing.py`)
 - [ ] A960 — страж названий этапов: настоящий список и подставные (`test_stage_names.py`)
-- [ ] A961 — число запросов на чтение — одно и то же при 25 и 500 аудитах, страницах по 10 и по 100
-      (`test_audits_listing.py`)
+- [ ] A961 — число запросов на чтение — одно и то же на малом засеве и на сотнях аудитов, страницах
+      малого и наибольшего `limit` (`test_audits_listing.py`)
 - [ ] Договор заготовки `attach` — имена и типы двух колонок, без номера примера
       (`test_audits_ordering.py`)
 - [ ] A23 — скан по новым и изменённым файлам

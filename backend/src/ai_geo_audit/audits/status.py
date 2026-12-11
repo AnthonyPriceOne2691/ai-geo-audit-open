@@ -1,0 +1,141 @@
+"""Смена статуса аудита (Ч3.1б): таблица переходов и условная смена в транзакции вызывающего.
+
+Порядок спеки: `to` — один из семи статусов; `audit` — объект `Audit` этой сессии; пара — по
+таблице, до базы; вход в `ACTIVE` из статуса вне его — под `pg_try_advisory_xact_lock` ключа
+`AUDIT_START`, «такой же» — столбцами из базы, кроме самого аудита; условный UPDATE «если
+прежний», у повтора упавшего — со сбросом колонок (`RESETS`); статус и сброшенные колонки из базы
+— в объект: синхронизация сессии по умолчанию ставит объекту новый статус и тогда, когда
+UPDATE строки не нашёл (проба 2 шага 0). В «в работе» входят только из «в очереди» — захватом
+(Ч3.3а, [П]1): так держатся N и задача у аудита. Транзакция — вызывающего: здесь нет фиксации,
+отката и своей транзакции, ошибки базы не перехватываются (L9). Уровень — READ
+COMMITTED: под REPEATABLE READ поиск «такого же» не увидел бы зафиксированное после снимка (L296).
+"""
+
+from __future__ import annotations
+
+from typing import Final, NamedTuple
+
+from sqlalchemy import select, text, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ai_geo_audit.audits.domain import AuditRefusedError, display
+from ai_geo_audit.audits.models import ACTIVE, WORDS, Audit, AuditStatus
+from ai_geo_audit.storage import locks
+
+_S = AuditStatus
+#: Разрешённые переходы — 14 пар, по порядку таблицы спеки; из «готов» и «отменён» переходов нет.
+TRANSITIONS: Final[dict[AuditStatus, tuple[AuditStatus, ...]]] = {
+    _S.QUEUED: (_S.RUNNING, _S.PAUSED, _S.CANCELLED),
+    _S.RUNNING: (_S.QUEUED, _S.PAUSED, _S.REVIEW, _S.DONE, _S.CANCELLED, _S.FAILED),
+    _S.PAUSED: (_S.QUEUED, _S.CANCELLED),
+    _S.REVIEW: (_S.QUEUED, _S.CANCELLED),
+    _S.DONE: (),
+    _S.CANCELLED: (),
+    _S.FAILED: (_S.QUEUED,),
+}
+#: Пары, чей условный UPDATE сбрасывает колонки (Ч3.3а, [П]5): повтор упавшего — без времени
+#: первого захвата и причины; этап и номер задачи остаются — повтор продолжает с места, но срочных
+#: не обгоняет.
+RESETS: Final[dict[tuple[AuditStatus, AuditStatus], dict[str, None]]] = {
+    (_S.FAILED, _S.QUEUED): {"started_at": None, "reason": None},
+}
+NO_STATUS: Final = "статуса «{}» нет — статусы: " + ", ".join(AuditStatus)
+NOT_THIS_SESSION: Final = "аудит — объект этой сессии: загрузите его в ней"
+NOT_ALLOWED: Final = "переход «{0}» → «{1}» не разрешён: из «{0}» — {2}"
+FINAL: Final = "переход «{0}» → «{1}» не разрешён: из «{0}» переходов нет"
+CHANGED: Final = "статус сменён: аудит № {} — «{}»"
+NOT_CHANGED: Final = "статус не сменён: аудит № {} сейчас «{}» — перечитайте аудит"
+NOT_RETURNED: Final = (
+    "аудит № {} не возвращён: такой же аудит уже идёт: № {}, {}, {}"
+    " — дождитесь его конца или отмените его"
+)
+BUSY: Final = "аудиты сейчас пишет другая запись — повторите позже"
+_VALUES: Final = frozenset(AuditStatus)
+
+
+class Changed(NamedTuple):
+    """Исход смены: номер аудита, его статус из базы, слова исхода, записан ли."""
+
+    number: int
+    status: AuditStatus
+    words: str
+    written: bool
+
+
+async def change_status(session: AsyncSession, audit: object, to: object) -> Changed:
+    """Статус `audit` — `to` по порядку спеки, в транзакции вызывающего. Отказ —
+    `AuditRefusedError`: до запроса к базе, а «замок занят» — после запроса, который транзакцию
+    не срывает. Исход без записи — `written=False`; после исхода объект — со статусом из базы."""
+    target = _target(to)
+    if not isinstance(audit, Audit) or audit not in session:
+        raise AuditRefusedError(NOT_THIS_SESSION)
+    source = audit.status
+    _check_pair(source, target)
+    if target in ACTIVE and source not in ACTIVE:
+        same = await _same(session, audit)
+        if same is not None:
+            return await _outcome(session, audit, same, written=False)
+    query = (
+        update(Audit)
+        .where(Audit.id == audit.id, Audit.status == source)
+        .values(status=target, **RESETS.get((source, target), {}))
+        .returning(Audit.id)
+        .execution_options(synchronize_session=False)
+    )
+    written = (await session.execute(query)).first() is not None
+    reset = tuple(RESETS.get((source, target), {}))
+    return await _outcome(session, audit, None, written=written, reset=reset)
+
+
+def _target(to: object) -> AuditStatus:
+    if isinstance(to, str) and to in _VALUES:
+        return AuditStatus(to)
+    raise AuditRefusedError(NO_STATUS.format(to))
+
+
+def _check_pair(source: AuditStatus, target: AuditStatus) -> None:
+    """Пара «статус объекта → `to`» — из таблицы, иначе отказ с разрешёнными по таблице."""
+    allowed = TRANSITIONS[source]
+    if target in allowed:
+        return
+    if not allowed:
+        raise AuditRefusedError(FINAL.format(WORDS[source], WORDS[target]))
+    names = ", ".join(f"«{WORDS[status]}»" for status in allowed)
+    raise AuditRefusedError(NOT_ALLOWED.format(WORDS[source], WORDS[target], names))
+
+
+async def _same(session: AsyncSession, audit: Audit) -> str | None:
+    """Замок `AUDIT_START` без ожидания до конца транзакции вызывающего; занят — отказ. Такой же
+    незаконченный той же тройки, кроме самого аудита, — столбцами из базы: слова о нём."""
+    taken = text("SELECT pg_try_advisory_xact_lock(:key)")
+    if not (await session.execute(taken, {"key": locks.AUDIT_START})).scalar_one():
+        raise AuditRefusedError(BUSY)
+    query = select(Audit.id, Audit.status, Audit.domain).where(
+        Audit.domain == audit.domain,
+        Audit.language == audit.language,
+        Audit.country == audit.country,
+        Audit.status.in_(ACTIVE),
+        Audit.id != audit.id,
+    )
+    found = (await session.execute(query)).first()
+    if found is None:
+        return None
+    number, status, domain = found
+    return NOT_RETURNED.format(audit.id, number, WORDS[status], display(domain))
+
+
+async def _outcome(
+    session: AsyncSession,
+    audit: Audit,
+    words: str | None,
+    *,
+    written: bool,
+    reset: tuple[str, ...] = (),
+) -> Changed:
+    """Статус из базы — в объект, с ним — колонки, что сбросил UPDATE пары (`RESETS`):
+    иначе объект держал бы прежние время захвата и причину. Исход — со статусом из базы."""
+    await session.refresh(audit, ["status", *reset])
+    status = audit.status
+    if words is None:
+        words = (CHANGED if written else NOT_CHANGED).format(audit.id, WORDS[status])
+    return Changed(audit.id, status, words, written)

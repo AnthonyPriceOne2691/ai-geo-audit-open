@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.hypothesis/
+.coverage
+.coverage.*
+coverage.json
+coverage.json.head
+mutants/
+coverage.xml
+htmlcov/
+*.egg-info/
+
+# Node
+node_modules/
+frontend/dist/
+
+# Секреты и локальные настройки — не в git
+.env
+.env.*
+!.env.example
+# Журнал хода и замок скрипта выката на сервере (A183)
+.deploy/
+# Замок копии, файл группы сервера и вывод сценариев smoke (delivery/evals/smoke/run.sh)
+.smoke/
+.claude/settings.local.json
+.claude/worktrees/
+
+# Система
+.DS_Store
+
+# Фронт: следы инструментов (F4)
+*.tsbuildinfo
+frontend/coverage/
+# Песочница и отчёт порч TS — каталоги задаёт stryker.config.json: в корне, вне проверок фронта;
+# отчёт не на запасном пути гейта (reports/mutation/), прошлый прогон гейт не прочтёт (A386)
+/.stryker-tmp/
+/reports/stryker/

@@ -1,0 +1,87 @@
+# Боевые отличия поверх основного файла (A89) — накладываются при выкате:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+# Без наложения основной файл поднимается как прежде. Числа — оценка по замеру стека оракула
+# (decisions Ч1.5в, срез 0); пересчёт — по замеру под нагрузкой, к концу Части 5. Журнал —
+# journald с меткой сервиса: переживает пересоздание контейнера. Правила наложения —
+# `python -m ai_geo_audit.ops.stack_rules --prod` над слитым выводом обоих файлов.
+services:
+  # Предел соединений: пулы и движки без пула против него считает правило db-connections Части 3.
+  db:
+    command: ["postgres", "-c", "max_connections=50"]
+    mem_limit: 1g
+    cpus: 1.0
+    logging:
+      driver: journald
+      options:
+        tag: ai-geo-audit-db
+
+  # Потолок очереди без вытеснения: полная очередь отказывает в записи явно, а не теряет задачи.
+  # Та же строка, что в основном файле, флаги — после `-`: пароль по-прежнему на входе (A89).
+  redis:
+    command:
+      - sh
+      - -c
+      - |
+        exec redis-server - --maxmemory 100mb --maxmemory-policy noeviction <<EOF
+        requirepass $$REDIS_PASSWORD
+        EOF
+    mem_limit: 256m
+    cpus: 0.5
+    logging:
+      driver: journald
+      options:
+        tag: ai-geo-audit-redis
+
+  # Свои образы — из файла сервера по дайджесту, их пишет выкат: на сервере не собираются и не
+  # скачиваются (A181, правило image-from-server). Бой — литералами (правило prod-mode).
+  migrate:
+    image: ${BACKEND_IMAGE:?образ бэкенда по дайджесту — пишет выкат}
+    pull_policy: never
+    build: !reset null
+    environment:
+      APP_ENV: prod
+      LOG_FORMAT: json
+    mem_limit: 256m
+    cpus: 1.0
+    logging:
+      driver: journald
+      options:
+        tag: ai-geo-audit-migrate
+
+  api:
+    image: ${BACKEND_IMAGE:?образ бэкенда по дайджесту — пишет выкат}
+    pull_policy: never
+    environment:
+      APP_ENV: prod
+      LOG_FORMAT: json
+    mem_limit: 512m
+    cpus: 1.0
+    logging:
+      driver: journald
+      options:
+        tag: ai-geo-audit-api
+
+  # Лимит — на копию: в сумме лимитов стека — mem_limit × deploy.replicas (проба 4 шага 0 Ч3.2б).
+  worker:
+    image: ${BACKEND_IMAGE:?образ бэкенда по дайджесту — пишет выкат}
+    pull_policy: never
+    environment:
+      APP_ENV: prod
+      LOG_FORMAT: json
+    mem_limit: 256m
+    cpus: 0.5
+    logging:
+      driver: journald
+      options:
+        tag: ai-geo-audit-worker
+
+  web:
+    image: ${WEB_IMAGE:?образ фронта по дайджесту — пишет выкат}
+    pull_policy: never
+    build: !reset null
+    mem_limit: 128m
+    cpus: 0.5
+    logging:
+      driver: journald
+      options:
+        tag: ai-geo-audit-web

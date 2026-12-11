@@ -1,0 +1,825 @@
+"""Шаг оракула «живой подъём» (6в-2б, срез 3; A401; A188; A194; A190) и живая сверка (6в-3б):
+`scripts/stack_oracle_up.py` без root и без Docker. Вывод четырёх `deploy.py up --rehearsal` —
+настоящий: ядро на подставной машине тестов выката, его история и копии — на временных корнях,
+ответ `read` — настоящего помощника по ним; вывод пяти `verify` и `check` — настоящий, ядро на
+подставной машине тестов сверки; ответы docker, базы и журнала — записями проб (Б и В). Тесты
+третьего `up` — смены пароля роли сервиса — в `test_stack_oracle_up_password.py`. Прогон — в CI."""
+
+from __future__ import annotations
+
+import contextlib
+import importlib
+import io
+import json
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from typing import Any
+
+import dbtools
+import deploy_records as rec
+import params_sample
+import pytest
+import test_deploy_check_live as live_check
+import test_deploy_verify as sure
+from deploy_fakes import compose_file, inspected, make_ctx, tool
+from test_deploy_check_live import load_helper
+from test_deploy_raise import stack_ctx
+from test_deploy_up import TAGGED
+
+sys.path.insert(0, str(dbtools.ROOT / "scripts"))
+compose_mod = importlib.import_module("stack_oracle_compose")
+#: Модуль шага — грузится в фикстуре: до кода тесты краснеют на утверждении, а не на импорте
+#: при сборе (L199).
+STEP = dbtools.ROOT / "scripts" / "stack_oracle_up.py"
+#: Копии worker репетиции — условное число файла сервера шага (`COPIES` сценария, A514 (7)): шаг
+#: судит их, как прочие; равенство числу сценария — тест ниже.
+COPIES = 2
+WORKERS = tuple(f"ai-geo-audit-worker-{copy}" for copy in range(1, COPIES + 1))
+NAMES = (*(f"ai-geo-audit-{service}-1" for service in ("api", "web", "db", "redis")), *WORKERS)
+API, WEB, DB, REDIS = NAMES[:4]
+#: Контейнер migrate стека — у смены пароля роли сервиса: его Id прежний (A194, вторая строка);
+#: db, api и копии worker — пересозданы (проба Ч3.2б 2026-12-08T10:36:30Z).
+MIGRATE = "ai-geo-audit-migrate-1"
+ALL, MOVED = (*NAMES, MIGRATE), (API, DB, *WORKERS)
+LABEL = "com.docker.compose.project.config_files"
+#: Ревизия, которой нет в образе, — пробы A и Б; её ставит шаг до четвёртого `up`.
+FAKE = "ffffffffffff"
+PLANT = "UPDATE alembic_version SET version_num = 'ffffffffffff'"
+FIRST = "копия базы: базы нет — копии нет: первый выкат"
+#: Итог сверки в конце `up` (6в-3) — судят первый и второй, он же — в строке шага.
+VERIFIED = "сверено строк: 9, красных: 0"
+
+NAME = "ai-geo-audit-oracle-0123456789"
+#: Порт и подсеть стека прогона — чужие для шага; чистые — свои у шага (ряд A82 от его имени).
+PORT, SUBNET, CLEAN_PORT, CLEAN_SUBNET = 18123, "172.16.0.32/28", 18140, "172.16.1.0/28"
+ORIGIN = "https://github.com/Example-Owner/ai-geo-audit"
+IDS = {name: f"{index:064x}" for index, name in enumerate(ALL, 1)}
+#: Id контейнера, пересозданного сменой пароля роли сервиса.
+NEW = "e" * 64
+#: Прежняя пара роли сервиса — ответ помощника `pair`: пароль и адреса api и worker, имена по
+#: порядку `PAIR`, адрес у обоих один, как в файле сервера; дальше — только окружением (A183).
+OLD = "d" * 48
+OLD_URL = f"postgresql+asyncpg://app:{OLD}@db/a"
+PRIOR = {"POSTGRES_APP_PASSWORD": OLD, "API_DATABASE_URL": OLD_URL, "WORKER_DATABASE_URL": OLD_URL}
+#: Строки образов файла сервера после `up --rehearsal` — метки репетиции (test_a401 репетиции): их
+#: видит `check` третьего `up`, а метку он не пускает никогда (расхождение 10) — отказ «образы».
+LABELS = {"BACKEND_IMAGE": TAGGED["backend"], "WEB_IMAGE": TAGGED["web"]}
+#: Ответ входа прежним адресом движком сервиса из контейнера api — код SQLSTATE (проба Б).
+INVALID = "28P01"
+#: Метка `config_files` с двумя `-f` и безымянный том redis без метки проекта — проба В.
+FILES, LEFT = rec.CONFIG_FILES, rec.ANONYMOUS_VOLUME
+#: Том стека прогона — был до шага: уборка шага его не трогает.
+ORACLE_VOLUME = f"{NAME}_db-data"
+#: Метка значения файла сервера в строке красного: подставной `mask` меняет её, как помощник.
+MARKED = "value-marked-for-mask"
+#: Предупреждение `sudo` в stderr при коде 0: stderr `up` — тоже во входе поиска значений.
+SUDO_WARNING = "sudo: unable to resolve host runnervm: Name or service not known"
+#: Каталог копии, которой у первого выката быть не должно.
+COPY = f"20261202T000000000000Z-{rec.SHA[:12]}"
+DOWN = (
+    "docker",
+    "compose",
+    "--project-name",
+    "ai-geo-audit",
+    "--file",
+    "/srv/ai-geo-audit/docker-compose.yml",
+    "--file",
+    "/srv/ai-geo-audit/docker-compose.prod.yml",
+    "down",
+    "-v",
+    "--remove-orphans",
+)
+LINE = (
+    "четыре up и пять verify репетиции: первый — копии нет, стек на наложении, api здоров, "
+    f"{VERIFIED}, verify — ок, дошли до api 3, снимок соседа с выката — пропало 0, новых 0; "
+    f"второй — Id {4 + COPIES} прежние, ревизия прежняя и в строке «выкат», копия 600 и PGDMP, "
+    "verify — ок; "
+    "третий — смена пароля роли сервиса: verify до up — красное окружение у api, db и копий "
+    "worker, check — пары сходятся, отказ только у меток образов репетиции, Id db, api и копий "
+    "worker новые, Id redis, web и migrate прежние, прежним адресом — 28P01, verify — ок; "
+    "четвёртый — разовый migrate: код 255, Id api прежний, ревизия ffffffffffff, копий 3, строка "
+    "«отказ», журнал migrate — строка ошибки, verify — красная ревизия; значений файла сервера, "
+    "прежней пары и имени соседа в выводе, истории и .deploy — 0"
+)
+
+
+def state(
+    api: str = "healthy",
+    files: str = FILES,
+    moved: tuple[str, ...] = (),
+    missing: tuple[str, ...] = (),
+    bare: tuple[str, ...] = (),
+) -> list[dict[str, Any]]:
+    """Контейнеры стека после `up` — карты, как их видит `docker inspect`: имя, Id, состояние,
+    метки; `moved` — с новым Id, `missing` — контейнеров нет, у `bare` в метке файлов нет
+    наложения. migrate вышел с кодом 0, проверки здоровья у него нет — нет и ключа `Health`
+    (проба 6в-3б 2026-12-07T11:27:43Z)."""
+    found = []
+    for name in (name for name in ALL if name not in missing):
+        health = {"Health": {"Status": api if name == API else "healthy"}}
+        status = {"Status": "running", **health} if name != MIGRATE else {"Status": "exited"}
+        ident = NEW if name in moved else IDS[name]
+        mark = files.split(",", maxsplit=1)[0] if name in bare else files
+        labels = {"com.docker.compose.project": "ai-geo-audit", LABEL: mark}
+        found.append(
+            {"Name": f"/{name}", "Id": ident, "State": status, "Config": {"Labels": labels}}
+        )
+    return found
+
+
+def real_ups(tmp_path: Path) -> tuple[list[tuple[int, str]], list[str]]:
+    """Четыре настоящих `up --rehearsal` ядра на подставной машине CI: первый — на чистой, второй и
+    третий — на стеке первого (смена пароля для ядра — тот же повтор), четвёртый — на ревизии,
+    которой нет в образе (запись пробы Б); после первого, второго и четвёртого — ответ `read`
+    настоящего помощника по корню копий ядра: после смены пароля шаг историю не читает."""
+    ups, reads = [], []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("GITHUB_ACTIONS", "true")
+        ctx = stack_ctx(tmp_path, patch)
+        for label in TAGGED.values():
+            ctx.runner.images[label] = (0, rec.repo_digests())
+        helper = load_helper()
+        patch.setattr(helper, "BACKUPS", ctx.paths.backups, raising=False)
+        read = getattr(helper, "read", None)  # до кода помощника — пусто: красное — в `live`
+        for at in range(4):
+            if not at:  # прочие — на стеке первого, что поднял крючок `stack_up`
+                ctx.runner.become(rec.server_machine())
+            volume = rec.volume_line("ai-geo-audit_db-data", "ai-geo-audit")
+            ctx.runner.volumes = [volume] if at else []
+            if at == 3:
+                failed = (255, rec.RUN_MIGRATE_UNKNOWN_OUT, rec.RUN_MIGRATE_UNKNOWN)
+                ctx.runner.answers["run migrate"] = failed
+            ctx.out = io.StringIO()
+            ups.append((tool.main(["up", rec.SHA, "--rehearsal"], ctx), ctx.out.getvalue()))
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                if read is not None:
+                    read()
+            reads += [said.getvalue()] if at != 2 else []
+    return ups, reads
+
+
+@pytest.fixture(scope="module")
+def answers(tmp_path_factory: pytest.TempPathFactory) -> dict[str, tuple[int, str]]:
+    """Настоящие ответы ядра на подставной машине тестов сверки: `verify` после удачного выката;
+    пара роли сервиса правлена, контейнеры прежние — красное окружение у api, db и каждой копии
+    worker; голова образа другая — красная ревизия; `check` чистыми значениями после
+    `up --rehearsal` — пары сходятся, код 1 — отказ «образы»: в строках образов метки (прогон CI
+    закрытого репозитория 2026-12-07 — «check — код 1»)."""
+    found = {}
+    with pytest.MonkeyPatch.context() as patch:
+        for key in ("ок", "окружение", "ревизия"):
+            ctx = sure.fresh(tmp_path_factory.mktemp("verify"), patch)
+            if key == "окружение":
+                sure.edit_live(ctx, "api", "DATABASE_URL", "stale")
+                sure.edit_live(ctx, "db", "POSTGRES_APP_PASSWORD", "stale")
+                for copy in range(1, params_sample.ONE.parallel_default + 1):
+                    sure.edit_live(ctx, "worker", "DATABASE_URL", "stale", copy=copy)
+            elif key == "ревизия":
+                sure.other_head(ctx)
+            ctx.out = io.StringIO()
+            found[key] = (tool.main(["verify"], ctx), ctx.out.getvalue())
+    clean = (live_check.CLEAN_PORT, live_check.CLEAN_SUBNET)
+    found["check"] = live_check.real_check(tmp_path_factory.mktemp("check"), *clean, images=LABELS)
+    return found
+
+
+class Machine:
+    """Подставные `docker` прогона и `sudo` шага: ответы — по ходу четырёх `up` и пяти `verify`;
+    команды — в `calls`, команды от root с окружением — в `rooted`, окружение `docker exec` — в
+    `exec_env`."""
+
+    def __init__(
+        self, ups: list[tuple[int, str]], reads: list[str], answers: dict[str, tuple[int, str]]
+    ) -> None:
+        self.calls: list[tuple[str, ...]] = []
+        self.rooted: list[tuple[tuple[str, ...], dict[str, str]]] = []
+        self.exec_env: list[dict[str, str] | None] = []
+        #: Предел и вход каждого `sudo` шага — по порядку.
+        self.given: list[tuple[float, str | None]] = []
+        self.images: list[str] = []
+        self.ups, self.reads, self.served = list(ups), list(reads), list[tuple[int, str, str]]()
+        #: stderr каждого `up` по порядку: у путей ядра без строки «итог» он не пуст.
+        self.errs = ["", "", "", ""]
+        self.states = [state(), state(), state(), state(moved=MOVED), state(moved=(API,))]
+        self.queries = ["0003", "0003", "UPDATE 1", FAKE]
+        sure_ok = answers["ок"]
+        self.verifies = [sure_ok, sure_ok, answers["окружение"], sure_ok, answers["ревизия"]]
+        self.login = f"{INVALID}\n"
+        #: `volume ls -q`: в начале шага, после `down -v` — остался безымянный том, после снятия.
+        self.volumes = [[ORACLE_VOLUME], [ORACLE_VOLUME, LEFT], [ORACLE_VOLUME]]
+        self.answers = dict.fromkeys(("roots", "owner", "clean", "down"), (0, ""))
+        self.answers |= {"env-init": (0, "создано: 11\n"), "put-secret": (0, "внесено: 7\n")}
+        self.answers |= {"leaks": (0, "0\n"), "journalctl": (0, rec.JOURNAL_MIGRATE)}
+        self.answers |= {"mask": (0, ""), "check": answers["check"], "pair": (0, json.dumps(PRIOR))}
+
+    def __call__(self, *args: str, limit: str, check: bool = True, **kw: Any) -> str:
+        self.calls.append(("docker", *args))
+        if args[0] == "inspect":  # как docker: строки названных, что есть и прошли шаблон шага
+            items = {item["Name"][1:]: item for item in self.states.pop(0)}
+            rows = {name: inspected(args[2], items[name]) for name in args[3:] if name in items}
+            lost = [name for name in args[3:] if rows.get(name) is None]
+            if check and lost:  # обёртка docker оракула: код не 0 — красное хвостом stderr
+                tail = " | ".join(f"Error: No such object: {name}" for name in lost)
+                raise compose_mod.StepError(f"docker inspect — код 1: {tail}")
+            return "".join(f"{rows[name]}\n" for name in args[3:] if name not in lost)
+        if args[0] == "exec" and "python" in args:  # вход прежним адресом из контейнера api
+            self.exec_env.append(kw.get("env"))
+            return self.login
+        if args[0] == "exec":
+            return self.queries.pop(0) + "\n"
+        if args[:2] == ("volume", "ls"):
+            return "".join(f"{name}\n" for name in (self.volumes.pop(0) if self.volumes else []))
+        return ""
+
+    def sudo(
+        self,
+        *argv: str,
+        env: dict[str, str] | None = None,
+        limit: float = 300,
+        data: str | None = None,
+    ) -> Any:
+        self.calls.append(("sudo", *argv))
+        self.given.append((limit, data))
+        self.rooted.append((argv, dict(env or {})))
+        if argv[1] == "mask":  # как помощник: значения файла сервера и окружения — «<значение>»
+            code = self.answers["mask"][0]
+            shown = "" if code else (data or "").replace(MARKED, "<значение>")
+            for value in sorted((env or {}).values(), key=len, reverse=True):
+                shown = shown.replace(value, "<значение>")
+            return subprocess.CompletedProcess(list(argv), code, shown, "")
+        if argv[1] == "up":
+            code, out = self.ups.pop(0)
+            err = self.errs.pop(0)
+            self.served.append((code, out, err))
+            return subprocess.CompletedProcess(list(argv), code, out, err)
+        if argv[1] == "verify":
+            code, out = self.verifies.pop(0)
+            self.served.append((code, out, ""))
+            return subprocess.CompletedProcess(list(argv), code, out, "")
+        if argv[1] == "read" and "read" not in self.answers:
+            return subprocess.CompletedProcess(list(argv), 0, self.reads.pop(0), "")
+        code, out = self.answers[argv[1]]
+        return subprocess.CompletedProcess(list(argv), code, out, "")
+
+    def root(self, *argv: str, env: dict[str, str] | None = None, **_kw: Any) -> Any:
+        self.calls.append(("root", *argv))
+        self.rooted.append((argv, dict(env or {})))
+        code, out = self.answers["journalctl" if argv[0] == "journalctl" else "down"]
+        return subprocess.CompletedProcess(list(argv), code, out, "")
+
+    def modes(self) -> list[str]:
+        return [call[2] for call in self.calls if call[0] == "sudo"]
+
+
+def sudos(machine: Machine) -> list[tuple[str, ...]]:
+    return [call for call in machine.calls if call[0] == "sudo"]
+
+
+def real_outs(machine: Machine) -> list[tuple[int, str, str]]:
+    """Выводы четырёх `up` и пяти `verify`, что машина отдала шагу: код, stdout и stderr."""
+    return machine.served
+
+
+def masked(machine: Machine) -> list[str | None]:
+    """Входы помощника `mask` по порядку."""
+    given = zip(machine.given, machine.modes(), strict=True)
+    return [data for (_limit, data), mode in given if mode == "mask"]
+
+
+@pytest.fixture
+def step(monkeypatch: pytest.MonkeyPatch) -> ModuleType | None:
+    """Шаг на запросе на слияние машины CI; клон джобы — на SHA, `origin` — адрес GitHub. Файла
+    шага нет — `None`: тест краснеет на утверждении в `live` (L199)."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    if not STEP.is_file():
+        return None
+    module = importlib.import_module("stack_oracle_up")
+    monkeypatch.setattr(module, "git", lambda *argv: rec.SHA if argv[0] == "rev-parse" else ORIGIN)
+    monkeypatch.setattr(module, "free_slot", lambda _run, _step: (CLEAN_PORT, CLEAN_SUBNET))
+    return module
+
+
+@pytest.fixture
+def machine(tmp_path: Path, answers: dict[str, tuple[int, str]]) -> Machine:
+    return Machine(*real_ups(tmp_path), answers)
+
+
+def live(step: ModuleType | None, monkeypatch: pytest.MonkeyPatch, machine: Machine) -> str:
+    assert step is not None, STEP
+    monkeypatch.setattr(step, "sudo", machine.sudo)
+    monkeypatch.setattr(step, "root", machine.root)
+    run = SimpleNamespace(name=NAME, image=f"{NAME}-backend:oracle", docker=machine)
+    run.facts = {"slot": (PORT, SUBNET)}
+    result: str = step.step_live_up(run, tool)
+    return result
+
+
+def test_a401_a188_a194_a190_four_rehearsals_and_five_verifies_in_order(
+    step: ModuleType | None, monkeypatch: pytest.MonkeyPatch, machine: Machine
+) -> None:
+    """A401, A188, A194, A190: метки образов прогона, корни, `env-init`, файл владельца; `up` и
+    `verify` — первый и второй с чтением истории; правка пары, `verify` до третьего `up`, `check`,
+    третий `up`, вход прежним адресом, `verify`; ревизия ставится до четвёртого, чтение и `verify`
+    после него; поиск значений — по выводу всех команд, и в stderr `up`; уборка — `down -v` на
+    обоих файлах. Значения — окружением, в аргументах — режимы, пути, имена и метки (A183)."""
+    machine.errs[1] = f"{SUDO_WARNING}\n"
+    assert live(step, monkeypatch, machine) == LINE
+    first, password = ["up", "read", "verify"], ["pair", "verify", "check", "up", "verify"]
+    ups = [*first, *first, *password, *first]
+    assert machine.modes() == ["roots", "env-init", "owner", "put-secret", *ups, "leaks", "clean"]
+    tags = [call[3:] for call in machine.calls if call[1:3] == ("image", "tag")]
+    sources = (f"{NAME}-backend:oracle", f"{NAME}-web:oracle")
+    assert tags == list(zip(sources, TAGGED.values(), strict=True))
+    assert machine.images == list(TAGGED.values())
+    queries = [call[-1] for call in machine.calls if call[1:3] == ("exec", "ai-geo-audit-db-1")]
+    assert [query.rsplit('"', 2)[1] for query in queries][2] == PLANT
+    values = [str(CLEAN_PORT), CLEAN_SUBNET, f"http://127.0.0.1:{PORT}/", "example.test"]
+    values += PRIOR.values()
+    assert not [arg for call in machine.calls for arg in call if any(v in arg for v in values)]
+    owner = next(env for argv, env in machine.rooted if argv[1:2] == ("owner",))
+    assert (owner["WEB_PORT"], owner["NEIGHBOR_HEALTH_URLS"]) == (str(CLEAN_PORT), values[2])
+    down = next((argv, env) for argv, env in machine.rooted if "down" in argv)
+    assert down == (DOWN, {"BACKEND_IMAGE": TAGGED["backend"], "WEB_IMAGE": TAGGED["web"]})
+    removed = [call for call in machine.calls if call[1:3] == ("volume", "rm")]
+    assert removed == [("docker", "volume", "rm", LEFT)]
+    given = list(zip(sudos(machine), machine.given, strict=True))
+    ups = [(call[2:], limit) for call, (limit, _data) in given if call[2] == "up"]
+    assert ups == [(("up", "--rehearsal", rec.SHA), 1200)] * 4
+    assert [call[2:] for call, _given in given if call[2] == "verify"] == [
+        ("verify", "--rehearsal")
+    ] * 5
+    data = machine.given[machine.modes().index("leaks")][1] or ""
+    assert all(out + err in data for _code, out, err in real_outs(machine))
+    assert SUDO_WARNING in data and machine.answers["check"][1] in data
+
+
+def test_a514_worker_copies_of_the_step_are_the_copies_of_its_server_file(
+    step: ModuleType | None,
+) -> None:
+    """A514 (7): копии worker в `NAMES` шага — по ключу копий файла сервера репетиции, не меньше
+    двух; в основном файле числа копий нет. Иная правка числа без шага — красное здесь, а не
+    копия, которую «на наложении» и «Id прежние» не видят."""
+    assert step is not None, STEP
+    worker = compose_file("docker-compose.yml")["services"]["worker"]
+    assert "deploy" not in worker
+    assert step.OWNER["AUDIT_PARALLEL_DEFAULT"] == str(COPIES) and COPIES >= 2
+    assert [name for name in step.NAMES if "-worker-" in name] == list(WORKERS)
+
+
+def spoil_text(at: int, old: str, new: str) -> Callable[[Machine], None]:
+    """Вывод `up` с номером `at` — с заменой строки."""
+
+    def change(machine: Machine) -> None:
+        code, out = machine.ups[at]
+        assert old in out
+        machine.ups[at] = (code, out.replace(old, new))
+
+    return change
+
+
+def spoil_read(at: int, edit: Callable[[dict[str, Any]], None]) -> Callable[[Machine], None]:
+    """Ответ `read` после `up` с номером `at` — с правкой."""
+
+    def change(machine: Machine) -> None:
+        found = json.loads(machine.reads[at])
+        edit(found)
+        machine.reads[at] = json.dumps(found, ensure_ascii=False)
+
+    return change
+
+
+def put(field: str, at: int, value: Any) -> Callable[[Machine], None]:
+    """Ответ docker, базы или помощника по очереди — подменённый."""
+    return lambda machine: getattr(machine, field).__setitem__(at, value)
+
+
+def spoil_verify(at: int, old: str, new: str, code: int | None = None) -> Callable[[Machine], None]:
+    """Вывод `verify` с номером `at` — с заменой строки и, если задан, с другим кодом."""
+
+    def change(machine: Machine) -> None:
+        was, out = machine.verifies[at]
+        assert old in out
+        machine.verifies[at] = (was if code is None else code, out.replace(old, new))
+
+    return change
+
+
+def revise(at: int, row: int, value: str) -> Callable[[Machine], None]:
+    """Ревизия строки истории `row` в ответе `read` после `up` с номером `at` (A541)."""
+
+    def edit(found: dict[str, Any]) -> None:
+        line = json.loads(found["history"][row]) | {"revision": value}
+        found["history"][row] = json.dumps(line, ensure_ascii=False)
+
+    return spoil_read(at, edit)
+
+
+SNAP = f"снимок соседа с выката: {sure.SAME}"
+NO_SNAP = "первый up: verify: нет «снимок соседа с выката: … пропало 0, новых 0»"
+
+
+REDS = [
+    (spoil_text(0, "итог: ок", "итог: x"), "первый up: нет «итог: ок»"),
+    (spoil_text(0, FIRST, "копия базы: x"), f"первый up: нет «{FIRST}»"),
+    (spoil_text(0, VERIFIED, "сверено строк: 8, красных: 0"), f"первый up: нет «{VERIFIED}»"),
+    (spoil_text(1, VERIFIED, "сверено строк: 9, красных: 1"), f"второй up: нет «{VERIFIED}»"),
+    (
+        put("states", 0, state(files=FILES.split(",", maxsplit=1)[0])),
+        "первый up: " + "; ".join(f"{name}: не на наложении" for name in NAMES),
+    ),
+    (put("states", 0, state(bare=WORKERS[1:2])), f"первый up: {WORKERS[1]}: не на наложении"),
+    (put("states", 0, state(missing=WORKERS[:1])), f"первый up: {WORKERS[0]}: нет контейнера"),
+    (put("states", 0, state(api="starting")), "первый up: api не здоров"),
+    (
+        put("states", 0, state(missing=("ai-geo-audit-web-1",))),
+        "первый up: ai-geo-audit-web-1: нет контейнера",
+    ),
+    (
+        put("states", 0, state(missing=(API,))),
+        "первый up: ai-geo-audit-api-1: нет контейнера; api не здоров",
+    ),
+    (
+        spoil_read(0, lambda found: found["copies"].append([COPY, "600", True])),
+        "первый up: история — не одна строка «выкат» с метками и ревизией, без копии: строк 1",
+    ),
+    (
+        spoil_read(0, lambda found: found["history"].clear()),
+        "первый up: история — не одна строка «выкат» с метками и ревизией, без копии: строк 0",
+    ),
+    (
+        revise(0, 0, "0004"),
+        "первый up: история — не одна строка «выкат» с метками и ревизией, без копии: строк 1",
+    ),
+    (
+        spoil_verify(0, "итог: ок", "итог: отказ — сверка красная: порты — нужен `up`", 1),
+        "первый up: verify — код 1; итог: отказ — сверка красная: порты — нужен `up`",
+    ),
+    (
+        spoil_verify(0, VERIFIED, "сверено строк: 9, красных: 1"),
+        f"первый up: verify: нет «{VERIFIED}»",
+    ),
+    (
+        spoil_verify(0, "WEB_ADDRESS дошёл до api", "WEB_ADDRESS"),
+        "первый up: verify: нет «WEB_ADDRESS дошёл до api»",
+    ),
+    (spoil_verify(0, SNAP, SNAP.replace("с выката", "за verify")), NO_SNAP),
+    (spoil_verify(0, SNAP, SNAP.replace("пропало 0", "пропало 1")), NO_SNAP),
+    (spoil_verify(0, SNAP, SNAP.replace("перезапусков 0", "перезапусков 2")), NO_SNAP),
+    (spoil_verify(0, SNAP, SNAP.replace(f"общих {sure.SHARED}", "общих 0")), NO_SNAP),
+    (
+        put("states", 1, state(missing=(DB,))),
+        "второй up: ai-geo-audit-db-1: нет контейнера",
+    ),
+    (
+        put("states", 1, state(moved=("ai-geo-audit-web-1",))),
+        "второй up: ai-geo-audit-web-1: Id сменился",
+    ),
+    (put("states", 1, state(moved=WORKERS[-1:])), f"второй up: {WORKERS[-1]}: Id сменился"),
+    (put("queries", 1, "0006"), "второй up: ревизия сменилась"),
+    (
+        spoil_read(1, lambda found: found["copies"][0].__setitem__(1, "644")),
+        "второй up: копия — не одна, 600 и PGDMP: копий 1",
+    ),
+    (
+        spoil_read(1, lambda found: found["copies"][0].__setitem__(2, False)),
+        "второй up: копия — не одна, 600 и PGDMP: копий 1",
+    ),
+    (
+        spoil_read(1, lambda found: found["history"].pop()),
+        "второй up: история — у второй строки не каталог копии: строк 1",
+    ),
+    (revise(1, 1, "0004"), "второй up: ревизия строки «выкат» — не та же"),
+    (
+        spoil_verify(1, VERIFIED, "сверено строк: 9, красных: 1"),
+        f"второй up: verify: нет «{VERIFIED}»",
+    ),
+    (
+        spoil_text(3, f"прежний выкат — {rec.SHA[:12]}", "прежний выкат — x"),
+        "четвёртый up: нет «прежний выкат» первых up",
+    ),
+    (
+        lambda machine: machine.ups.__setitem__(3, machine.ups[1]),
+        "четвёртый up: код 0, отказа migrate нет; итог: ок",
+    ),
+    (
+        put("states", 4, state(missing=(API,))),
+        "четвёртый up: ai-geo-audit-api-1: нет контейнера",
+    ),
+    (put("states", 4, state()), "четвёртый up: Id api сменился"),
+    (put("states", 4, state(api="unhealthy", moved=(API,))), "четвёртый up: api не здоров"),
+    (put("queries", 3, "0003"), "четвёртый up: ревизия — не выдуманная"),
+    (
+        spoil_read(2, lambda found: found["copies"].pop()),
+        "четвёртый up: новой копии нет: копий 2",
+    ),
+    (
+        spoil_read(2, lambda found: found["history"].pop()),
+        "четвёртый up: строк истории 3, последняя — выкат",
+    ),
+    (
+        spoil_read(2, lambda found: found["history"].pop(0)),
+        "четвёртый up: строк истории 3, последняя — отказ",
+    ),
+    (
+        spoil_read(2, lambda found: found["history"].append(found["history"][0])),
+        "четвёртый up: строк истории 5, последняя — выкат",
+    ),
+    (
+        lambda machine: machine.answers.__setitem__("read", (2, "")),
+        "чтение истории и копий: код 2",
+    ),
+    (
+        lambda machine: machine.answers.__setitem__("journalctl", (0, rec.alembic(*rec.PASS))),
+        "четвёртый up: journalctl: код 0, строки ошибки migrate нет",
+    ),
+    (
+        lambda machine: machine.verifies.__setitem__(4, machine.verifies[3]),
+        "четвёртый up: verify — код 0, не красная ревизия; итог: ок",
+    ),
+    (
+        spoil_verify(4, "красная: ревизия", "красная: окружение"),
+        "четвёртый up: verify — код 1, не красная ревизия; итог: отказ — сверка красная: "
+        "окружение — нужен `up` или разбор",
+    ),
+    (
+        lambda machine: machine.answers.__setitem__("leaks", (0, "API_DATABASE_URL\n")),
+        "значения в выводе, истории или журнале хода: API_DATABASE_URL",
+    ),
+    (
+        lambda machine: machine.answers.__setitem__("leaks", (0, "PRIOR_API_DATABASE_URL\n")),
+        "значения в выводе, истории или журнале хода: PRIOR_API_DATABASE_URL",
+    ),
+    (lambda machine: machine.answers.__setitem__("leaks", (2, "")), "поиск значений: код 2"),
+]
+
+
+@pytest.mark.parametrize(("spoil", "why"), REDS)
+def test_a401_a188_a194_a190_red_on_each_judged_line_and_teardown_runs(
+    step: ModuleType | None,
+    monkeypatch: pytest.MonkeyPatch,
+    machine: Machine,
+    spoil: Callable[[Machine], None],
+    why: str,
+) -> None:
+    """План, «шаг красный, если»: каждое расхождение — красное словами, без значений; уборка —
+    и на красном."""
+    assert step is not None, STEP
+    spoil(machine)
+    with pytest.raises(compose_mod.StepError) as red:
+        live(step, monkeypatch, machine)
+    assert str(red.value) == why
+    assert machine.modes()[-1] == "clean"
+
+
+@pytest.mark.parametrize(
+    ("spoil", "why"),
+    [
+        (put("volumes", 2, [ORACLE_VOLUME, LEFT]), "уборка: не снято — тома"),
+        (lambda machine: machine.answers.__setitem__("down", (1, "")), "уборка: не снято — стек"),
+        (lambda machine: machine.answers.__setitem__("clean", (2, "")), "уборка: не снято — корни"),
+    ],
+    ids=["тома", "стек", "корни"],
+)
+def test_a401_teardown_left_behind_is_red(
+    step: ModuleType | None,
+    monkeypatch: pytest.MonkeyPatch,
+    machine: Machine,
+    spoil: Callable[[Machine], None],
+    why: str,
+) -> None:
+    """Уборка не снята — красное с именем неснятого: иначе `deploy_live.py` откажет на корнях."""
+    spoil(machine)
+    with pytest.raises(compose_mod.StepError, match=f"^{why}$"):
+        live(step, monkeypatch, machine)
+
+
+def test_a401_red_before_teardown_keeps_its_reason(
+    step: ModuleType | None, monkeypatch: pytest.MonkeyPatch, machine: Machine
+) -> None:
+    """Причина красного до уборки не теряется и при несъятой уборке."""
+    machine.answers["clean"] = (2, "")
+    machine.ups[0] = (1, machine.ups[0][1])
+    with pytest.raises(
+        compose_mod.StepError, match=r"^первый up: код 1; итог: ок; уборка: не снято — корни$"
+    ):
+        live(step, monkeypatch, machine)
+
+
+def test_a401_roots_refused_is_red_without_teardown(
+    step: ModuleType | None, monkeypatch: pytest.MonkeyPatch, machine: Machine
+) -> None:
+    """`sudo -n` отказал на корнях — красное с кодом; убирать нечего: корни не заведены, метки —
+    в образах прогона, их снимет уборка оракула."""
+    machine.answers["roots"] = (1, "sudo: a password is required\n")
+    with pytest.raises(compose_mod.StepError, match=r"^корни сервера: код 1$"):
+        live(step, monkeypatch, machine)
+    assert machine.modes() == ["roots"]
+    assert machine.images == list(TAGGED.values())
+
+
+def test_a401_origin_not_of_github_form_is_red_before_any_command(
+    step: ModuleType | None, monkeypatch: pytest.MonkeyPatch, machine: Machine
+) -> None:
+    """Путь меток — ядром выката от `origin` клона джобы (расхождение 10): адрес не вида
+    https://github.com/<владелец>/<имя> — красное с отказом ядра до меток и корней: шаг ничего
+    не тронул."""
+    assert step is not None, STEP
+    plain = ORIGIN.replace("https://", "http://", 1)
+    monkeypatch.setattr(step, "git", lambda *argv: rec.SHA if argv[0] == "rev-parse" else plain)
+    with pytest.raises(compose_mod.StepError) as red:
+        live(step, monkeypatch, machine)
+    form = "https://github.com/<владелец>/<имя>"
+    assert str(red.value) == f"адрес origin клона: адрес origin — не {form}: схема не https"
+    assert (machine.calls, machine.images) == ([], [])
+
+
+def test_a401_git_reads_the_job_clone_and_names_its_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`git` шага только читает клон джобы — `git -C <клон>`: ответ без перевода строки; код не 0
+    — красное с подкомандой и кодом; `git` не запустился — с именем сбоя, без текста исключения."""
+    module = importlib.import_module("stack_oracle_up")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "remote", "add", "origin", ORIGIN], check=True)
+    monkeypatch.setattr(module, "CLONE", tmp_path)
+    assert module.git("remote", "get-url", "origin") == ORIGIN
+    with pytest.raises(compose_mod.StepError, match=r"^git rev-parse: код 128$"):
+        module.git("rev-parse", "HEAD")
+    monkeypatch.setenv("PATH", "")
+    with pytest.raises(compose_mod.StepError, match=r"^git remote: FileNotFoundError$"):
+        module.git("remote", "get-url", "origin")
+
+
+@pytest.mark.parametrize(
+    ("env", "said"),
+    [
+        ({"GITHUB_ACTIONS": None}, "пропуск: не машина CI"),
+        ({"GITHUB_EVENT_NAME": "push"}, "пропуск: не запрос на слияние"),
+    ],
+    ids=["не-CI", "не-запрос"],
+)
+def test_a401_skips_outside_a_pull_request_in_words(
+    step: ModuleType | None,
+    monkeypatch: pytest.MonkeyPatch,
+    machine: Machine,
+    env: dict[str, str | None],
+    said: str,
+) -> None:
+    """Вне машины CI и не на запросе на слияние — пропуск словами, ни одной команды (decisions:
+    живой подъём — только на запросе)."""
+    for name, value in env.items():
+        if value is None:
+            monkeypatch.delenv(name)
+        else:
+            monkeypatch.setenv(name, value)
+    assert live(step, monkeypatch, machine).startswith(said)
+    assert machine.calls == []
+
+
+def refused_up(tmp_path: Path) -> tuple[int, str]:
+    """Настоящий отказ `up --rehearsal` ядра до стека — A400: `GITHUB_ACTIONS` не «true»."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delenv("GITHUB_ACTIONS", raising=False)
+        ctx = stack_ctx(tmp_path, patch)
+        ctx.runner.become(rec.server_machine())
+        ctx.out = io.StringIO()
+        return tool.main(["up", rec.SHA, "--rehearsal"], ctx), ctx.out.getvalue()
+
+
+REFUSED = "итог: отказ — вход: режим репетиции — только на машине джобы CI"
+
+
+@pytest.mark.parametrize(("at", "label"), [(0, "первый up"), (1, "второй up")])
+def test_a401_up_refused_before_the_stack_names_its_result_line(
+    step: ModuleType | None,
+    monkeypatch: pytest.MonkeyPatch,
+    machine: Machine,
+    tmp_path: Path,
+    at: int,
+    label: str,
+) -> None:
+    """Разбор третьей 2026-12-02 (прогон CI закрытого репозитория 2026-12-03): `up` отказал до стека
+    — красное сразу, с кодом и строкой «итог» его вывода под маской помощника, а не «No such object»
+    сверки контейнеров: контейнеры сверяются только после кода 0. Уборка — и тут."""
+    assert step is not None, STEP
+    code, said = refused_up(tmp_path / "refused")
+    assert (code, REFUSED in said) == (1, True)
+    machine.ups[at] = (code, said)
+    machine.states[at] = state(missing=ALL)
+    with pytest.raises(compose_mod.StepError) as red:
+        live(step, monkeypatch, machine)
+    assert str(red.value) == f"{label}: код 1; {REFUSED}"
+    assert machine.modes()[-1] == "clean"
+    assert masked(machine) == [REFUSED]
+
+
+def core_outside_session(tmp_path: Path) -> tuple[int, str, str]:
+    """Настоящий отказ ядра вне сессии — каталога сервиса нет: код 1, «отказ: …» в stderr, строки
+    «итог» нет (`main` ядра)."""
+    with pytest.MonkeyPatch.context() as patch:
+        ctx = make_ctx(tmp_path, patch)
+        ctx.paths.sample.unlink()  # образец клона, что кладёт контекст: каталог — пустой
+        ctx.paths.service.rmdir()
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code = tool.main(["up", rec.SHA, "--rehearsal"], ctx)
+        return code, ctx.out.getvalue(), err.getvalue()
+
+
+def interpreter_without_core(tmp_path: Path) -> tuple[int, str, str]:
+    """Настоящий ответ `python3 -I` без файла ядра — код 2, его строка в stderr."""
+    argv = [sys.executable, "-I", str(tmp_path / "deploy.py"), "up", "--rehearsal", rec.SHA]
+    done = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=60)
+    return done.returncode, done.stdout, done.stderr
+
+
+def sudo_refused(_tmp_path: Path) -> tuple[int, str, str]:
+    """`sudo -n` без права — код 1, его строка в stderr."""
+    return 1, "", "sudo: a password is required\n"
+
+
+@pytest.mark.parametrize(
+    ("at", "made", "head"),
+    [
+        (0, core_outside_session, "первый up: код 1"),
+        (1, interpreter_without_core, "второй up: код 2"),
+        (3, sudo_refused, "четвёртый up: код 1, отказа migrate нет"),
+    ],
+    ids=["ядро-вне-сессии", "python3-без-файла", "sudo-n"],
+)
+def test_a401_up_without_result_line_is_red_with_its_last_stderr_line(
+    step: ModuleType | None,
+    monkeypatch: pytest.MonkeyPatch,
+    machine: Machine,
+    tmp_path: Path,
+    at: int,
+    made: Callable[[Path], tuple[int, str, str]],
+    head: str,
+) -> None:
+    """Приёмка третьей к `d59a1f1`: строки «итог» нет — отказ ядра вне сессии, `python3 -I` без
+    файла, отказ `sudo -n`; красное — кодом (не только 1) и последней строкой stderr под маской;
+    четвёртый `up` с кодом 1, но не отказом migrate, — красный. Уборка — и тут."""
+    assert step is not None, STEP
+    code, out, err = made(tmp_path / "made")
+    last = err.strip().splitlines()[-1]
+    assert (code != 0, "итог: " in out) == (True, False)
+    machine.ups[at], machine.errs[at] = (code, out), err
+    with pytest.raises(compose_mod.StepError) as red:
+        live(step, monkeypatch, machine)
+    assert str(red.value) == f"{head}; {last}"
+    assert masked(machine) == [last]
+    assert machine.modes()[-1] == "clean"
+
+
+@pytest.mark.parametrize(
+    ("at", "head"),
+    [(0, "первый up: код 1"), (3, "четвёртый up: код 1, отказа migrate нет")],
+    ids=["первый", "четвёртый"],
+)
+def test_a183_red_line_of_up_is_the_answer_of_the_helper_mask(
+    step: ModuleType | None,
+    monkeypatch: pytest.MonkeyPatch,
+    machine: Machine,
+    tmp_path: Path,
+    at: int,
+    head: str,
+) -> None:
+    """A183, приёмка третьей к `d59a1f1`: строка красного `up` — ответ помощника `mask`, а не его
+    вход: значение файла сервера в ней — «<значение>», у красного четвёртого `up` тоже."""
+    assert step is not None, STEP
+    code, said = refused_up(tmp_path / "refused")
+    line = f"{REFUSED}: {MARKED}"
+    machine.ups[at] = (code, said.replace(REFUSED, line))
+    with pytest.raises(compose_mod.StepError) as red:
+        live(step, monkeypatch, machine)
+    assert str(red.value) == f"{head}; {REFUSED}: <значение>"
+    assert masked(machine) == [line]
+
+
+def test_a183_helper_mask_refused_shows_no_line_and_names_its_code(
+    step: ModuleType | None, monkeypatch: pytest.MonkeyPatch, machine: Machine, tmp_path: Path
+) -> None:
+    """Помощник `mask` отказал — строка `up` не показана: красное с кодом помощника, вход без
+    маски не печатается (A183)."""
+    assert step is not None, STEP
+    machine.answers["mask"] = (2, "")
+    machine.ups[0] = refused_up(tmp_path / "refused")
+    with pytest.raises(compose_mod.StepError) as red:
+        live(step, monkeypatch, machine)
+    assert str(red.value) == "первый up: код 1; строка не показана: код 2"
+
+
+def test_inspect_runs_the_template_over_the_map_as_docker_29() -> None:
+    """Запись пробы 6в-3б (2026-12-07T11:27:43Z, docker 29.9.3; прогон CI закрытого репозитория —
+    «третий up: ai-geo-audit-migrate-1: нет контейнера»): шаблон исполняется над картой контейнера —
+    у migrate без проверки здоровья `{{if .State.Health}}` даёт отказ шаблона, строки нет; у api —
+    строка со здоровьем; узел `State` через json — строка migrate есть."""
+    old = "{{.Name}} {{.Id}} {{if .State.Health}}{{.State.Health.Status}}{{else}}-{{end}} "
+    old += "{{json .Config.Labels}}"
+    items = {item["Name"][1:]: item for item in state()}
+    assert inspected(old, items[MIGRATE]) is None
+    assert (inspected(old, items[API]) or "").startswith(f"/{API} {IDS[API]} healthy {{")
+    assert inspected("{{json .State}}", items[MIGRATE]) == '{"Status":"exited"}'

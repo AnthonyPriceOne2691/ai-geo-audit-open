@@ -1,0 +1,14 @@
+# Сервис пробы A513 (Ч3.2б): второй `-f` — только в командах шага A513 оракула
+# (`scripts/stack_oracle_worker.py`); правила на настоящем файле и файлы продукта его не видят
+# (В8 (а)). Тот же образ и окружение, что у worker; одна копия; каталог пробы — только для чтения,
+# файлы читаемы для uid 10001; портов нет. Уборка — в том же шаге, `--remove-orphans`.
+services:
+  probe:
+    extends:
+      file: docker-compose.yml
+      service: worker
+    command: ["python", "/oracle_worker/oracle_jobs.py"]
+    deploy:
+      replicas: 1
+    volumes:
+      - ./scripts/oracle_worker:/oracle_worker:ro

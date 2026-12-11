@@ -1,0 +1,216 @@
+"""Таблицы аудитов (Ч3.1) и шагов прогона (Ч3.1в): параметры аудита, его редакция справочника и
+версия набора, статус, «без robots.txt» и отметки специалиста; шаг — попытка строкой.
+
+Аудит рождается «в очереди»; смена статуса — Ч3.1б. «Такой же» держат незаконченные статусы
+`ACTIVE` — кортеж (L251): частичный уникальный индекс `uq_audits_active_target` по домену, языку
+и стране строится из него, и его текст не зависит от `PYTHONHASHSEED`. Колонки Ч3.1 — NOT NULL:
+CHECK с NULL проходит, а индекс NULL не сравнивает. Отметки специалиста — NULL «не отмечено»,
+«без robots.txt» — «нет» по умолчанию. Колонки захвата (Ч3.3а) — с NULL по смыслу: «задачи не
+было» (`job_id`), «этапа нет» (`stage`), «не брался» (`started_at`), «причины нет» (`reason`).
+Выражения проверок записаны так, как их печатает Postgres (A236).
+
+Шаг: ключ — аудит, вид, цель, номер попытки; живая или сделанная попытка у цели — одна, условие
+частичного индекса — из кортежа `LIVE`, как у `ACTIVE`. Проверки по статусу — импликациями от
+известных значений: неизвестный статус называет своя проверка `ck_audit_steps_status` (L222).
+Цель — в байтах: строка индекса B-дерева ограничена по байтам.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from enum import StrEnum
+from typing import Final
+
+from sqlalchemy import (
+    CheckConstraint,
+    ForeignKey,
+    Identity,
+    Index,
+    Text,
+    UniqueConstraint,
+    false,
+    func,
+    text,
+)
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from ai_geo_audit.reference.models import ReferenceRevision
+from ai_geo_audit.sets.models import CheckSetVersion
+from ai_geo_audit.storage.models import Base, enum_column
+
+
+class AuditStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    PAUSED = "paused"
+    REVIEW = "review"
+    DONE = "done"
+    CANCELLED = "cancelled"
+    FAILED = "failed"
+
+
+class AuditMode(StrEnum):
+    URGENT = "urgent"
+    ECONOMY = "economy"
+
+
+class LogsAiBots(StrEnum):
+    """Отметка «ИИ-боты по логам»: получают страницы или отказ; NULL — не отмечено."""
+
+    SERVED = "served"
+    BLOCKED = "blocked"
+
+
+class StepKind(StrEnum):
+    """Вид шага: страница обхода, вывод проверки, ответ платформы, файл отчёта."""
+
+    PAGE = "page"
+    CHECK = "check"
+    ANSWER = "answer"
+    FILE = "file"
+
+
+class StepStatus(StrEnum):
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"
+
+
+class StepFailure(StrEnum):
+    """Вид сбоя: повтор поможет, не поможет, исход неизвестен."""
+
+    RETRY = "retry"
+    FINAL = "final"
+    UNKNOWN = "unknown"
+
+
+#: Статусы, что держат «такой же»: незаконченные и обходящие сайт; `review` сайт не обходит.
+ACTIVE: Final = (AuditStatus.QUEUED, AuditStatus.RUNNING, AuditStatus.PAUSED)
+#: Статусы словами — одно место для исходов, экрана и отчёта.
+WORDS: Final = {
+    AuditStatus.QUEUED: "в очереди",
+    AuditStatus.RUNNING: "в работе",
+    AuditStatus.PAUSED: "на паузе",
+    AuditStatus.REVIEW: "ждёт подтверждения",
+    AuditStatus.DONE: "готов",
+    AuditStatus.CANCELLED: "отменён",
+    AuditStatus.FAILED: "остановлен сбоем",
+}
+#: Условие индекса «такого же» — из `ACTIVE`, по его порядку.
+ACTIVE_WHERE: Final = "status IN ({})".format(", ".join(f"'{status}'" for status in ACTIVE))
+#: Попытки, что держат цель: живая и сделанная — вторую такую у цели база не примет.
+LIVE: Final = (StepStatus.RUNNING, StepStatus.DONE)
+#: Условие индекса живой попытки — из `LIVE`, по его порядку.
+LIVE_WHERE: Final = "status IN ({})".format(", ".join(f"'{status}'" for status in LIVE))
+
+
+class Audit(Base):
+    """Аудит: номер — `id`; канон домена и путь страниц — выход Ч3.1а."""
+
+    __tablename__ = "audits"
+    __table_args__ = (
+        CheckConstraint("domain ~ '^[a-z0-9.-]{3,253}$'", name="domain"),
+        CheckConstraint("language ~ '^[a-z]{2}$'", name="language"),
+        CheckConstraint("country ~ '^[A-Z]{2}$'", name="country"),
+        CheckConstraint("page_limit >= 1", name="page_limit"),
+        CheckConstraint("cardinality(priority_pages) >= 1", name="priority_pages"),
+        CheckConstraint("cardinality(queries) <= 100", name="queries"),
+        CheckConstraint("job_id ~ '^ring-[0-9a-f]{32}$'", name="job_id"),
+        CheckConstraint("stage ~ '^[a-z][a-z_]{0,39}$'", name="stage"),
+        CheckConstraint("char_length(reason) >= 1 AND char_length(reason) <= 1000", name="reason"),
+        Index(
+            "uq_audits_active_target",
+            "domain",
+            "language",
+            "country",
+            unique=True,
+            postgresql_where=text(ACTIVE_WHERE),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    domain: Mapped[str]
+    language: Mapped[str]
+    country: Mapped[str]
+    mode: Mapped[AuditMode] = mapped_column(enum_column(AuditMode, name="mode"))
+    page_limit: Mapped[int] = mapped_column()
+    priority_pages: Mapped[list[str]] = mapped_column(ARRAY(Text))
+    queries: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=text("'{}'"))
+    competitors: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=text("'{}'"))
+    check_set_version_id: Mapped[int] = mapped_column(
+        ForeignKey(CheckSetVersion.id, ondelete="RESTRICT")
+    )
+    reference_revision_id: Mapped[int] = mapped_column(
+        ForeignKey(ReferenceRevision.id, ondelete="RESTRICT")
+    )
+    status: Mapped[AuditStatus] = mapped_column(
+        enum_column(AuditStatus, name="status"), server_default=AuditStatus.QUEUED
+    )
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    ignore_robots: Mapped[bool] = mapped_column(server_default=false())
+    sc_sitemap_submitted: Mapped[bool | None]
+    sc_video_indexed: Mapped[bool | None]
+    logs_ai_bots: Mapped[LogsAiBots | None] = mapped_column(
+        enum_column(LogsAiBots, name="logs_ai_bots")
+    )
+    #: Номер задачи последнего захвата (Ч3.3а); аудит за задачей — только пока он «в работе».
+    job_id: Mapped[str | None]
+    #: Этап: при захвате нового — первый, дальше — граница этапа (Ч3.3б).
+    stage: Mapped[str | None]
+    #: Время первого захвата; повтор упавшего его сбрасывает.
+    started_at: Mapped[datetime | None]
+    #: Причина остановки сбоем (Ч3.3б); повтор упавшего её сбрасывает.
+    reason: Mapped[str | None]
+
+
+class AuditStep(Base):
+    """Шаг прогона — одна попытка: номер шага — `id`, номер попытки — из базы, переживает
+    перезапуск исполнителя; причина и вид сбоя каждой попытки остаются."""
+
+    __tablename__ = "audit_steps"
+    __table_args__ = (
+        UniqueConstraint("audit_id", "kind", "target", "attempt"),
+        CheckConstraint(
+            "octet_length(target) >= 1 AND octet_length(target) <= 2048", name="target"
+        ),
+        CheckConstraint("attempt >= 1", name="attempt"),
+        CheckConstraint(
+            "(status <> 'done' OR result IS NOT NULL)"
+            " AND (status <> 'running' AND status <> 'failed' OR result IS NULL)",
+            name="result",
+        ),
+        CheckConstraint(
+            "(status <> 'failed' OR error IS NOT NULL AND failure IS NOT NULL)"
+            " AND (status <> 'running' AND status <> 'done' OR error IS NULL AND failure IS NULL)"
+            " AND char_length(error) >= 1 AND char_length(error) <= 1000",
+            name="error",
+        ),
+        CheckConstraint(
+            "(status <> 'running' OR finished_at IS NULL)"
+            " AND (status <> 'done' AND status <> 'failed' OR finished_at IS NOT NULL)",
+            name="finished",
+        ),
+        Index(
+            "uq_audit_steps_live",
+            "audit_id",
+            "kind",
+            "target",
+            unique=True,
+            postgresql_where=text(LIVE_WHERE),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    audit_id: Mapped[int] = mapped_column(ForeignKey(Audit.id, ondelete="RESTRICT"))
+    kind: Mapped[StepKind] = mapped_column(enum_column(StepKind, name="kind"))
+    target: Mapped[str]
+    attempt: Mapped[int] = mapped_column(server_default=text("1"))
+    status: Mapped[StepStatus] = mapped_column(
+        enum_column(StepStatus, name="status"), server_default=StepStatus.RUNNING
+    )
+    result: Mapped[dict[str, object] | None] = mapped_column(JSONB)
+    error: Mapped[str | None]
+    failure: Mapped[StepFailure | None] = mapped_column(enum_column(StepFailure, name="failure"))
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    finished_at: Mapped[datetime | None]

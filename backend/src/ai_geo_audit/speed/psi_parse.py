@@ -427,10 +427,14 @@ def _noted(note: str) -> Crux:
     return Crux(gone, gone, gone, gone)
 
 
+def _value(parent: dict[str, Any], path: str) -> object:
+    """Поле родителя по полному пути: имя поля — последний отрезок пути."""
+    return parent.get(path.rpartition(".")[2])
+
+
 def _typed[T](parent: dict[str, Any], path: str, kind: type[T]) -> T:
-    """Поле по полному пути — имя поля его последний отрезок — нужного типа, иначе отказ формы
-    с путём и ключами родителя."""
-    value = parent.get(path.rpartition(".")[2])
+    """Поле по полному пути нужного типа, иначе отказ формы с путём и ключами родителя."""
+    value = _value(parent, path)
     if not isinstance(value, kind):
         raise _FormError(path, parent)
     return value
@@ -439,7 +443,7 @@ def _typed[T](parent: dict[str, Any], path: str, kind: type[T]) -> T:
 def _number(parent: dict[str, Any], path: str) -> float:
     """Конечное число: `true` и `false` — не числа, хоть Python их и считает; целое больше
     `float` — тоже: его не перевести."""
-    value = parent.get(path.rpartition(".")[2])
+    value = _value(parent, path)
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise _FormError(path, parent)
     try:
@@ -452,7 +456,7 @@ def _number(parent: dict[str, Any], path: str) -> float:
 
 
 def _maybe_text(parent: dict[str, Any], path: str) -> str | None:
-    value = parent.get(path.rpartition(".")[2])
+    value = _value(parent, path)
     if value is not None and not isinstance(value, str):
         raise _FormError(path, parent)
     return value

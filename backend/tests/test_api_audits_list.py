@@ -119,7 +119,7 @@ async def test_a956_item_fields_before_their_deliveries(
     `null`; `duration` — оба поля `null`; `after_hang` — `false`; время — UTC с `Z`."""
     await insert_committed(
         *BASE,
-        row(1, "running", domain="xn--e1afmkfd.xn--p1ai", stage="crawl", started_at=CREATED),
+        row(1, "running", domain="xn--80aikifvh.example", stage="crawl", started_at=CREATED),
         row(2, "paused"),
     )
     first = (await api.get("/api/audits")).json()["items"]
@@ -127,7 +127,7 @@ async def test_a956_item_fields_before_their_deliveries(
     second = (await api.get("/api/audits")).json()["items"]
     assert first[0] == {
         "id": 1,
-        "domain": "пример.рф",
+        "domain": "приклад.example",
         "language": "uk",
         "country": "UA",
         "mode": "economy",

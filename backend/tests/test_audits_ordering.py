@@ -11,13 +11,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from ai_geo_audit.audits.ordering import STATUSES, View, keys, places
-from ai_geo_audit.audits.timeline import attach
 from sqlalchemy import ColumnElement, DateTime, Integer, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from test_audits_models import AUDIT, BASE, insert_committed
 
 from ai_geo_audit.audits.models import Audit
+from ai_geo_audit.audits.ordering import STATUSES, View, keys, places
+from ai_geo_audit.audits.timeline import attach
 
 T0 = datetime(2026, 12, 11, 9, tzinfo=UTC)
 

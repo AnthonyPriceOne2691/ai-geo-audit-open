@@ -10,7 +10,7 @@
 - **kind:** feature
 - **repro_test:** n/a reason=не bugfix
 - **diagnosis:** n/a reason=не bugfix
-- **phase:** tasks
+- **phase:** implement
   <!-- Открыта 2026-12-11 в копии полосы `ch3-09`: ветка `ch3-09a-list` — от `d4b22df` (чистая
        копия (а)). Спека — побайтно `793e85f357e0`, план — v0.3 `20ae12cf8d17`. Пробы шага 0
        сделаны до открытия (план, «Approach»; итоги — decisions). В новый репозиторий сдача идёт

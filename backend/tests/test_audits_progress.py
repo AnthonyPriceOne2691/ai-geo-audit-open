@@ -6,9 +6,9 @@
 from __future__ import annotations
 
 import pytest
-from ai_geo_audit.audits.progress import percent
 
 from ai_geo_audit.audits.models import AuditStatus
+from ai_geo_audit.audits.progress import percent
 
 UNFINISHED = (
     AuditStatus.QUEUED,

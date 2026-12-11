@@ -14,13 +14,13 @@ from typing import Any
 import asyncpg
 import dbtools
 import pytest
-from ai_geo_audit.audits.listing import Listing, ListRequest, read_list
-from ai_geo_audit.audits.ordering import View
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from test_audits_models import AUDIT, BASE, PUBLISHED, insert_committed
 
+from ai_geo_audit.audits.listing import Listing, ListRequest, read_list
 from ai_geo_audit.audits.models import AuditMode, AuditStatus
+from ai_geo_audit.audits.ordering import View
 from ai_geo_audit.settings import values
 
 SETS = (

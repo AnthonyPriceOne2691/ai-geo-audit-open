@@ -75,21 +75,25 @@
 - L383 (`decisions.md`) — счёт вложенных в пробах. Не о теме: проб глубины в сдаче нет.
 
 ## Implement
-- [ ] T1: `audits/progress.py` — `percent(done, targets, status)`: «готов» — 100, целей нет —
+- [x] T1: `audits/progress.py` — `percent(done, targets, status)`: «готов» — 100, целей нет —
       `None`, вниз до целого, потолок 99 у пяти статусов `current` (A957; «отменён» без потолка —
       решение ведущей 2026-12-11).
-- [ ] T2: `audits/stage_names.py` — `TITLES`; страж A960 — сверка списка воркера с `TITLES`
-      подставными списками параметром теста.
-- [ ] T3: `audits/ordering.py` — порядок `current` и `finished`, номер строки по ключам, подзапрос
+- [x] T2: `audits/stage_names.py` — `TITLES`; страж A960 — сверка списка воркера с `TITLES`
+      подставными списками параметром теста. Настоящий список — после переноса Ч3.3б: до него
+      `test_stage_names.py` красный импортом `worker.stages`, так задумано.
+- [x] T3: `audits/ordering.py` — порядок `current` и `finished`, номер строки по ключам, подзапрос
       места; заготовка `audits/timeline.py` — `attach(stmt)`, две колонки `NULL` с типом формой
       `null().cast(T)`; тест договора `attach` — имена и типы колонок ([М] второй).
-- [ ] T4: `audits/listing.py` — `read_list` одной транзакцией REPEATABLE READ READ ONLY: страница,
+- [x] T4: `audits/listing.py` — `read_list` одной транзакцией REPEATABLE READ READ ONLY: страница,
       фильтры, цели и сделанные, `repeat`, `total`, числа и `waiting_max_id`, N (A951–A953,
       A955–A959, A961).
 - [ ] T5: `api/audits.py` — роутер под `working_user`, схема параметров, модели ответа, подключение
-      в `create_app()`; README «API» и «Аудиты» (A950, A954, A955).
-- [ ] Точка: красный коммит тестов T1–T5; черновик кода под `git add -N`; `net_loc` нетто, порог
+      в `create_app()`; README «API» и «Аудиты» (A950, A954, A955). Коммит — после слияния Ч1.9а:
+      mypy хука судит весь пакет, `access.working_user` приходит с ней; A950 — с её пропусками.
+- [x] Точка: красный коммит тестов T1–T5; черновик кода под `git add -N`; `net_loc` нетто, порог
       2300; проба мёртвого кода гейта — заготовка `timeline.py` живая (её держат A952 и A956).
+      Красный — `b4e139b`; черновик кода T1–T5 под `git add -N` — нетто 1210 к `d4b22df`, ниже
+      2300; гейт мёртвого кода — Passed (decisions).
 
 ## Verify
 - [ ] T6: обещанные планом тесты — таблицей «план → файл теста» (L197); весь набор, обе стадии

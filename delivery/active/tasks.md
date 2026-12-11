@@ -19,9 +19,11 @@
       документации, сверка с записью — до вершины verify.
 
 ## Срез один — A1050–A1061
-- [ ] T1: красный коммит — тесты A1050–A1061 (`test_config_speed.py`, `test_speed_psi_parse.py`,
+- [x] T1: красный коммит — тесты A1050–A1061 (`test_config_speed.py`, `test_speed_psi_parse.py`,
       `test_speed_psi_request.py`), строки `CASES` в `test_config.py` на семь ключей (A2) и
-      подделка `tests/psi_fakes.py`; красный — на заготовках, падают на своих ожиданиях.
+      подделка `tests/psi_fakes.py`; красный — на заготовках, падают на своих ожиданиях. Прогон
+      на своих Postgres и Redis в слоте центра: собрано 122, красных 53 — все новые и два A8
+      (`.env.example` без строк PSI), прочие 69 зелёные.
 - [ ] Точка: мера тестов — гейтом, кода — `git add -N` и `git diff --numstat HEAD` нетто; строка
       «мера N, порог 1908» здесь и ведущей.
 - [ ] T2: настройки — `config/speed.py` (`PsiSettings`), `config/__init__.py` (экземпляр `psi`,

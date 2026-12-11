@@ -108,6 +108,13 @@ CASES = [
             ("AUDIT_PARALLEL_DEFAULT", str(params_sample.TWO.parallel_default), "parallel_default"),
         )
     ),
+    ("PAGESPEED_API_KEY", "psi-case-label-x", config.PsiSettings, "key", None),
+    ("PSI_SECONDS", "90", config.PsiSettings, "seconds", 90),
+    ("PSI_STRATEGIES", "desktop", config.PsiSettings, "strategies_text", "desktop"),
+    ("PSI_ATTEMPTS", "2", config.PsiSettings, "attempts", 2),
+    ("PSI_RETRY_SECONDS", "30", config.PsiSettings, "retry_seconds", 30),
+    ("PSI_STAGE_SECONDS_URGENT", "600", config.PsiSettings, "stage_seconds_urgent", 600),
+    ("PSI_STAGE_SECONDS_ECONOMY", "7200", config.PsiSettings, "stage_seconds_economy", 7200),
 ]
 
 

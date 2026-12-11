@@ -206,7 +206,7 @@ async def test_a1058_key_never_leaves(google: Google, caplog: pytest.LogCaptureF
     [
         ("ftp://site.example/", "mobile", K, "адрес замера — только http или https с хостом"),
         (
-            "https://name" + ":" + "word@site.example/",
+            "https://name" + ":" + "word" + "@site.example/",
             "mobile",
             K,
             "адрес замера — без имени и пароля",
@@ -214,7 +214,7 @@ async def test_a1058_key_never_leaves(google: Google, caplog: pytest.LogCaptureF
         (PAGE + "a" * 2048, "mobile", K, "адрес замера длиннее 2048 байт"),
         (PAGE + "\x00", "mobile", K, "адрес замера с NUL"),
         (PAGE, "tablet", K, "стратегия PageSpeed — mobile или desktop"),
-        (PAGE, "mobile", "", "ключ PageSpeed пустой"),
+        (PAGE, "mobile", "", "ключ PageSpeed пустой — без ключа замера нет"),
     ],
 )
 async def test_a1059_bad_input_refused_before_request(

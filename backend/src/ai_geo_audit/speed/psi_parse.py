@@ -156,13 +156,11 @@ _QUOTAS = {
 
 
 class _FormError(Exception):
-    """Ответ не той формы: путь поля и ключи, что пришли на его уровне."""
+    """Ответ не той формы: в `args` — путь поля и ключи, что пришли на его уровне."""
 
     def __init__(self, path: str, parent: object) -> None:
-        super().__init__(path)
-        self.path = path
         names = sorted(parent) if isinstance(parent, dict) else []
-        self.came = said(", ".join(names), "") or "—"
+        super().__init__(path, _cut(", ".join(names)) or "—")
 
 
 def failed(
@@ -191,18 +189,20 @@ def failed(
 
 
 def said(text: str, key: str) -> str:
-    """Текст Google или сбоя для причины: ключ — меткой, затем не длиннее `REASON_CHARS`."""
-    text = _unkeyed(text, key)
+    """Текст Google или сбоя для причины: ключ — меткой, затем не длиннее `REASON_CHARS`. Ключ
+    здесь и ниже непустой: его проверил замер до запроса."""
+    return _cut(text.replace(key, KEY_LABEL))
+
+
+def _cut(text: str) -> str:
+    """Не длиннее `REASON_CHARS`: дальше — «…»."""
     return text if len(text) <= REASON_CHARS else text[: REASON_CHARS - 1] + "…"
 
 
-def _unkeyed(text: str, key: str) -> str:
-    """Ключ — меткой, без обрезки."""
-    return text.replace(key, KEY_LABEL) if key else text
-
-
 def read_answer(url: str, strategy: str, body: bytes, key: str) -> SpeedRead:
-    """Ответ 200: не JSON — `api` с повтором; JSON — строгий разбор и копия."""
+    """Ответ 200: не JSON — `api` с повтором; JSON — строгий разбор и копия. Глубину, которую
+    принял разбор, запись копии тоже берёт (проба: 9997 уровней — и разбор, и запись), поэтому
+    `RecursionError` ловится только у разбора."""
     try:
         data = json.loads(body)
     except RecursionError:
@@ -212,11 +212,9 @@ def read_answer(url: str, strategy: str, body: bytes, key: str) -> SpeedRead:
     _scrub(data, key)
     try:
         read = _read(url, strategy, data)
-        copy = gzip.compress(json.dumps(data, ensure_ascii=False).encode(), mtime=0)
     except _FormError as error:
         return _form(url, strategy, error)
-    except RecursionError:
-        return _form(url, strategy, _FormError(DEEP, None))
+    copy = gzip.compress(json.dumps(data, ensure_ascii=False).encode(), mtime=0)
     return replace(read, copy=copy)
 
 
@@ -238,7 +236,7 @@ def _verdict(status: int, body: bytes, key: str) -> Verdict:
         return _lighthouse(lighthouse.group(1))
     if status >= 500 or 300 <= status < 400:
         return Verdict(Kind.API, f"PageSpeed ответил {status}", retry=True)
-    text = message or said(body.decode("utf-8", "replace").strip(), key)
+    text = message or said(body.decode(errors="replace").strip(), key)
     return Verdict(Kind.API, text or f"PageSpeed ответил {status}")
 
 
@@ -259,36 +257,34 @@ def _reasons(error: dict[str, Any]) -> list[str]:
 
 
 def _lighthouse(code: str) -> Verdict:
-    reason = said(f"Lighthouse не открыл страницу: {code}", "")
+    reason = _cut(f"Lighthouse не открыл страницу: {code}")
     return Verdict(Kind.LIGHTHOUSE, reason, retry=code in RETRY_CODES)
 
 
 def _form(url: str, strategy: str, error: _FormError) -> SpeedRead:
     """Отказ формы: одна запись ERROR `psi-form` с путём поля — без тела, ключа и адреса."""
-    log.error("psi-form", extra={"field_path": error.path})
-    reason = f"ответ PageSpeed не той формы: {error.path}; пришло: {error.came}"
+    path, came = error.args
+    log.error("psi-form", extra={"field_path": path})
+    reason = f"ответ PageSpeed не той формы: {path}; пришло: {came}"
     return failed(url, strategy, Verdict(Kind.FORM, reason))
 
 
 def _scrub(data: object, key: str) -> None:
     """Обходом без рекурсии: снимок экрана (`data:image/…`) — меткой, ключ — меткой в каждой
     строке и в имени поля. Глубина, которую принял разбор, обходу не страшна."""
-    stack = [data]
+    stack: list[Any] = [data] if isinstance(data, dict | list) else []
     while stack:
         node = stack.pop()
         if isinstance(node, dict):
-            for name in [name for name in node if key and key in name]:
+            for name in [name for name in node if key in name]:
                 node[name.replace(key, KEY_LABEL)] = node.pop(name)
             places: list[tuple[Any, Any]] = list(node.items())
-        elif isinstance(node, list):
-            places = list(enumerate(node))
         else:
-            continue
+            places = list(enumerate(node))
         for place, value in places:
             if isinstance(value, str):
-                node[place] = (
-                    SHOT_LABEL if value.startswith("data:image/") else _unkeyed(value, key)
-                )
+                shot = value.startswith("data:image/")
+                node[place] = SHOT_LABEL if shot else value.replace(key, KEY_LABEL)
             elif isinstance(value, dict | list):
                 stack.append(value)
 
@@ -296,23 +292,23 @@ def _scrub(data: object, key: str) -> None:
 def _read(url: str, strategy: str, data: object) -> SpeedRead:
     if not isinstance(data, dict):
         raise _FormError("корень", None)
-    lighthouse = _typed(data, _LIGHTHOUSE, "", dict)
+    lighthouse = _typed(data, _LIGHTHOUSE, dict)
     page, origin, fallback = _field(data)
     if code := _runtime_code(lighthouse):
         verdict = _lighthouse(code)
         return failed(url, strategy, verdict, page=page, origin=origin, origin_fallback=fallback)
-    audits = _typed(lighthouse, "audits", _LIGHTHOUSE, dict)
+    audits = _typed(lighthouse, _AUDITS, dict)
     return SpeedRead(
         url,
         strategy,
         Outcome.MEASURED,
-        final_url=_typed(lighthouse, "finalUrl", _LIGHTHOUSE, str),
+        final_url=_typed(lighthouse, f"{_LIGHTHOUSE}.finalUrl", str),
         lab=_lab(audits),
         page=page,
         origin=origin,
         origin_fallback=fallback,
-        version=_typed(lighthouse, "lighthouseVersion", _LIGHTHOUSE, str),
-        analyzed_at=_typed(data, "analysisUTCTimestamp", "", str),
+        version=_typed(lighthouse, f"{_LIGHTHOUSE}.lighthouseVersion", str),
+        analyzed_at=_typed(data, "analysisUTCTimestamp", str),
     )
 
 
@@ -324,7 +320,7 @@ def _runtime_code(lighthouse: dict[str, Any]) -> str:
         return ""
     if not isinstance(runtime, dict):
         raise _FormError(f"{_LIGHTHOUSE}.runtimeError", lighthouse)
-    code = _typed(runtime, "code", f"{_LIGHTHOUSE}.runtimeError", str)
+    code = _typed(runtime, f"{_LIGHTHOUSE}.runtimeError.code", str)
     return "" if code == "NO_ERROR" else code
 
 
@@ -346,10 +342,10 @@ def _lab(audits: dict[str, Any]) -> Lab:
 def _audit(audits: dict[str, Any], name: str) -> Metric:
     """Обязательный аудит: число, или примечание Lighthouse, если он сам сказал «нет»."""
     path = f"{_AUDITS}.{name}"
-    audit = _typed(audits, name, _AUDITS, dict)
+    audit = _typed(audits, path, dict)
     if note := _lighthouse_note(audit):
         return Metric(None, note)
-    return Metric(_number(audit, "numericValue", path))
+    return Metric(_number(audit, f"{path}.numericValue"))
 
 
 def _lighthouse_note(audit: dict[str, Any]) -> str:
@@ -360,7 +356,7 @@ def _lighthouse_note(audit: dict[str, Any]) -> str:
     if mode != "error":
         return ""
     message = audit.get("errorMessage")
-    return said(f"Lighthouse: {message if isinstance(message, str) else 'ошибка'}", "")
+    return _cut(f"Lighthouse: {message if isinstance(message, str) else 'ошибка'}")
 
 
 def _diagnostic(audits: dict[str, Any], name: str) -> list[Any] | Metric:
@@ -374,8 +370,8 @@ def _diagnostic(audits: dict[str, Any], name: str) -> list[Any] | Metric:
         raise _FormError(path, audits)
     if note := _lighthouse_note(audit):
         return Metric(None, note)
-    details = _typed(audit, "details", path, dict)
-    return _typed(details, "items", f"{path}.details", list)
+    details = _typed(audit, f"{path}.details", dict)
+    return _typed(details, f"{path}.details.items", list)
 
 
 def _scripts(items: list[Any]) -> Metric:
@@ -383,7 +379,7 @@ def _scripts(items: list[Any]) -> Metric:
     path = f"{_AUDITS}.resource-summary.details.items"
     for index, item in enumerate(items):
         if isinstance(item, dict) and item.get("resourceType") == "script":
-            return Metric(_number(item, "transferSize", f"{path}.{index}"))
+            return Metric(_number(item, f"{path}.{index}.transferSize"))
     return Metric(None, NO_DIAGNOSTICS)
 
 
@@ -412,8 +408,8 @@ def _crux(data: dict[str, Any], name: str, absent: str) -> Crux:
     lcp, cls, inp, ttfb = (
         _percentile(metrics, metric, f"{name}.metrics", scale) for metric, scale in _CRUX_METRICS
     )
-    category = _maybe_text(block, "overall_category", name)
-    return Crux(lcp, cls, inp, ttfb, category, _maybe_text(block, "id", name))
+    category = _maybe_text(block, f"{name}.overall_category")
+    return Crux(lcp, cls, inp, ttfb, category, _maybe_text(block, f"{name}.id"))
 
 
 def _percentile(metrics: dict[str, Any], name: str, path: str, scale: int) -> Metric:
@@ -423,7 +419,7 @@ def _percentile(metrics: dict[str, Any], name: str, path: str, scale: int) -> Me
     where = f"{path}.{name}"
     if not isinstance(metric, dict):
         raise _FormError(where, metrics)
-    return Metric(_number(metric, "percentile", where) / scale)
+    return Metric(_number(metric, f"{where}.percentile") / scale)
 
 
 def _noted(note: str) -> Crux:
@@ -431,24 +427,32 @@ def _noted(note: str) -> Crux:
     return Crux(gone, gone, gone, gone)
 
 
-def _typed[T](parent: dict[str, Any], name: str, path: str, kind: type[T]) -> T:
-    """Поле нужного типа, иначе отказ формы с путём и ключами родителя."""
-    value = parent.get(name)
+def _typed[T](parent: dict[str, Any], path: str, kind: type[T]) -> T:
+    """Поле по полному пути — имя поля его последний отрезок — нужного типа, иначе отказ формы
+    с путём и ключами родителя."""
+    value = parent.get(path.rpartition(".")[2])
     if not isinstance(value, kind):
-        raise _FormError(f"{path}.{name}" if path else name, parent)
+        raise _FormError(path, parent)
     return value
 
 
-def _number(parent: dict[str, Any], name: str, path: str) -> float:
-    """Конечное число; `true` и `false` — не числа, хоть Python их и считает."""
-    value = parent.get(name)
-    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
-        raise _FormError(f"{path}.{name}", parent)
-    return value
+def _number(parent: dict[str, Any], path: str) -> float:
+    """Конечное число: `true` и `false` — не числа, хоть Python их и считает; целое больше
+    `float` — тоже: его не перевести."""
+    value = parent.get(path.rpartition(".")[2])
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise _FormError(path, parent)
+    try:
+        number = float(value)
+    except OverflowError:
+        raise _FormError(path, parent) from None
+    if not math.isfinite(number):
+        raise _FormError(path, parent)
+    return number
 
 
-def _maybe_text(parent: dict[str, Any], name: str, path: str) -> str | None:
-    value = parent.get(name)
+def _maybe_text(parent: dict[str, Any], path: str) -> str | None:
+    value = parent.get(path.rpartition(".")[2])
     if value is not None and not isinstance(value, str):
-        raise _FormError(f"{path}.{name}", parent)
+        raise _FormError(path, parent)
     return value

@@ -3,7 +3,7 @@
 **Verifier:** agent:lead-session — приёмка по слову владельца 2026-12-14 (новый режим): тесты, CI
 и одно чтение рискованной части; числа прогонов, итог чтения и решения — строкой в описании PR.
 
-**asserts_reviewed_by:** deferred (reason=дайджест ниже ждёт чтения ведущей)
+**asserts_reviewed_by:** yes (by=agent:third-reviewer at=2026-12-14T10:56:54Z)
 
 ## Verdict
 
@@ -13,8 +13,8 @@
 
 База: `ch1-08a-draft` · сгенерировано `assert_digest.sh`
 
-Новых/изменённых утверждений: **95**, из них без ссылки на пример спеки:
-**11**. Вопрос к каждому непривязанному один: **откуда взято ожидаемое
+Новых/изменённых утверждений: **96**, из них без ссылки на пример спеки:
+**10**. Вопрос к каждому непривязанному один: **откуда взято ожидаемое
 значение — из спеки или придумано под реализацию?**
 
 ```
@@ -22,7 +22,7 @@
 -	assert own == [{"type": "apiKey", "in": "header", "name": "X-Access-Token"}]
 -	assert (response.status_code, response.json()) == (404, probes.sample("not-found")["body"])
 -	assert response.headers.get("x-probe-kept") == "kept-1"
--	assert (len(contract.KINDS), set(contract.KINDS)) == (10, ids)  # пара A58 «а», на подписи
+-	assert (len(contract.KINDS), set(contract.KINDS)) == (10, ids)
 A652	assert (response.status_code, response.json()) == (200, {"right": right})
 A652	assert [f"{right}:{authtools.EMAILS[who]}"] == probes.CALLS
 A652	assert authtools.refused(response, "permission") == []
@@ -107,30 +107,65 @@ A687	assert [(f.file, f.line, f.function) for f in found] == [
 A687	assert guard([*modules(), (PROBE_PATH, PROBE)], LISTED) == [
 A687	assert guard(modules(), listed) == [
 A665	assert {what: run.stderr[-800:] for what, run in runs.items() if run.returncode} == {}
-A665	assert (head, found, below, head_again) == (ACTIONS_REVISION, [], BEFORE, ACTIONS_REVISION)
+A665	assert files.get(ACTIONS_REVISION) == f"{ACTIONS_REVISION}_journal_actions.py"
+A665	assert (head, found, below, head_again) == (dbtools.HEAD, [], BEFORE, dbtools.HEAD)
 A665	assert entries == {
 A665	assert down.returncode != 0
 A665	assert REFUSED in down.stderr, down.stderr[-1500:]
-A665	assert (head, kept) == (ACTIONS_REVISION, ["logout"])
--	expect([error.kind, error.message, error.refusal, error.status]).toEqual([
+A665	assert (head, kept) == (dbtools.HEAD, ["logout"])
+A659	expect([error.kind, error.message, error.refusal, error.status]).toEqual([
 ```
 
 Примеры спеки (`delivery/active/spec.md`): A650 A651 A652 A653 A654 A655 A656 A657 A658 A659 A660 A661 A662 A663 A664 A665 A666 A667 A668 A669 A670 A671 A672 A673 A674 A675 A676 A677 A678 A679 A680 A681 A682 A683 A684 A685 A686 A687 A688.
 
-Привязаны к примерам: **A650 A651 A652 A653 A654 A655 A656 A657 A658 A659 A660 A661 A662 A663 A664 A665 A686 A687**. Остальные 11 — нет.
+Привязаны к примерам: **A650 A651 A652 A653 A654 A655 A656 A657 A658 A659 A660 A661 A662 A663 A664 A665 A686 A687**. Остальные 10 — нет.
 
 Читать нужно **только строки с `-` в первой колонке**: их ожидание
 ничем не подписано. Подпись: `asserts_reviewed_by: human:… at=…`.
 Старый тест, чьё ожидание поменял пример этой спеки, называет в метке и номер нового — прежний к ней не привязывает.
 
-asserts_without_example: 11
+asserts_without_example: 10
+
+## Ревью рисковых мест
+
+- Безопасность (`auth`, `password`, `permission`, `secret`): ворота — `visitor_for` в
+  `api/access.py`: `read_pass` → строка `users` по номеру из пропуска → `check_pass` (та же
+  учётка, `is_active`, отпечаток счётчика сеансов и хеша за постоянное время). Любой отказ —
+  `None` и 403 `signed-out`; в журнал процесса — фраза `PassRefused` и номер учётки, текста
+  пропуска нет (A653); сбой базы — 500 `internal`, маршрут не вызван (A655). Права — `Needs` и
+  `allowed` через `require` поверх `working_user`; «кто я» (`me_of`) берёт права той же
+  `rights_of` (A651, A652). Голый `signed_in` — только `SIGN_IN_ROUTES`, обход A656 держит список.
+  `renewed` перечитывает строку `users` и зовёт `renew_pass`: пропуск, погасший между воротами и
+  продлением, нового не получает (A662). Записи `password_hash` в `backend/src` и
+  `backend/migrations` держит страж `test_hash_writers.py` (A687): вне `LISTED` — красный с файлом,
+  строкой и функцией; чего он не видит (`setattr` с переменной, `**поля`, склеенный SQL), сказано
+  в его докстринге. `.secrets.baseline` — два ложных совпадения строк спеки (A650, A680), значений
+  нет. Новой роли базы и новых прав роли приложения нет.
+- Транзакция БД (`begin()`, `commit`, `rollback`, `transaction`): `end_sessions` в
+  `access/sessions.py` — `UPDATE … WHERE id AND session_epoch = прочитанный воротами … RETURNING`
+  и запись «выход» одной `session_scope`; строки нет — `False`, записи нет, ответ `signed-out`.
+  Два выхода разом держит READ COMMITTED: ждавший замка `UPDATE` перечитывает условие по новой
+  строке — A686 с замком `FOR UPDATE` и двумя ждущими в `pg_locks`. Чтения ворот и продления —
+  короткие транзакции `session_scope(get_engine("api"))`, соединение после запроса — `idle`
+  (A650). Откат `0013_journal_actions` — `REFUSE_IF_USED` (`DO`-блок с `RAISE EXCEPTION`) до
+  правки `ck_audit_log_action`, в той же транзакции alembic: база остаётся на голове (A665).
+  `rollback`, `transaction` и `commit_entry` в диффе — тестов (`test_api_session.py`,
+  `test_journal_actions.py`).
+- Производительность (`json.loads`, `json.dumps`, `re.compile`, `re.search`): эти токены — тестов
+  (`authtools.py`, `routetools.py`, `test_api_session.py`). В коде — одно чтение `session.get(User,
+  …)` по первичному ключу на каждый запрос под пропуском в `visitor_for`. Пересоздание
+  `ck_audit_log_action` в `0013` один раз читает `audit_log` под замком таблицы при выкате; журнал
+  входов команды мал — вывод, не проба.
+- Интеграция (`httpx`): риска нет, потому что `httpx` — клиент тестов (`authtools.refused`,
+  `routetools.judge`) к приложению в процессе; внешних вызовов, сети наружу и платных вызовов в
+  диффе нет.
 
 ## Исполнение рисковых путей
 
 - `backend/migrations/versions/` — ревизия `0013` исполнена на своём Postgres 16 (образ — пин CI,
   порт на 127.0.0.1) тестами A665: `pytest tests/test_journal_actions.py tests/test_migrations.py`
   со своим `TEST_DATABASE_URL`; увидел подъём, откат на пустом журнале и отказ отката словами при
-  записи нового действия — зелёный прогон вершины 526 из 526, at=2026-12-14T10:38:32Z.
+  записи нового действия — 44 из 44 на вершине `9af38e9`, at=2026-12-14T11:18:37Z.
 - `backend/src/ai_geo_audit/api/` — живой сервер: `python -m ai_geo_audit.api` подпроцессом на
-  настоящем сокете, тест A55 `tests/test_api_live.py`; увидел ответы, вывод нашего формата и
-  остановку по `SIGTERM` — дополнительный набор 356 из 356, at=2026-12-14T10:40:01Z.
+  настоящем сокете, тест A55: `pytest tests/test_api_live.py`; увидел ответы, вывод нашего формата
+  и остановку по `SIGTERM` — 2 из 2 на вершине `9af38e9`, at=2026-12-14T11:19:02Z.

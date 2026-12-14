@@ -42,7 +42,8 @@ React с Vite и Mantine, pytest, docker compose.
 - Аудит зависимостей ходит в сеть: у его хука `stages: [manual]`, место — CI; руками —
   `bash scripts/lint/check_deps_audit.sh` (Python — по `uv.lock`, JS — по замку фронта; снимок JS
   — 11 умеренных dev-зависимостей, A389).
-- Порчи TS — CI на запросе (джоба `frontend`); руками, из корня копии:
+- Порчи TS — CI на запросе (записи `ts` долей `mutation-shard`, сумма TS в `mutation`); руками,
+  из корня копии:
   `LINT_PY_SRC=нет-такого-каталога bash scripts/lint/check_mutation_gate.sh`. Песочница и отчёт —
   `.stryker-tmp/` и `reports/stryker/` в корне.
 - Гейты видят только файлы в индексе: новый файл — `git add <файл>`, потом прогон.
@@ -60,9 +61,9 @@ React с Vite и Mantine, pytest, docker compose.
 
 - `.github/workflows/quality.yml` — джобы `gates` (pre-commit и гейты), `delivery` (фазовый гейт,
   подпись необратимого) и `tests` (служба Postgres по дайджесту, сверка замка, набор с покрытием,
-  покрытие изменённого, мутации — только на запросе) и `frontend` (Node из `frontend/.nvmrc`,
-  `npm ci`, `npm run check`, порчи TS — только на запросе); `main-guard.yml` — задача «RED on
-  main» на красный прогон quality после push в main. Правила держат
+  покрытие изменённого), доли порч `mutation-shard` и сумма `mutation` — Python и TS, только на
+  запросе, и `frontend` (Node из `frontend/.nvmrc`, `npm ci`, `npm run check`); `main-guard.yml` —
+  задача «RED on main» на красный прогон quality после push в main. Правила держат
   `backend/tests/test_ci_contract.py`, `backend/tests/test_ci_contract_front.py` и
   `backend/tests/test_tests_job.py`. Обязательную проверку `frontend` в защите main включает
   ведущая после слияния В1б.

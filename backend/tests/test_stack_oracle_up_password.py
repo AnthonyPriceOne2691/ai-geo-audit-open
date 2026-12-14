@@ -1,6 +1,7 @@
 """Третий `up` живого шага 6в-3б — смена пароля роли сервиса (A194, вторая строка; A183): правка
-пары, `verify` до `up`, `check`, Id после `up`, вход прежним адресом, `verify` после него; красные
-строки после смены пары — под маской с прежней парой. Машина, фикстуры и прочие `up` — в
+пары, `verify` до `up`, `check`, Id после `up`, вход прежним адресом, канарейка — «нет связи»
+(6в-4, A550), `verify` после него; красные строки после смены пары, и `verify --logs` и
+`--journal` за ним, — под маской с прежней парой. Машина, фикстуры и прочие `up` — в
 `test_stack_oracle_up.py`; тесты третьего `up` — своим файлом по плану 6в-3б (риски, «Длина тестов
 шага»)."""
 
@@ -18,6 +19,7 @@ from test_stack_oracle_up import (
     MIGRATE,
     MOVED,
     NAME,
+    NO_LINK,
     PRIOR,
     REDIS,
     STEP,
@@ -133,6 +135,10 @@ REDS = [
         "третий up: нет «разовый migrate: код 0»",
     ),
     (
+        spoil_text(2, NO_LINK, NO_LINK.replace("нет связи", "ответ 503 без ok")),
+        f"третий up: нет «{NO_LINK}»",
+    ),
+    (
         put("states", 3, state(moved=(API, *WORKERS))),
         "третий up: ai-geo-audit-db-1: Id прежний",
     ),
@@ -209,8 +215,9 @@ def test_a401_a188_a194_a190_red_on_each_judged_line_and_teardown_runs(
 SECRET = f"{PRIOR['API_DATABASE_URL']} {PRIOR['POSTGRES_APP_PASSWORD']}"
 
 
-def secret_result(field: str, at: int) -> Callable[[Machine], None]:
-    """Строка итога вывода `up` или `verify` с номером `at` — отказ с прежней парой, код 1."""
+def secret_result(field: str, at: int | str) -> Callable[[Machine], None]:
+    """Строка итога вывода `up` или `verify` с номером или флагом `at` — отказ с прежней парой,
+    код 1."""
 
     def change(machine: Machine) -> None:
         outs = getattr(machine, field)
@@ -234,10 +241,21 @@ def secret_check(machine: Machine) -> None:
         (secret_check, "третий up: check — код 1"),
         (secret_result("ups", 2), "третий up: код 1"),
         (secret_result("verifies", 3), "третий up: verify — код 1"),
+        (secret_result("flagged", "--logs"), "verify --logs: verify — код 1"),
+        (secret_result("flagged", "--journal"), "verify --journal: verify — код 1"),
         (secret_result("ups", 3), "четвёртый up: код 1, отказа migrate нет"),
         (secret_result("verifies", 4), "четвёртый up: verify — код 1, не красная ревизия"),
     ],
-    ids=["verify-до-up", "check", "третий", "verify-третьего", "четвёртый", "verify-четвёртого"],
+    ids=[
+        "verify-до-up",
+        "check",
+        "третий",
+        "verify-третьего",
+        "verify-logs",
+        "verify-journal",
+        "четвёртый",
+        "verify-четвёртого",
+    ],
 )
 def test_a183_red_line_after_the_pair_change_masks_the_prior_pair(
     step: ModuleType | None,

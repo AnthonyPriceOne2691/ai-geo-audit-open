@@ -62,6 +62,12 @@ jobs:
           echo "BASE=$base" >> "$GITHUB_ENV"
           echo "база диффа: $base"
 
+      # Страж корня (адаптация, scripts/lint/adapted.json; A936, A938): из HEAD достижим один
+      # корень, и он — корень основы `BASE`. Запрос между несвязанными историями GitHub не
+      # откроет: здесь ловится смешанная история, чужой корень — хук pre-push. Только stdlib.
+      - name: Страж корня
+        run: python3 -I scripts/root_guard.py --base "$BASE"
+
       # Версия — минор из requires-python (A99).
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:

@@ -26,9 +26,9 @@ if TYPE_CHECKING:
     from ai_geo_audit.config.startup_checks import Process
 
 #: Процессы проверки старта (`startup_checks.Process`): её модуль грузит конфиг, и до `try` его не
-#: импортировать — список свой, равенство держит тест.
-PROCESSES: tuple[Process, ...] = ("api", "worker", "migrate", "reference")
-USAGE = "использование: python -m ai_geo_audit.ops.config_check api|worker|migrate|reference"
+#: импортировать — список свой, равенство держит тест. Строка использования — из него же.
+PROCESSES: tuple[Process, ...] = ("api", "worker", "migrate", "reference", "accounts")
+USAGE = "использование: python -m ai_geo_audit.ops.config_check " + "|".join(PROCESSES)
 
 
 def _process(argv: Sequence[str]) -> Process | None:

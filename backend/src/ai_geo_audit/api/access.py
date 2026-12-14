@@ -55,7 +55,7 @@ VisitorCheck = Callable[[str], Awaitable[Visitor | None]]
 
 
 async def visitor_for(token: str) -> Visitor | None:
-    """Проверка пропуска. До Ч1.8 пропусков нет: не признаётся ни один."""
+    """Проверка пропуска. До Ч1.9 пропусков нет: не признаётся ни один."""
     del token
     return None
 

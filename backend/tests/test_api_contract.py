@@ -53,7 +53,7 @@ WITHOUT_PASS = [
 async def test_a42_without_a_valid_pass_everything_is_signed_out(
     method: str, path: str, headers: dict[str, str]
 ) -> None:
-    """A42: ворота с настоящей проверкой (до Ч1.8 она не признаёт ни одного пропуска): закрытая
+    """A42: ворота с настоящей проверкой (до Ч1.9 она не признаёт ни одного пропуска): закрытая
     проба без заголовков, с `Authorization` `Bearer` и `Basic`, с чужим `X-Access-Token`;
     `/api/nope`; `/`; `/api/health/` и `/api/health/x`; закрытая проба и `/api/nope` методами
     `HEAD`, `OPTIONS`, `PUT`, `PATCH`, `DELETE` — всё 403 по образцу `signed-out`, без

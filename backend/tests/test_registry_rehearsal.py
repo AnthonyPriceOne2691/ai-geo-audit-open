@@ -35,6 +35,11 @@ REFS = {"BACKEND_IMAGE": f"{PATHS[0]}@{DIGESTS[0]}", "WEB_IMAGE": f"{PATHS[1]}@{
 ARGS = ("--rehearsal", SHA, "--backend-digest", DIGESTS[0], "--web-digest", DIGESTS[1])
 IDS = {REFS["BACKEND_IMAGE"]: "sha256:id-backend", REFS["WEB_IMAGE"]: "sha256:id-web"}
 PID, NEIGHBOR = "4242", 18181
+#: Pid нашего `sudo` в фоне; дерево процессов машины — `pgrep -P` по родителю.
+SUDO = 777
+TREE = {str(SUDO): [PID], PID: ["501"]}
+#: Имя копии `up` номер n — по образцу имени копии скрипта выката.
+COPY = "20261214T0900{:02d}000000Z-{}"
 SINCE = "2026-12-14T09:00:00Z"
 RUNNING = f"идёт выкат: процесс {PID} с {SINCE}"
 STALE = f"устаревшая метка: процесс {PID} с {SINCE} — процесс не живёт"
@@ -49,6 +54,7 @@ class Process:
     def __init__(self, machine: Machine, argv: tuple[str, ...], out: IO[bytes]) -> None:
         self.machine, self.argv = machine, argv
         self.returncode: int | None = None
+        self.pid = SUDO
         out.write("10:00:00 up: начало\n".encode())
         machine.lock, machine.polls, machine.process = "running", 0, self
 
@@ -76,13 +82,14 @@ class Machine:
         self.process: Process | None = None
         self.started: list[tuple[str, ...]] = []
         self.limits: list[float | None] = []
+        self.tree: dict[str, list[str]] = dict(TREE)
 
     def done(self, argv: tuple[str, ...], code: int, out: str) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(list(argv), code, out, "")
 
     def up(self, argv: tuple[str, ...]) -> subprocess.CompletedProcess[str]:
         self.ups += 1
-        copy = None if self.ups == 1 else f"c{self.ups}"
+        copy = None if self.ups == 1 else COPY.format(self.ups, str(self.ups) * 12)
         rows = ["up: начало", "вход сверен: SHA, репетиция по реестру, дерево на SHA, адрес origin"]
         rows += [STALE + ", метка снята"] if self.lock == "stale" else []
         rows.append(reh.PULLED)
@@ -133,8 +140,6 @@ class Machine:
             self.lock = "stale"
             if self.process is not None:
                 self.process.returncode = -9
-        if argv[:1] == ("pkill",) and self.process is not None:
-            self.process.returncode, self.lock = -9, "stale"
         if argv[:2] == ("docker", "compose") and "down" in argv:
             return self.done(argv, self.down_code, "")
         return self.done(argv, 0, "")
@@ -202,7 +207,7 @@ def machine(monkeypatch: pytest.MonkeyPatch) -> Machine:
         monkeypatch.setattr(module, "sudo", fake.sudo)
         monkeypatch.setattr(module, "root", fake.root)
     monkeypatch.setattr(reh, "start_up", fake.start_up)
-    monkeypatch.setattr(reh, "children", lambda _pid: ["501"])
+    monkeypatch.setattr(reh, "children", lambda pid: fake.tree.get(pid, []))
     monkeypatch.setattr(reh, "settle", lambda pids: fake.calls.append(("settle", *pids)))
     monkeypatch.setattr(reh, "POLL", 0)
     monkeypatch.setattr(reh, "git", lambda *argv: ORIGIN if argv[0] == "remote" else SHA)
@@ -267,7 +272,8 @@ def test_k4_order_from_roots_to_repeat_and_cleanup(machine: Machine, server: Ser
     assert server.killed and run.docker.cleaned
     labels = [f"{path}:{SHA}" for path in PATHS]
     assert run.docker.images == [*REFS.values(), *labels]
-    assert "восстановление — копия c2, шагов 4, up — сверка ок, проверочная строка та же" in line
+    copy = COPY.format(2, "2" * 12)
+    assert f"восстановление — копия {copy}, шагов 4, up — сверка ок, проверочная строка" in line
     assert "обрыв — процесс снят после копии, метка устаревшая; повтор — метка снята" in line
 
 
@@ -361,16 +367,38 @@ def test_k4_up_ending_before_the_copy_line_is_red_without_kill(
     assert not [call for call in machine.calls if call[:2] == ("root", "kill")]
 
 
-def test_k4_no_copy_line_in_time_kills_every_deploy_process(
+def test_k4_no_copy_line_in_time_kills_only_our_sudo_tree(
     machine: Machine, server: Server, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Строки копии нет за предел `up` — красное; `up` в фоне жив — снят `pkill` по пути
-    скрипта выката, уборка после."""
+    """Строки копии нет за предел `up` — красное; `up` в фоне жив — `kill -KILL` всем потомкам
+    нашего `sudo` и ему самому, а не каждому процессу скрипта выката на машине; уборка после."""
     monkeypatch.setattr(reh, "UP_LIMIT", 0)
     with pytest.raises(reh.StepError, match="обрыв: строки «копия базы: …» нет за 0 с"):
         rehearse(job())
-    assert ("root", "pkill", "-KILL", "-f", check.DEPLOY) in machine.calls
+    assert ("root", "kill", "-KILL", PID, "501", str(SUDO)) in machine.calls
+    assert not [call for call in machine.calls if call[:2] == ("root", "pkill")]
     assert server.killed
+
+
+def test_k4_lock_pid_outside_our_sudo_is_red_and_not_killed(
+    machine: Machine, server: Server
+) -> None:
+    """Pid из строки замка — не потомок нашего `sudo`: красное до `kill`, по нему сигнала нет;
+    наш `up` в фоне снят по своему дереву."""
+    machine.tree = {str(SUDO): ["9001"]}
+    with pytest.raises(reh.StepError, match=f"обрыв: процесс {PID} из замка — не потомок нашего"):
+        rehearse(job())
+    kills = [call for call in machine.calls if call[:2] == ("root", "kill")]
+    assert kills == [("root", "kill", "-KILL", "9001", str(SUDO))]
+    assert server.killed
+
+
+def test_k4_lock_pid_under_a_sudo_monitor_is_ours(machine: Machine, server: Server) -> None:
+    """Между `sudo` и скриптом выката — процесс-монитор `sudo` (`use_pty`): pid из замка — внук
+    нашего `sudo`, обрыв идёт как обычно."""
+    machine.tree = {str(SUDO): ["778"], "778": [PID], PID: ["501"]}
+    rehearse(job())
+    assert ("root", "kill", "-KILL", PID) in machine.calls
 
 
 def test_k4_repeat_keeping_the_lock_is_red(

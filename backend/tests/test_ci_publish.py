@@ -1,9 +1,10 @@
 """Файл публикации `.github/workflows/publish.yml` (6в-5; A180, первая строка): разобранный YAML
 судят правила, каждое — список нарушений словами; порча копии называет правило. Публикует одна
 джоба, только на push в main: вход в реестр токеном прогона → оракул с публикацией проверенных
-образов → репетиция по реестру на скачанных по дайджесту. Пересборки и push мимо оракула нет,
-метка — SHA коммита, запись в реестр — только у этой джобы, действия — по полному хешу, слов
-выката на сервер нет. Тесты читают файлы дерева и в сеть не ходят."""
+образов → репетиция по реестру на скачанных по дайджесту → выход из реестра при любом исходе.
+Пересборки и push мимо оракула нет, метка — SHA коммита, запись в реестр — только у этой джобы,
+действия — по полному хешу, слов выката на сервер нет. Тесты читают файлы дерева и в сеть не
+ходят."""
 
 from __future__ import annotations
 
@@ -28,6 +29,8 @@ REHEARSAL_ENV = {
 REBUILD = re.compile(r"\bdocker\s+(?:build|buildx|push|tag|image\s+(?:tag|push))\b|\s--build\b")
 #: Слова выката на сервер.
 SERVER = re.compile(r"\b(?:ssh|scp|rsync|known_hosts|ssh-agent)\b", re.IGNORECASE)
+#: Выход из реестра — себе и root, как вход.
+LOGOUT = ["docker logout ghcr.io", "sudo docker logout ghcr.io"]
 #: Плавающая метка — словом целиком или после `:`.
 FLOATING = re.compile(r"(?i)(?<![\w.-])(?:latest|edge|stable|nightly)(?![\w.-])|:main\b")
 
@@ -82,6 +85,20 @@ def order_problems(workflow: dict[Any, Any]) -> list[str]:
     return problems
 
 
+def logout_problems(workflow: dict[Any, Any]) -> list[str]:
+    """Последний шаг — выход из реестра и себе, и root, при любом исходе: токен прогона не
+    остаётся в конфиге клиента докера ни после зелёной джобы, ни после красной."""
+    found = contract.placed_steps(workflow)
+    last = found[-1][1] if found else {}
+    lines = [line.strip() for line in str(last.get("run", "")).splitlines() if line.strip()]
+    problems = []
+    if lines != LOGOUT:
+        problems.append("выход из реестра: последний шаг — не docker logout себе и root")
+    elif last.get("if") != "always()":
+        problems.append("выход из реестра: не при любом исходе — нужен if: always()")
+    return problems
+
+
 def text_problems(workflow: dict[Any, Any]) -> list[str]:
     """`run:` без сборки, метки и push мимо оракула и без слов выката на сервер; плавающих меток
     нет ни в одной строке вне триггера."""
@@ -107,6 +124,7 @@ def publish_check(text: str) -> list[str]:
         *trigger_problems(workflow),
         *permission_problems(workflow),
         *order_problems(workflow),
+        *logout_problems(workflow),
         *text_problems(workflow),
         *contract.uses_problems(text, workflow),
         *contract.secret_problems(workflow),
@@ -138,6 +156,11 @@ def test_a180_script_tests_run_on_the_server_python_minor() -> None:
     assert found == {contract.python_minor()} == {"3.12"}
 
 
+#: Шаг выхода из реестра целиком — для порчи «выхода нет».
+LOGOUT_STEP = (
+    "      - name: Выход из реестра\n        if: always()\n        run: |\n"
+    "          docker logout ghcr.io\n          sudo docker logout ghcr.io\n"
+)
 PUBLISH_COPIES = [
     (
         "пересборка перед push",
@@ -199,6 +222,24 @@ PUBLISH_COPIES = [
         "      - name: Репетиция по реестру",
         "      - run: ssh server true\n      - name: Репетиция по реестру",
         "выкат на сервер: jobs/publish/steps/4/run",
+    ),
+    (
+        "выхода из реестра нет",
+        LOGOUT_STEP,
+        "",
+        "выход из реестра: последний шаг — не docker logout себе и root",
+    ),
+    (
+        "выход только себе",
+        "          sudo docker logout ghcr.io\n",
+        "",
+        "выход из реестра: последний шаг — не docker logout себе и root",
+    ),
+    (
+        "выход без always",
+        "        if: always()\n",
+        "",
+        "выход из реестра: не при любом исходе — нужен if: always()",
     ),
 ]
 

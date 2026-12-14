@@ -158,11 +158,12 @@ LIVE = ("--rehearsal", SHA)
 SERVER_VALUE = "server-value-1234567890"
 #: История живого подъёма к восстановлению: первый выкат без копии, два «выкат» с копиями и
 #: «отказ» четвёртого `up` с копией на выдуманной ревизии.
+COPIES = [f"20261214T0900{n:02d}000000Z-{str(n) * 12}" for n in (2, 3, 4)]
 HISTORY = [
     {"outcome": "выкат", "copy": None},
-    {"outcome": "выкат", "copy": "c2"},
-    {"outcome": "выкат", "copy": "c3"},
-    {"outcome": "отказ", "copy": "c4"},
+    {"outcome": "выкат", "copy": COPIES[0]},
+    {"outcome": "выкат", "copy": COPIES[1]},
+    {"outcome": "отказ", "copy": COPIES[2]},
 ]
 
 
@@ -245,13 +246,15 @@ def test_k7_restore_runs_memo_recipe_then_up_and_finds_row(machine: Machine) -> 
     вступление памятки, `up --rehearsal` того же SHA, проверочная строка та же."""
     db, said = Db(), list[str]()
     said_line = step.restore(run_with(db), tool, LIVE, said)
-    where = f"{tool.Paths().backups}/{tool.PREDEPLOY}/c3"
+    where = f"{tool.Paths().backups}/{tool.PREDEPLOY}/{COPIES[1]}"
     steps = memo.recipe(real(), {"копия": where})
     preamble = memo.command(real(), memo.PREAMBLE)
     assert machine.scripts == [f"set -eu -o pipefail\n{preamble}{body}" for _, body in steps]
     assert machine.ups == [("--rehearsal", SHA)]
     assert db.queries == [step.database_sql(step.READ_ROW)]
-    assert said_line == f"копия c3, шагов {len(steps)}, up — сверка ок, проверочная строка та же"
+    assert said_line == (
+        f"копия {COPIES[1]}, шагов {len(steps)}, up — сверка ок, проверочная строка та же"
+    )
     assert "стек поднят, сверка — ок" in said[-1]
 
 
@@ -281,6 +284,16 @@ def test_k7_restore_red_without_copy_in_history(machine: Machine) -> None:
     with pytest.raises(compose_mod.StepError, match="в истории нет строки «выкат» с копией"):
         step.restore(run_with(Db()), tool, LIVE, [])
     assert machine.scripts == []
+
+
+def test_k7_restore_red_when_copy_name_is_not_a_copy_name(machine: Machine) -> None:
+    """Имя копии из истории идёт в сценарий `bash` от root: не по образцу имени копии скрипта
+    выката — красное до любого шага, имя в причину не попадает."""
+    machine.history = [*HISTORY[:2], {"outcome": "выкат", "copy": f"{COPIES[1]}; touch x"}]
+    with pytest.raises(compose_mod.StepError) as red:
+        step.restore(run_with(Db()), tool, LIVE, [])
+    assert str(red.value) == "восстановление: имя копии в истории — не по образцу копии"
+    assert machine.scripts == [] and machine.ups == []
 
 
 def test_k7_restore_red_when_up_fails_or_row_lost(machine: Machine) -> None:

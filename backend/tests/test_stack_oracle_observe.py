@@ -30,6 +30,8 @@ WANTED = (
     "observe-alembic-check",
     "observe-database",
 )
+#: Адрес роли миграций из памятки без пароля — пароль подставляет тест.
+URL_HEAD, URL_TAIL = "postgresql+asyncpg://audit_migrate:", "@db:5432/audit"
 #: Шум докера вокруг вывода процесса: суд его не считает.
 NOISE = " Container ai-geo-audit-migrate-run-3abc12  Creating\n"
 
@@ -128,9 +130,9 @@ def test_a213_injected_values_are_the_quoted_assignments() -> None:
     assert memo.injected(found("observe-api-stub").command) == ["CHANGE_ME"]
     assert memo.injected(found("observe-migrate-lock-wait").command) == ["abc"]
     short = memo.injected(found("observe-migrate-short-password").command)
-    assert short == ["postgresql+asyncpg://audit_migrate:short-pw-11@db:5432/audit", "short-pw-11"]
+    assert short == [URL_HEAD + "short-pw-11" + URL_TAIL, "short-pw-11"]
     stub = memo.injected(found("observe-migrate-stub").command)
-    assert stub == ["postgresql+asyncpg://audit_migrate:CHANGE_ME@db:5432/audit", "CHANGE_ME"]
+    assert stub == [URL_HEAD + "CHANGE_ME" + URL_TAIL, "CHANGE_ME"]
     assert memo.injected(found("observe-database").command) == []
 
 
@@ -153,7 +155,7 @@ compose_mod = importlib.import_module("stack_oracle_compose")
 SHA = "a" * 40
 #: Аргументы `up` живого подъёма: репетиция по метке прогона.
 LIVE = ("--rehearsal", SHA)
-SECRET = "server-value-1234567890"
+SERVER_VALUE = "server-value-1234567890"
 #: История живого подъёма к восстановлению: первый выкат без копии, два «выкат» с копиями и
 #: «отказ» четвёртого `up` с копией на выдуманной ревизии.
 HISTORY = [
@@ -187,7 +189,7 @@ class Machine:
             return subprocess.CompletedProcess(list(argv), 0, json.dumps({"history": rows}), "")
         if argv == (check.HELPER, "mask"):
             return subprocess.CompletedProcess(
-                list(argv), 0, (data or "").replace(SECRET, "<значение>"), ""
+                list(argv), 0, (data or "").replace(SERVER_VALUE, "<значение>"), ""
             )
         assert argv[:2] == (check.DEPLOY, "up")
         self.ups.append(argv[2:])
@@ -265,11 +267,11 @@ def test_k7_restore_takes_commands_from_memo_not_a_copy(
 def test_k7_restore_red_on_failed_recipe_step_masks_output(machine: Machine) -> None:
     """Шаг рецепта с кодом не 0 — красное с именем шага, кодом и выводом под маской; дальше
     шаги и `up` не идут."""
-    machine.answers["docker volume rm"] = (1, f"Error: volume in use {SECRET}\n")
+    machine.answers["docker volume rm"] = (1, f"Error: volume in use {SERVER_VALUE}\n")
     with pytest.raises(compose_mod.StepError) as red:
         step.restore(run_with(Db()), tool, LIVE, [])
     assert str(red.value).startswith("восстановление, restore-stop: код 1; ")
-    assert "<значение>" in str(red.value) and SECRET not in str(red.value)
+    assert "<значение>" in str(red.value) and SERVER_VALUE not in str(red.value)
     assert len(machine.scripts) == 2 and machine.ups == []
 
 
@@ -315,7 +317,10 @@ def test_k7_observe_red_names_each_failed_observation(machine: Machine) -> None:
     answer(
         machine,
         {
-            "observe-alembic-check": (1, f"FAILED: Target database is not up to date {SECRET}\n"),
+            "observe-alembic-check": (
+                1,
+                f"FAILED: Target database is not up to date {SERVER_VALUE}\n",
+            ),
             "observe-database": (0, "строк alembic_version: 2\n"),
         },
     )
@@ -324,7 +329,7 @@ def test_k7_observe_red_names_each_failed_observation(machine: Machine) -> None:
     text = str(red.value)
     assert text.startswith("наблюдения памятки: observe-alembic-check: код 1, ждали 0; ")
     assert "| observe-database: ожидаемых строк подряд нет" in text
-    assert "<значение>" in text and SECRET not in text
+    assert "<значение>" in text and SERVER_VALUE not in text
     assert len(machine.scripts) == len(WANTED)
 
 

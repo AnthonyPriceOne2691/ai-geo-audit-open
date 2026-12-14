@@ -38,7 +38,7 @@ jobs:
             | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           printf '%s' "$REGISTRY_TOKEN" \
             | sudo docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-      # После зелёного итога всех шагов оракул отправляет свои образы под метками `<путь>:<SHA>`,
+      # После зелёного итога всех шагов оракул отправляет свои образы под меткой SHA коммита,
       # пока они живы; дайджесты — строками итога джобы и выходом шага.
       - name: Оракул стека и публикация проверенных образов
         id: oracle

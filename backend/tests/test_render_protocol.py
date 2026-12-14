@@ -339,15 +339,20 @@ def test_break_reasons_are_distinct_words() -> None:
 def test_messages_come_back_as_they_were_sent() -> None:
     """Сообщения worker разбирает служба, сообщения службы — worker: значения те же, байты DOM и
     снимка — побайтно; кадры подряд одним куском — все сообщения по порядку."""
-    from_worker = [hello(), protocol.Session(audit_id=7), render(), protocol.End()]
+    from_worker: list[protocol.Message] = [
+        hello(),
+        protocol.Session(audit_id=7),
+        render(),
+        protocol.End(),
+    ]
     assert decoded(SERVICE, b"".join(map(protocol.encode, from_worker))) == from_worker
-    from_service = [proof(), result(), result()]
+    from_service: list[protocol.Message] = [proof(), result(), result()]
     assert decoded(WORKER, b"".join(map(protocol.encode, from_service))) == from_service
 
 
 def test_a_stream_byte_by_byte_gives_the_same_messages() -> None:
     """Поток по байту — те же сообщения: до последнего байта итога его нет, `take` — `None`."""
-    sent = [proof(), result()]
+    sent: list[protocol.Message] = [proof(), result()]
     data = b"".join(map(protocol.encode, sent))
     decoder = protocol.Decoder(WORKER, LIMITS)
     got: list[protocol.Message] = []

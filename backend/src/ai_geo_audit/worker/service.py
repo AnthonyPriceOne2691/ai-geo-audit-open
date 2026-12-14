@@ -17,6 +17,7 @@ from rq import Queue, Worker
 from rq.job import Job
 
 from ai_geo_audit.queue.contract import QUEUE_NAME, SERIALIZER, AuditQueue
+from ai_geo_audit.queue.ring import ring
 from ai_geo_audit.worker import stop
 from ai_geo_audit.worker.jobs import AuditJob
 
@@ -110,9 +111,22 @@ def check_queue(url: str) -> str | None:
 
 def run(url: str, name_file: Path) -> None:
     """Слушать очередь до остановки; планировщик выключен (В6). Имя воркера rq — в файл имени до
-    `work()` (с8, L332): регистрации ещё нет, и команда здоровья до неё отвечает кодом 1."""
-    worker = build(rq_client(url))
+    `work()` (с8, L332): регистрации ещё нет, и команда здоровья до неё отвечает кодом 1. Звонок на
+    старте — до `work()` (Р10)."""
+    connection = rq_client(url)
+    worker = build(connection)
     name_file.write_text(worker.name, encoding="utf-8")
+    ring_at_start(connection)
     log.info("воркер: слушаю очередь %s", QUEUE_NAME)
     worker.work(with_scheduler=False)
     log.info("воркер: остановлен")
+
+
+def ring_at_start(connection: Redis) -> None:
+    """Звонок на старте копии (Р10): один, до `work()`, без базы — ждущие после выката и после
+    перезапуска копии не ждут чужого звонка. Сбой — строка журнала с именем класса, без текста
+    ошибки (его несёт адрес клиента); воркер идёт дальше."""
+    try:
+        ring(connection)
+    except Exception as error:
+        log.warning("воркер: звонок на старте не прошёл: %s", type(error).__name__)

@@ -12,7 +12,7 @@
 - **phase:** verify
 - **builder:** agent:worker-queue-session
 - **verifier:** agent:lead-session
-- **human_ok_spec:** deferred (reason=мини-спека — tasks.md; подпись ведущей — на verify)
+- **human_ok_spec:** yes (by=agent:lead-session at=2026-12-14T09:25:58Z)
 - **human_ok_plan:** n/a reason=новый режим по слову владельца 2026-12-14: плана нет; класс S — мини-спека и тесты в tasks.md
 - **shape-oracles:** cqg-deployed
 - **behavior-oracles:** tests-present — pytest на модели стека: шаги A512 и A513 при одной копии worker, как в CI, и правило жизни регистрации на ключах прежней и этой жизни

@@ -12,7 +12,7 @@
 - **phase:** implement
 - **builder:** agent:worker-queue-session
 - **verifier:** agent:lead-session
-- **human_ok_spec:** deferred (reason=мини-спека — tasks.md; подпись ведущей — на verify)
+- **human_ok_spec:** yes (by=agent:lead-session at=2026-12-14T10:23:49Z)
 - **human_ok_plan:** n/a reason=новый режим по слову владельца 2026-12-14: плана нет; класс S — мини-спека и тесты в tasks.md
 - **shape-oracles:** cqg-deployed
 - **behavior-oracles:** tests-present — pytest шага `env-init` живого прогона без root: подставной `deploy.py`, блок «сервер» образца клона и малый образец

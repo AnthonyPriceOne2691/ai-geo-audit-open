@@ -17,7 +17,7 @@
     («создано: 11» не проходит за «создано: 1»).
   - К4. Красное называет только имена, без значений: «имён N, в образце M; лишние: …; нет: …».
   - К5. Строка итога шага — числа из образца.
-  - К6 (сверх, на решение ведущей): строка итога `put-secret` — «внесено N» по числу имён файла
+  - К6 (сверх; принят ведущей): строка итога `put-secret` — «внесено N» по числу имён файла
     владельца, а не литерал 7 при 14 именах.
 - **Не меняется:** пример A182 (спека 6а-2,
   `delivery/archive/2026-11-26-ch1-06a2-deploy-prod/spec.md:91`); `deploy/deploy.py`;
@@ -48,6 +48,7 @@
 | A182 | потерянное, лишнее и повторённое имя, «создано» не то — красное с именами без значений | `backend/tests/test_deploy_live.py::test_a182_live_env_init_red_names_only` |
 | A182 | пустой блок — красное до `env-init` | `backend/tests/test_deploy_live.py::test_a182_live_env_init_empty_sample_block_is_red` |
 | A182 | разбор шага и `server_block` выката сходятся на образце клона | `backend/tests/test_deploy_live.py::test_a182_live_sample_block_is_the_server_block_of_deploy` |
+| A182 | К6: итог `put-secret` — «внесено N» по числу имён файла владельца, а не литерал | `backend/tests/test_deploy_live.py::test_a182_live_put_secret_counts_the_owner_names` |
 
 ## Уроки
 Функцией гейта по путям поставки на INDEX ветки (`36d6554`): L6, L12, L13, L18, L26, L27, L34,

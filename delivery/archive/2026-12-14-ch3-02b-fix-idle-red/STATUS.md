@@ -9,7 +9,7 @@
 - **kind:** bugfix
 - **repro_test:** backend/tests/test_stack_oracle_worker.py::test_a513_idle_red_names_the_life_start_and_every_registration
 - **diagnosis:** active/diagnosis.md
-- **phase:** verify
+- **phase:** handoff
 - **builder:** agent:worker-queue-session
 - **verifier:** agent:lead-session
 - **human_ok_spec:** yes (by=agent:lead-session at=2026-12-14T12:42:35Z)
@@ -29,5 +29,7 @@
 - **canon_drift_waiver:** no
 - **baseline_growth_waiver:** no
 - **observability:** 1
+- **observe_signal:** джоба `stack` CI на main после слияния и на запросах переносов: A512 и A513 зелёные; если A513 краснеет, строка называет итог правила жизни, `StartedAt` и каждую регистрацию реестра — ключ, hostname, state, `death` временем или «-», `birth`
+- **observe_until:** 2026-12-21 — неделя прогонов CI после слияния
 - **circuit_breakers:** max_loc_diff=6000 max_files_touched=60 max_runtime_paths=3 reason=новый режим: поставка — функция by=human:owner (подпись 14.12)
 - **waivers:** none

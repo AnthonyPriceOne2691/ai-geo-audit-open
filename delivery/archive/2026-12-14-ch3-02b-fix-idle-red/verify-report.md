@@ -88,12 +88,12 @@ asserts_without_example: 0
 | Metric | Value |
 |---|---|
 | files_touched / loc_diff | 2 code (+3 outside breakers §3.4) / +62/-10 (net +52) |
-| commits | 4 — открытие, тесты, правка, verify (исполнитель); затем подпись необратимого (ведущая) и коммит сдачи |
+| commits | 6 — открытие, тесты, правка, verify (исполнитель); подпись необратимого (ведущая); коммит сдачи |
 | time_to_accepted_spec | n/a — класс S: мини-спека в `tasks.md`, подпись ведущей 2026-12-14T12:42:35Z |
-| rework_after_done | 0 (handoff not declared yet) |
+| rework_after_done | 0 — после вердикта READY FOR HANDOFF (`723b524`) код не менялся |
 | harness_hardened | yes — оракул стека: красное A513 называет правило жизни, `StartedAt` и каждую регистрацию реестра (`scripts/stack_oracle_worker.py`); тест-повтор (`backend/tests/test_stack_oracle_worker.py`) |
 | implement_retries | 0 — правка легла с первого раза; до коммита — только форма по ruff |
-| verify_fails_before_green | 0 — CI запроса ещё не было, выкладка — после переноса ch3-03b-job |
+| verify_fails_before_green | 0 — CI запроса ещё не было, выкладка — после сдачи. Красное повторено на свежих архивах: папку прежнего красного взял рабочим местом скрипт порч (L461) |
 | est_token_or_cost | n/a — работа по подписке, расход сессии не измерялся |
 
 **Убрано (CONSTITUTION, п. 10):** папки прогонов в scratchpad — архивы красного и зелёного,

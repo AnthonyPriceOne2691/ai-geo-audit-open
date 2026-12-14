@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-10
 **Verifier:** agent:reviewer3-session
-**asserts_reviewed_by:** human:owner at=2026-12-10T21:32:28Z
+**asserts_reviewed_by:** human:owner at=2026-12-14T11:04:46Z
 **CI run:** нет. Репозиторий закрыт: в закрытый main больше не сливаем и CI на нём не выкладываем
 (решение ведущей 2026-12-10T18:16Z). Прогон CI и доли порч — при переносе ветки в новый открытый
 репозиторий; полный mutmut двух модулей — в долях CI нового репозитория при переносе. Взамен — свои
@@ -466,20 +466,239 @@ merge-base ветки `a2a8990`; вывод побайтно тот же, что
 | `test_crawl_links.py:376` | `test_link_met_again_outside_the_menu_stays_menu` | Край меню (разбор T0 2026-12-10): ссылка в меню и та же ссылка после него, вне меню, — в меню. |
 | `test_crawl_links.py:392` | `test_broken_and_invisible_links` | Край ссылок: управляющий знак в пути — процентом, на краях — срезан; знак в имени хоста, непарная `]` и полноширинная косая черта в имени — «негодная». |
 | `test_crawl_links.py:399` | `test_scheme_typo_and_upper_case_are_schemes` | Край отсева: схема с опечаткой и в верхнем регистре — «схема», а не «негодная». |
+| `test_crawl_links.py:143, 146, 148, 152` (перенос) | `test_links_limit_is_half_the_key_of_the_process_set` | Ключ `CRAWL_PAGE_HREFS_MAX`, два набора — разный исход: у `ONE` все ссылки без признака, у `TWO` — первые по его пределу и признак; ключ не задан — отказ чтения с его именем. |
+| `test_crawl_settings.py:339` (перенос) | `test_bad_hrefs_limit_is_refused_by_name_without_the_value` | Негодная запись предела разных `href` — отказ сборки «имя — причина», значения в тексте нет. |
+| `test_crawl_settings.py:353` (перенос) | `test_hrefs_limit_reads_ascii_digits_and_empty_is_unset` | Годная запись — целое от двух, пробелы по краям не мешают; пустая — не задан, а не отказ разбора. |
+| `test_startup_checks.py:719` (перенос) | `test_crawl_key_without_a_value_is_judged_by_the_same_rule` | Ключ обхода без значения из списка worker — та же причина «не задан» с именем ключа. |
+| `frontier_site.py:32` (перенос) | сторож набора в помощнике тестов очереди | Наименьший лимит обоих условных наборов больше 200: тесты очереди вычитают из L до 200 путей. |
 
-Хвост дайджеста:
+После переноса в открытый репозиторий блок переснят от его main (`BASE=fc35984`):
+новых и изменённых утверждений 200, без ссылки на пример спеки — 132. 119 строк без примера
+те же; 5 сменились переносом без смены ожидания — имена констант без числа, путь `/closed/`
+вместо прежнего; 8 новых — ключ `CRAWL_PAGE_HREFS_MAX` (четыре теста выше, «перенос») и
+сторож набора в `frontier_site.py`. Сумма строк без примера — `7f94978407e3`, до переноса
+— `ba01dc73b1f8`; подпись владельца под новой редакцией — 2026-12-14T11:04:46Z.
 
-```text
-Примеры спеки (`delivery/active/spec.md`): A23 A582 A583 A584 A585 A586 A587 A588 A589 A590.
+## Assertion digest (ревью ожиданий, не кода)
 
-Привязаны к примерам: **A582 A583 A584 A585 A586 A587 A588 A589 A590**. Остальные 124 — нет.
+База: `fc35984` · сгенерировано `assert_digest.sh`
+
+Новых/изменённых утверждений: **200**, из них без ссылки на пример спеки:
+**132**. Вопрос к каждому непривязанному один: **откуда взято ожидаемое
+значение — из спеки или придумано под реализацию?**
+
+```
+-	assert min(params_sample.ONE.page_limits + params_sample.TWO.page_limits) > 200
+A583	assert not counts or max(counts) - min(counts) <= 1, (issued, given_by)
+A582	assert crawl(queue, A582_SITE) == A582_ITEMS
+A582	assert queue.end == ""
+A582	assert crawl(queue, A582_SITE) == A582_ITEMS[:5]
+A582	assert queue.end == "лимит 5"
+A583	assert turns(queue, {}) == items(("/", 2, 0), *((path, 3, None) for path in tier_3))
+A583	assert queue.end == ""
+A583	assert turns(queue, {"/": home}) == items(
+A584	assert crawl(queue, site) == items(
+A584	assert crawl(queue, site) == items(("/", 1, 0), ("/s", 3, None), ("/a", 4, 1), ("/b", 4, 2))
+A584	assert queue.end == "лимит 4"
+A585	assert crawl(queue, {"/": home, "/m": a("/a")}) == items(
+A585	assert queue.counters == {REPEAT: 5, "foreign": 2}
+A585	assert crawl(queue, site) == items(("/a", 1, None), ("/", 2, 0), ("/k", 2, 1))
+A585	assert crawl(queue, {"/": home}) == items(("/", 2, 0))
+A585	assert queue.counters == {"foreign": 4}
+A586	assert crawl(queue, A586_SITE) == items(("/", 2, 0), ("/ok", 4, 1))
+A586	assert queue.end == ""
+A586	assert queue.counters == {CLOSED: 2, NOT_PAGE: 1, "foreign": 1, "too_long": 1, REPEAT: 1}
+A586	assert robots.asked == {
+A586	assert crawl(queue, {"/": home}) == items(("/", 2, 0), *((f"/n{k}", 4, 1) for k in range(1, L)))
+A586	assert queue.end == f"лимит {L}"
+A586	assert queue.next() is None
+A586	assert queue.end == f"лимит {L}"
+A586	assert [*first, *crawl(queue, A586_SITE)] == items(("/", 2, 0))
+A586	assert queue.end == ""
+A586	assert queue.counters == {CLOSED: 3, NOT_PAGE: 1, "foreign": 1, "too_long": 1}
+A586	assert robots.asked == {
+A586	assert [*first, *crawl(queue, site)] == items(("/", 2, 0))
+A586	assert queue.end == "пределы очереди"
+A586	assert queue.counters == {FULL: 1, CLOSED: 4}
+A586	assert robots.asked == {START: 2, **{f"{SITE}/{name}": 2 for name in "abcd"}, f"{SITE}/e": 1}
+A586	assert crawl(queue, {"/": home}) == items(
+A586	assert queue.end == ""
+A586	assert queue.counters == {CLOSED: 12}
+A586	assert robots.asked == {
+A582	assert restored.snapshot() == saved
+A582	assert [*head, *crawl(restored, A582_SITE)] == A582_ITEMS
+A582	assert restored.snapshot() == whole.snapshot()
+A587	assert restored.snapshot() == saved
+A587	assert (rest[0], [*head, *rest]) == (fourth, A582_ITEMS)
+A587	assert restored.snapshot() == whole.snapshot()
+A587	assert restored.next() is None
+A587	assert restored.snapshot() == saved
+A587	assert crawl(whole, site) == expected
+A587	assert restored.snapshot() == saved
+A587	assert [*head, *crawl(restored, site)] == expected
+A587	assert restored.snapshot() == whole.snapshot()
+-	assert data == json.dumps(dataclasses.asdict(saved)).encode()
+-	assert [*head, *crawl(restored, A582_SITE)] == expected
+-	assert restored.snapshot() == whole.snapshot()
+A589	assert crawl(queue, {}) == items(("/", 2, 0), *((path, 3, None) for path in pages))
+A589	assert queue.counters == {NOT_PAGE: 11}
+A589	assert len(NOT_PAGES) == 57
+A589	assert crawl(queue, {}) == items(("/", 2, 0))
+A589	assert queue.counters == {NOT_PAGE: 57}
+A590	assert crawl(queue, site, stop=1) == items(("/", 2, 0))
+A590	assert queue.snapshot() == FrontierState(
+A590	assert crawl(queue, site, stop=1) == items(("/l1", 4, 1))
+A590	assert queue.snapshot() == FrontierState(
+A590	assert queue.snapshot() == FrontierState(
+A590	assert {len(path) for path in longs} == {2048}
+A590	assert crawl(queue, site, stop=1) == items(("/", 2, 0))
+A590	assert queue.snapshot() == FrontierState(
+A590	assert crawl(queue, site) == items(*((path, 4, 1) for path in longs[: L - 1]))
+A590	assert queue.end == f"лимит {L}"
+-	assert crawl(queue, DEPTH_SITE) == DEPTH_ITEMS[:count]
+-	assert queue.end == end
+-	assert queue.counters == {REPEAT: 3, CLOSED: 1, NOT_PAGE: 1}
+-	assert robots.asked == {START: 1, f"{SITE}/blog/a": 1, f"{SITE}/closed/b": 1}
+-	assert queue.snapshot() == FrontierState(
+-	assert crawl(queue, {}) == items(("/", 2, 0), ("/blog/a", 3, None))
+-	assert queue.end == ""
+-	assert robots.asked == {f"{SITE}/closed/p": 1, f"{SITE}/x": 1, START: 1}
+-	assert queue.snapshot() == FrontierState(
+-	assert crawl(queue, {}) == items(("/x", 1, None), ("/", 2, 0))
+-	assert crawl(queue, {}) == items(("/", 2, 0), ("/a", 3, None))
+-	assert queue.end == ""
+-	assert queue.counters == {REPEAT: 1}
+-	assert [*head, *crawl(restored, A582_SITE)] == A582_ITEMS[:5]
+-	assert restored.end == "лимит 5"
+-	assert crawl(queue, {}) == []
+-	assert queue.snapshot() == FrontierState(
+-	assert crawl(queue, {"/": a(f"{SITE}//other.example/y")}) == [
+-	assert robots.asked == {
+-	assert crawl(queue, {"/ru/": a("/ru/a")}) == [
+-	assert crawl(queue, site) == items(("/", 2, 0), ("/a", 4, 1), ("/n", 4, 2))
+-	assert crawl(queue, {"/": a("/p")}) == items(("/", 1, 0), ("/p", 1, 1))
+-	assert queue.counters == {REPEAT: 1}
+-	assert queue.counters == {}
+-	assert queue.counters == {}
+-	assert robots.asked == {START: 1, closed[0]: 1, closed[1]: 1, closed[2]: 2}
+-	assert queue.snapshot() == FrontierState(
+-	assert fourth is not None
+-	assert [*head, fourth, *crawl(restored, A582_SITE)] == A582_ITEMS
+-	assert restored.snapshot() == whole.snapshot()
+-	assert crawl(queue, {"/p": "".join(map(a, keys)), "/": home}) == expected
+-	assert queue.counters == {}
+-	assert crawl(whole, {}) == expected
+-	assert [*head, *crawl(restored, {})] == expected
+-	assert restored.snapshot() == whole.snapshot()
+-	assert queue.next() == Item(START, "/", 2, 0)
+-	assert (queue.next(), queue.end) == (None, "")
+-	assert (queue.next(), queue.end) == (Item(f"{SITE}/x", "/x", 4, 1), None)
+-	assert (queue.next(), queue.end) == (None, "")
+-	assert crawl(queue, {}) == expected
+-	assert queue.counters == {CLOSED: 1}
+-	assert [row[0] for row in saved.waiting] == ["/a", "/b"]
+-	assert target.snapshot() == saved
+-	assert state.sections == tuple((section_print(f"f{k}"), 0) for k in range(1, 2 * L + 1))
+-	assert [row[0] for row in state.waiting] == ["/", *(f"/f{k}" for k in range(1, 2 * L + 1))]
+-	assert state.counters == ((FULL, 100),)
+-	assert crawl(queue, {"/": f"<nav>{a('/a/1')}</nav>"}) == lifted
+-	assert crawl(closed, {}) == items(("/", 2, 0), ("/b/1", 3, None))
+-	assert done.snapshot().sections == ((section_print("b"), 1),)
+-	assert crawl(restored, site) == items(("/b", 4, 1))
+-	assert (restored.end, restored.counters) == ("лимит 3", {CLOSED: 1})
+-	assert (restored.snapshot().in_flight, robots.asked) == (
+-	assert (queue.next(), queue.end) == (None, "")
+-	assert (restored.next(), restored.end) == (home, None)
+-	assert [restored.next(), restored.next()] == issued == items(("/a", 4, 1), ("/b", 4, 1))
+-	assert crawl(queue, {}, stop=2) == items(("/", 2, 0), ("/a/1", 3, None))
+-	assert saved.sections == ((section_print("a"), 1), (section_print("b"), 0))
+-	assert crawl(restored, {}) == tier_3
+-	assert queue.snapshot().waiting == (("/m", 2, (2,), 1), ("/s1", 3, (1,), None))
+-	assert queue.snapshot().counters == (("foreign", 1), (NOT_PAGE, 1))
+-	assert crawl(queue, {}) == expected
+-	assert (queue.end, queue.counters) == ("лимит 2", counters)
+-	assert crawl(queue, {"/": f"<nav>{a(menu)}</nav>"}) == items(("/", 2, 0), (menu, 2, 1))
+-	assert (queue.end, queue.counters) == ("лимит 2", {FULL: 1})
+-	assert crawl(queue, {"/": a(menu)}) == items(("/", 2, 0), (menu, 4, 1))
+-	assert (queue.end, queue.counters) == ("лимит 2", {CLOSED: 1})
+-	assert restored.snapshot() == whole.snapshot()
+-	assert whole.counters == {FULL: 1}
+-	assert crawl(queue, site) == expected
+-	assert queue.counters == counters
+-	assert crawl(queue, site) == items(("/p", 1, None), ("/", 2, 0), *chain, ("/u", 4, None))
+-	assert crawl(queue, {}) == items(("/", 2, 0), *((path, 3, None) for path in tier_3))
+-	assert queue.counters == {}
+-	assert [row[0] for row in queue.snapshot().waiting] == ["/", *waiting.split()]
+-	assert queue.counters == {FULL: len(paths) - 4}
+-	assert len({item.path for item in issued}) == len(issued)
+-	assert all(item.url == SITE + item.path for item in issued)
+-	assert len(issued) <= site.limit
+-	assert paths == found - site.closed - site.late
+-	assert queue.counters[FULL] > 0
+-	assert (queue.end, len(issued)) == (f"лимит {site.limit}", site.limit)
+-	assert restored.snapshot() == saved
+-	assert [*head, *crawl(restored, pages)] == expected
+-	assert restored.snapshot() == whole.snapshot()
+A588	assert page_links(html, PAGE) == PageLinks(
+A590	assert page_links(html, HOME) == PageLinks(FIRST, (), {}, (MANY,))
+A590	assert len(html) == 3 * MIB
+A590	assert page_links(html, HOME) == PageLinks((), (), {}, (LONG,))
+A590	assert page_links(page, HOME) == PageLinks((), (), {SCHEME: 2 * N}, (DISTINCT,))
+-	assert page_links(exactly, HOME) == within
+-	assert page_links(exactly + a("/out"), HOME) == beyond
+-	assert page_links(exactly + a("/l0"), HOME) == PageLinks(FIRST, (), {}, ())
+-	assert page_links(exactly + a(f"/l{LINKS}"), HOME) == PageLinks(FIRST, (), {}, (MANY,))
+-	assert two < LINKS
+-	assert page_links(html, HOME) == PageLinks(every, (), {}, ())
+-	assert page_links(html, HOME) == PageLinks(every[:two], (), {}, (MANY,))
+-	assert str(refused.value) == "не задан `CRAWL_PAGE_HREFS_MAX`"
+-	assert len(exactly) == 2_097_152
+-	assert page_links(exactly, HOME) == PageLinks((f"{SITE}/z",), (), {}, ())
+-	assert page_links(exactly + "x", HOME) == PageLinks((f"{SITE}/z",), (), {}, (LONG,))
+-	assert page_links(a("   ") + a("  #top"), PAGE) == PageLinks((), (), {SELF: 2}, ())
+-	assert page_links(html, PAGE) == PageLinks((f"{SITE}/b/x",), (), {}, ())
+-	assert page_links("<base href>" + html, PAGE) == PageLinks((f"{SITE}/dir/x",), (), {}, ())
+-	assert page_links(html, PAGE) == PageLinks((f"{SITE}/one/x",), (), {}, ())
+-	assert page_links(html, PAGE) == PageLinks((f"{SITE}/dir/x",), (), {}, ())
+-	assert page_links(newline, PAGE) == PageLinks((f"{SITE}/x",), (), {}, ())
+-	assert page_links(html, PAGE) == PageLinks((f"{SITE}/dir/x",), (), {}, ())
+-	assert len(base) == 2048
+-	assert page_links(f'<base href="{base}">' + a("x"), PAGE) == kept
+-	assert page_links(f'<base href="{longer}">' + a("x"), PAGE) == page
+-	assert page_links(html, PAGE) == PageLinks(expected, (), {}, ())
+-	assert page_links(a("/\\other.example/x"), PAGE).links == ("https://other.example/x",)
+-	assert page_links(html, HOME) == PageLinks((f"{SITE}/ok",), (), {BAD: 1}, ())
+-	assert page_links(html, HOME) == PageLinks(expected, (), {SELF: 1}, ())
+-	assert page_links(html, HOME) == PageLinks(links, (f"{SITE}/m",), {SELF: 2}, ())
+-	assert page_links(a(href), HOME) == PageLinks((f"{SITE}{address}",), (), {}, ())
+-	assert page_links("<p>Q&#A</p>" + a("/a"), HOME) == PageLinks((f"{SITE}/a",), (), {}, ())
+-	assert page_links(html, PAGE) == PageLinks((f"{SITE}/dir/x",), (), {}, ())
+-	assert page_links(html, HOME) == PageLinks(
+-	assert page_links(html, HOME) == PageLinks(
+-	assert page_links(html, HOME) == PageLinks(links, links[:2], {}, ())
+-	assert page_links(html, HOME) == PageLinks((f"{SITE}/m", f"{SITE}/x"), (f"{SITE}/m",), {}, ())
+-	assert page_links(html + a("/x"), HOME) == PageLinks((f"{SITE}/x",), (f"{SITE}/x",), {}, ())
+-	assert page_links(html, HOME) == PageLinks((f"{SITE}/x",), (), {}, ())
+-	assert page_links(html, HOME) == PageLinks((f"{SITE}/x",), (), {}, ())
+-	assert page_links(html, HOME) == PageLinks((f"{SITE}/x",), (), {SCHEME: 2, SELF: 2}, ())
+-	assert page_links(html, HOME) == PageLinks((f"{SITE}/m", f"{SITE}/x"), (f"{SITE}/m",), {}, ())
+-	assert page_links(html, HOME) == PageLinks((f"{SITE}/m", f"{SITE}/x"), (f"{SITE}/m",), {}, ())
+-	assert page_links(a(href), HOME) == expected
+-	assert page_links(html, HOME) == PageLinks((), (), {SCHEME: 3}, ())
+-	assert invalid_settings("worker", caught.value).split("\n")[1:] == [f"  {HREFS_REFUSAL}"]
+-	assert read == expected
+-	assert (given, sc.UNSET) == ([sc.Problem(key, sc.UNSET)], "не задан")
+```
+
+Примеры спеки (`delivery/archive/2026-12-14-ch4-03c-frontier/spec.md`): A23 A582 A583 A584 A585 A586 A587 A588 A589 A590.
+
+Привязаны к примерам: **A582 A583 A584 A585 A586 A587 A588 A589 A590**. Остальные 132 — нет.
 
 Читать нужно **только строки с `-` в первой колонке**: их ожидание
 ничем не подписано. Подпись: `asserts_reviewed_by: human:… at=…`.
 Старый тест, чьё ожидание поменял пример этой спеки, называет в метке и номер нового — прежний к ней не привязывает.
 
-asserts_without_example: 124
-```
+asserts_without_example: 132
 
 ## Сверка с ТЗ (п. 12)
 
@@ -595,10 +814,10 @@ decisions. Находки чтения — передача в Ч4.5 и осно
 | files_touched / loc_diff | 9 code (+11 outside breakers §3.4) / +2501/-1 (net +2500) |
 | commits | 20 |
 | time_to_accepted_spec | 0.5h |
-| rework_after_done | 0 (handoff not declared yet) |
+| rework_after_done | 0 — после вердикта код поставки менялся только переносом (вынос значения в ключ), дефектов после READY не было |
 | harness_hardened | yes — backend/tests/frontier_site.py (новый оракул), backend/tests/test_crawl_frontier.py (новый оракул), backend/tests/test_crawl_frontier_edges.py (новый оракул), backend/tests/test_crawl_frontier_properties.py (новый оракул) |
-| implement_retries | MANUAL — fills from session log |
-| verify_fails_before_green | MANUAL — count red verify runs (CI run list) |
-| est_token_or_cost | MANUAL / n/a |
+| implement_retries | 1 — заходы на починку после красного своего оракула (§9.1; задуманное красное, пробы порч, сбои инструмента и окружения не в счёт), по журналу полосы: перенос 2026-12-11 — правило ключей стека красное на 307 тестах до записи ключа `CRAWL_PAGE_HREFS_MAX` в образец worker и пробу ключей |
+| verify_fails_before_green | 2 — отказы pre-push: 2026-12-10 на `17c8274` (строки decisions без «вместо», стартовый дифф при фазе tasks, колбэки разбора вне снимка мёртвого кода) и 2026-12-14 при переносе (строка допуска в decisions без «вместо»); BLOCKED и NEED CONVERGE не было |
+| est_token_or_cost | n/a — работа по подписке, расход сессии не измерялся |
 
 MANUAL-поля заполняет агент/человек на handoff. Если `verify_fails_before_green >= 2` при `harness_hardened: no` — по §9.2 добавь oracle/breaker/hook в этой же поставке.

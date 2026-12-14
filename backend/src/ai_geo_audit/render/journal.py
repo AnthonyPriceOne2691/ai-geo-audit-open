@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import json
 import logging
-import sys
 from datetime import UTC, datetime
 from typing import Final, override
 
@@ -43,7 +42,7 @@ class Lines(logging.Formatter):
 
 def setup() -> None:
     """Журнал процесса службы: уровень INFO, строки JSON в поток ошибок."""
-    handler = logging.StreamHandler(sys.stderr)
+    handler = logging.StreamHandler()  # поток ошибок — умолчание `StreamHandler`
     handler.setFormatter(Lines())
     root = logging.getLogger()
     root.handlers[:] = [handler]

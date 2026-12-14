@@ -90,7 +90,7 @@ def read(environ: MutableMapping[str, str] | None = None) -> ServiceSettings:
     """Настройки из окружения процесса (`environ` — для проверки); ключ поколения из окружения
     снят. Негодные — `SettingsError` со всеми именами разом."""
     env = os.environ if environ is None else environ
-    raw = {name: env.get(name, "") for name, _check in _CHECKS}
+    raw = {name: env.get(name) or "" for name, _check in _CHECKS}
     env.pop(KEY_ENV, None)
     problems = [f"{name} — {why}" for name, check in _CHECKS if (why := check(raw[name]))]
     if problems:

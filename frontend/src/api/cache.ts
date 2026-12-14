@@ -20,3 +20,4 @@ export function createQueryClient(): QueryClient {
     },
   });
 }
+// Проба долей порч TS: снимается следующим коммитом.

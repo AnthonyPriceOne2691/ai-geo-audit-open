@@ -11,3 +11,4 @@ const isHealth = (body: unknown): body is Health =>
 /** Проверка связи: ответ сервиса нужного вида или ошибка клиента словами. */
 export const getHealth = (options: GetOptions = {}): Promise<Health> =>
   getJson('/api/health', isHealth, options);
+// Проба долей порч TS: снимается следующим коммитом.

@@ -22,3 +22,4 @@ export async function checkConnection(signal: AbortSignal): Promise<Connection> 
     throw error;
   }
 }
+// Проба долей порч TS: снимается следующим коммитом.

@@ -33,6 +33,7 @@ from stack_oracle_compose import cleanup as stack_cleanup
 from stack_oracle_deploy import DEPLOY_STEPS
 from stack_oracle_docker import LIMITS, Docker
 from stack_oracle_hardening import HARDENING_STEPS
+from stack_oracle_publish import publish
 from stack_oracle_redis import REDIS_STEPS
 from stack_oracle_roles import ROLE_STEPS
 from stack_oracle_search import FINAL_SEARCH, LIVE_SEARCH
@@ -442,8 +443,8 @@ def run_steps(run: Run, steps: list[tuple[str, str, Callable[[Run], str], bool]]
 
 def finish(run: Run, steps: list[tuple[str, str, Callable[[Run], str], bool]] = STEPS) -> int:
     """Шаги под обвязкой (A74): сигнал — уборка одна и код 130 или 143; иначе — итог шагов и
-    остатка после уборки."""
-    stopped, red, left = guarded(lambda: run_steps(run, steps), run.cleanup)
+    остатка после уборки. Публикация (A180) — после шагов и до уборки, пока образы живы."""
+    stopped, red, left = guarded(lambda: publish(run, run_steps(run, steps)), run.cleanup)
     say("уборка: " + (f"осталось {left}" if left else "своего не осталось"))
     if stopped is not None:
         say(f"прервано сигналом — код {stopped}")

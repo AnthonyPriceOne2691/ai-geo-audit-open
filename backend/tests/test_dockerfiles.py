@@ -10,7 +10,9 @@ import importlib.util
 import re
 import shutil
 import sys
+import tomllib
 from pathlib import Path
+from typing import Any
 
 import dbtools
 import pytest
@@ -189,3 +191,362 @@ def test_a60_a77_spoiled_dockerfile_is_red_with_the_line_number(
     assert len(problems) == 1
     assert problems[0].startswith(f"Dockerfile:{start}:")
     assert why in problems[0]
+
+
+scan = importlib.import_module("image_scan")
+
+BROWSER_IMAGE = dbtools.ROOT / "deploy" / "browser" / "Dockerfile"
+LOCK = dbtools.BACKEND / "uv.lock"
+PROJECT = "ai-geo-audit"
+#: Базы образа browser — линии образа сервиса: Debian с Python и uv той же версии.
+BROWSER_LINES = RULES[BACKEND_IMAGE][0]
+#: Что из `backend/` едет в образ browser: замок и код службы. Прочее из `backend/` — код сверх
+#: службы, в том числе код базы и миграции.
+SERVICE_SOURCES = (
+    "backend/pyproject.toml",
+    "backend/uv.lock",
+    "backend/src/ai_geo_audit/__init__.py",
+    "backend/src/ai_geo_audit/render",
+)
+#: Корни, которые в образ browser не едут ни сами, ни каталогом, что их содержит.
+CLOSED_ROOTS = ("backend", "deploy/db")
+#: Флаги `uv sync`, которые берут группы и extras сверх основных зависимостей.
+UV_SELECT = ("--group", "--only-group", "--all-groups", "--extra", "--all-extras")
+#: Последний `USER` файла и место перед ним — для порч и вставок в итоговую стадию.
+LAST_USER = r"(?m)^USER \S+(?![\s\S]*^USER )"
+BEFORE_LAST_USER = r"(?m)^(?=USER \S+(?![\s\S]*^USER ))"
+
+
+def locked(lock: Path = LOCK) -> dict[str, dict[str, Any]]:
+    """Пакеты замка uv по имени."""
+    packages = tomllib.loads(lock.read_text(encoding="utf-8"))["package"]
+    return {package["name"]: package for package in packages}
+
+
+def main_closure(lock: Path = LOCK) -> set[str]:
+    """Что ставит `uv sync --locked --no-dev` без групп и extras: основные зависимости проекта и
+    их зависимости с названными extras. Условия платформ набор не сужают — он не меньше
+    настоящего."""
+    packages = locked(lock)
+
+    def edges(deps: list[dict[str, Any]]) -> list[tuple[str, str | None]]:
+        return [(dep["name"], extra) for dep in deps for extra in (None, *dep.get("extra", ()))]
+
+    seen: set[tuple[str, str | None]] = set()
+    todo = edges(packages[PROJECT].get("dependencies", []))
+    while todo:
+        name, extra = todo.pop()
+        if (name, extra) in seen:
+            continue
+        seen.add((name, extra))
+        package = packages.get(name, {})
+        extras = package.get("optional-dependencies", {})
+        todo += edges(package.get("dependencies", []) if extra is None else extras.get(extra, []))
+    return {name for name, _ in seen}
+
+
+def unpinned_problems(path: Path) -> list[str]:
+    """Пакет ОС — только с версией: у `apt-get install` каждое имя — `имя=версия`; зависимости
+    Playwright его командой (`install-deps`, `--with-deps`) ставятся без версий."""
+    problems = []
+    for number, word, args in instructions(path):
+        if word != "RUN":
+            continue
+        if re.search(r"\binstall-deps\b|--with-deps\b", args):
+            problems.append(f"{path.name}:{number}: пакеты без версий — install-deps Playwright")
+        for part in re.split(r"&&|;|\|", args):
+            words = part.split()
+            if not {"apt-get", "apt"} & set(words) or "install" not in words:
+                continue
+            names = [w for w in words[words.index("install") + 1 :] if not w.startswith("-")]
+            bare = [name for name in names if "=" not in name]
+            problems += [f"{path.name}:{number}: пакет без версии — {name}" for name in bare]
+    return problems
+
+
+def last_user(path: Path) -> tuple[int, str | None]:
+    """Последний `USER` итоговой стадии — номер строки и пользователь без группы; `USER` нет —
+    номер строки последнего `FROM` и `None`."""
+    found = instructions(path)
+    last = max(index for index, (_, word, _) in enumerate(found) if word == "FROM")
+    users = [(number, args) for number, word, args in found[last:] if word == "USER"]
+    if not users:
+        return found[last][0], None
+    number, args = users[-1]
+    return number, args.split(":")[0].strip()
+
+
+def user_problems(path: Path) -> list[str]:
+    """Процессы итоговой стадии — не от root: последний `USER` после последнего `FROM` — не имя
+    `root` и не номер 0; `USER` нет — процессы от root."""
+    number, user = last_user(path)
+    if user is None:
+        return [f"{path.name}:{number}: в итоговой стадии USER нет — процессы от root"]
+    if user in ("root", "0"):
+        return [f"{path.name}:{number}: последний USER — root"]
+    return []
+
+
+def uid_problems(path: Path, worker: Path = BACKEND_IMAGE) -> list[str]:
+    """UID службы и worker разные (К2): последний `USER` образа browser — номер, и не тот, что у
+    образа backend, где worker; у backend — тоже номер, иначе совпадение не сверить. Имя вместо
+    номера — UID не сверить; root и `USER` без строки у browser судит `user_problems`."""
+    theirs_at, theirs = last_user(worker)
+    if theirs is None or not theirs.isdigit():
+        why = f"USER {theirs} — не номер: UID worker не сверить"
+        return [f"{worker.parent.name}/{worker.name}:{theirs_at}: {why}"]
+    number, user = last_user(path)
+    if user is None or user in ("root", "0"):
+        return []
+    if not user.isdigit():
+        return [f"{path.name}:{number}: USER {user} — не номер: UID службы с worker не сверить"]
+    if user == theirs:
+        return [f"{path.name}:{number}: USER {user} — UID worker"]
+    return []
+
+
+def cdn_problems(path: Path) -> list[str]:
+    """Chromium — пакет Debian trixie-security по версии (слово владельца 2026-12-14): сборок с CDN
+    Playwright в образе нет — ни `playwright install`, ни своего хоста загрузки. Это ещё один
+    источник поставки, и скан образа такой Chromium не видит."""
+    problems = []
+    for number, _, args in instructions(path):
+        if re.search(r"\bplaywright\s+install\b(?!-deps)", args):
+            problems.append(f"{path.name}:{number}: playwright install — Chromium с CDN Playwright")
+        if "PLAYWRIGHT_DOWNLOAD_HOST" in args:
+            why = "PLAYWRIGHT_DOWNLOAD_HOST — Chromium с CDN Playwright"
+            problems.append(f"{path.name}:{number}: {why}")
+    return problems
+
+
+def playwright_problems(path: Path, lock: Path = LOCK) -> list[str]:
+    """Playwright — версии замка проекта: в замке он есть, а версия, названная в файле образа
+    (`playwright==…`, `playwright@…`, `PLAYWRIGHT_VERSION=…`), — та же."""
+    version = locked(lock).get("playwright", {}).get("version")
+    problems = [] if version else [f"{lock.name}: Playwright нет в замке проекта"]
+    for number, _, args in instructions(path):
+        for named in re.findall(r"(?i)playwright(?:==|@|_VERSION=)v?([\w.+-]+)", args):
+            if named != version:
+                why = f"Playwright {named} — не версия замка {version}"
+                problems.append(f"{path.name}:{number}: {why}")
+    return problems
+
+
+def _within(path: str, root: str) -> bool:
+    return root in (".", path) or path.startswith(root + "/")
+
+
+def copy_problems(path: Path) -> list[str]:
+    """В образ browser из исходников едут только код службы и замок (`SERVICE_SOURCES`): кода
+    базы, миграций, скрипта ролей и файлов `.env` нет — ни самих, ни каталогом, что их содержит.
+    `COPY --from=` берёт из стадии или образа — его судит `from_problems`."""
+    problems = []
+    for number, word, args in instructions(path):
+        if word != "COPY" or "--from=" in args:
+            continue
+        *sources, _ = [part for part in args.split() if not part.startswith("--")]
+        for source in sources:
+            name = source.removeprefix("./").rstrip("/") or "."
+            service = any(_within(name, allowed) for allowed in SERVICE_SOURCES)
+            closed = any(_within(name, root) or _within(root, name) for root in CLOSED_ROOTS)
+            if Path(name).name.startswith(".env"):
+                problems.append(f"{path.name}:{number}: COPY {source} — файл .env в образе")
+            elif closed and not service:
+                why = "в образе browser только код службы"
+                problems.append(f"{path.name}:{number}: COPY {source} — {why}")
+    return problems
+
+
+def browser_problems(path: Path = BROWSER_IMAGE, lock: Path = LOCK) -> list[str]:
+    """A1431: правила образа browser — базы по дайджесту с линий образа сервиса, пакеты Python —
+    `uv sync` по замку, пакеты ОС — с версиями, не root и не UID worker, Playwright замка, Chromium
+    не с CDN Playwright, только код службы."""
+    return [
+        *from_problems(path, BROWSER_LINES),
+        *install_problems(path, "uv sync"),
+        *unpinned_problems(path),
+        *user_problems(path),
+        *uid_problems(path),
+        *playwright_problems(path, lock),
+        *cdn_problems(path),
+        *copy_problems(path),
+    ]
+
+
+def backend_problems(path: Path = BACKEND_IMAGE, lock: Path = LOCK) -> list[str]:
+    """Playwright и Node в образе backend нет: Playwright — не в основных зависимостях замка,
+    `uv sync` образа не берёт групп и extras, Node образ не ставит."""
+    problems = []
+    if "playwright" in main_closure(lock):
+        problems.append(f"{lock.name}: Playwright в основных зависимостях — он в образе backend")
+    for number, word, args in instructions(path):
+        if word != "RUN":
+            continue
+        for sync in re.findall(r"\buv\s+sync\b[^&;|]*", args):
+            chosen = [flag for flag in sync.split() if flag.split("=")[0] in UV_SELECT]
+            if chosen:
+                problems.append(f"{path.name}:{number}: uv sync берёт {' '.join(chosen)}")
+        if re.search(r"(?<![\w./-])(?:nodejs|npm|node)(?:=|\s|$)", args):
+            problems.append(f"{path.name}:{number}: Node в образе backend")
+    return problems
+
+
+def spoiled(tmp_path: Path, source: Path, pattern: str, repl: str) -> tuple[Path, int]:
+    """Копия файла с порчей и номер первой строки той инструкции, где порча стоит."""
+    text = source.read_text(encoding="utf-8")
+    place = re.search(pattern, text)
+    assert place, f"в {source.name} нет места порчи {pattern!r}"
+    line = text[: place.start()].count("\n") + 1
+    path = tmp_path / "Dockerfile"
+    path.write_text(re.sub(pattern, repl, text, count=1), encoding="utf-8")
+    return path, max(number for number, _, _ in instructions(path) if number <= line)
+
+
+A1431 = [
+    (
+        "пакет без версии",
+        r"(apt-get install\b(?:[^\n]|\\\n)*?\s)([a-z0-9][\w.+-]*)=\S+",
+        r"\1\2",
+        "пакет без версии",
+    ),
+    ("последний USER — root", LAST_USER, "USER root", "последний USER — root"),
+    (
+        "версия Playwright не из замка",
+        BEFORE_LAST_USER,
+        "RUN pip install playwright==0.0.1\n",
+        "не версия замка",
+    ),
+    (
+        "код базы в образе",
+        BEFORE_LAST_USER,
+        "COPY backend/src/ai_geo_audit/storage /opt/render/storage\n",
+        "только код службы",
+    ),
+]
+
+
+@pytest.mark.parametrize(("spoil", "pattern", "repl", "why"), A1431, ids=[s[0] for s in A1431])
+def test_a1431_each_spoiled_browser_dockerfile_is_red(
+    tmp_path: Path, spoil: str, pattern: str, repl: str, why: str
+) -> None:
+    """A1431: порча файла образа browser — пакет ОС без версии, последний `USER` — root, версия
+    Playwright не из замка проекта, код базы в образе — красное с причиной и номером первой
+    строки той инструкции, где порча стоит; других находок нет."""
+    path, start = spoiled(tmp_path, BROWSER_IMAGE, pattern, repl)
+    problems = browser_problems(path)
+    assert problems, spoil
+    assert all(problem.startswith(f"Dockerfile:{start}:") for problem in problems)
+    assert any(why in problem for problem in problems)
+
+
+def test_a1431_a_sound_browser_dockerfile_is_green() -> None:
+    """A1431, годный файл: базы — по дайджесту с линий образа сервиса, пакеты Python — `uv sync`
+    по замку, пакеты ОС — с версиями, последний `USER` — не root, Playwright — версии замка, из
+    исходников — только код службы и замок. Образ — в списке скана CI рядом с backend и web (порог
+    — общий для образов стека). Playwright и Node в образе backend нет."""
+    assert browser_problems() == []
+    assert any(word == "RUN" and "uv sync" in args for _, word, args in instructions(BROWSER_IMAGE))
+    assert backend_problems() == []
+    images = {(i.dockerfile, i.target, i.os, i.python) for i in scan.IMAGES}
+    assert ("deploy/browser/Dockerfile", "browser", "debian", True) in images
+    assert scan.guard_problems(dbtools.ROOT) == []
+
+
+FURTHER = [
+    (
+        "зависимости Playwright без версий",
+        BEFORE_LAST_USER,
+        "RUN playwright install-deps chromium\n",
+        "install-deps",
+    ),
+    ("весь контекст", BEFORE_LAST_USER, "COPY . /opt/render/\n", "только код службы"),
+    ("миграции", BEFORE_LAST_USER, "COPY backend/migrations /opt/m/\n", "только код службы"),
+    ("файл .env", BEFORE_LAST_USER, "COPY deploy/browser/.env /opt/render/\n", "файл .env"),
+    ("USER — UID worker", LAST_USER, "USER 10001", "UID worker"),
+    ("USER именем", LAST_USER, "USER render", "не номер"),
+    (
+        "Chromium с CDN Playwright",
+        BEFORE_LAST_USER,
+        "RUN python -m playwright install chromium\n",
+        "CDN Playwright",
+    ),
+    (
+        "хост загрузки Playwright",
+        BEFORE_LAST_USER,
+        "ENV PLAYWRIGHT_DOWNLOAD_HOST=https://mirror.example\n",
+        "CDN Playwright",
+    ),
+]
+
+
+def test_a_backend_user_by_name_leaves_the_uid_unchecked_and_is_red(tmp_path: Path) -> None:
+    """Последний `USER` образа backend — имя: UID worker не сверить, совпадение с UID службы
+    прошло бы молча — красное с путём и строкой файла backend."""
+    spoiled_backend, start = spoiled(tmp_path, BACKEND_IMAGE, LAST_USER, "USER app")
+    expected = f"{tmp_path.name}/Dockerfile:{start}: USER app — не номер: UID worker не сверить"
+    assert uid_problems(BROWSER_IMAGE, worker=spoiled_backend) == [expected]
+
+
+@pytest.mark.parametrize(("spoil", "pattern", "repl", "why"), FURTHER, ids=[s[0] for s in FURTHER])
+def test_further_spoiled_browser_dockerfile_is_red(
+    tmp_path: Path, spoil: str, pattern: str, repl: str, why: str
+) -> None:
+    """Сверх порч A1431: зависимости Playwright его командой — без версий; в образе весь
+    контекст, миграции или файл `.env`; последний `USER` — UID worker или имя; Chromium с CDN
+    Playwright — `playwright install` или свой хост загрузки — красное с причиной и номером
+    строки."""
+    path, start = spoiled(tmp_path, BROWSER_IMAGE, pattern, repl)
+    problems = browser_problems(path)
+    assert problems, spoil
+    assert all(problem.startswith(f"Dockerfile:{start}:") for problem in problems)
+    assert any(why in problem for problem in problems)
+
+
+def test_a_browser_image_outside_the_scan_list_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Образ browser выпал из списка скана CI — страж списка называет его файл."""
+    kept = tuple(image for image in scan.IMAGES if image.target != "browser")
+    monkeypatch.setattr(scan, "IMAGES", kept)
+    expected = ["deploy/browser/Dockerfile — Dockerfile вне списка скана"]
+    assert scan.guard_problems(dbtools.ROOT) == expected
+
+
+BACKEND_SPOILS = [
+    (
+        "uv sync с группой",
+        r"uv sync --locked --no-dev --no-editable",
+        "uv sync --locked --no-dev --no-editable --group browser",
+        "uv sync берёт --group",
+    ),
+    (
+        "Node пакетом ОС",
+        BEFORE_LAST_USER,
+        "RUN apt-get install --yes nodejs=20.19.2+dfsg-1\n",
+        "Node в образе backend",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("spoil", "pattern", "repl", "why"), BACKEND_SPOILS, ids=[s[0] for s in BACKEND_SPOILS]
+)
+def test_playwright_or_node_in_the_backend_image_is_red(
+    tmp_path: Path, spoil: str, pattern: str, repl: str, why: str
+) -> None:
+    """Образ backend берёт группу или extra сверх основных зависимостей или ставит Node — красное
+    с причиной и номером строки."""
+    path, start = spoiled(tmp_path, BACKEND_IMAGE, pattern, repl)
+    assert backend_problems(path) == [f"Dockerfile:{start}: {why}"], spoil
+
+
+def test_playwright_in_the_main_dependencies_reaches_the_backend_image(tmp_path: Path) -> None:
+    """Playwright в основных зависимостях проекта — его, а с ним и Node драйвера, поставит
+    `uv sync` образа backend: красное с именем замка."""
+    text = LOCK.read_text(encoding="utf-8")
+    head = text.index(f'name = "{PROJECT}"\n')
+    deps = text.index("dependencies = [\n", head) + len("dependencies = [\n")
+    lock = tmp_path / "uv.lock"
+    lock.write_text(text[:deps] + '    { name = "playwright" },\n' + text[deps:], encoding="utf-8")
+    assert "playwright" in main_closure(lock)
+    assert "playwright" not in main_closure()
+    expected = "uv.lock: Playwright в основных зависимостях — он в образе backend"
+    assert backend_problems(lock=lock) == [expected]

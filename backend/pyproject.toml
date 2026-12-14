@@ -242,6 +242,9 @@ asyncio_default_fixture_loop_scope = "function"
 # обещает сменить, а без ключа старт держится на строке-исключении в `filterwarnings`, и
 # `-W error…` в командной строке сильнее её. Ключ знает плагин от 0.24, со старым — капкан.
 addopts = "-q --strict-markers --strict-config -p run_sentinels"   # стражи — §2.7c
+markers = [
+    "chromium: настоящий Chromium службы браузера — своим шагом CI против образа службы",
+]
 xfail_strict = true        # xfail, который вдруг прошёл, = сигнал, а не тишина
 # Узел теста с не-ASCII в `ids` pytest печатает экранированным, и второй `pytest.main` в том же
 # процессе — так зовёт mutmut — по этому имени его не находит (код 4; pytest 8.4–9.2, свежий

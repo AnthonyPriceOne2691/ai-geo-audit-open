@@ -132,10 +132,11 @@ def mutation_jobs_problems(workflow: dict[Any, Any]) -> list[str]:
         (shard.get("strategy", {}).get("matrix", {}).get("shard") == [1, 2, 3, 4], "долей не 4"),
         (shard.get("strategy", {}).get("fail-fast") is False, "доли: fail-fast снимет соседей"),
         (gate.get("MUTATION_SHARD") == "${{ matrix.shard }}/4", "доли: MUTATION_SHARD не k/4"),
-        (gate.get("BUDGET_SEC") == "1800", "доли: бюджет не 1800 с"),
+        (gate.get("BUDGET_SEC") == "3000", "доли: бюджет не 3000 с"),
+        (gate.get("MUTATION_RECHECK_SEC") == "240", "доли: самопроверка не 240 с"),
         (
-            shard.get("timeout-minutes") == 40,
-            f"доли: таймаут {shard.get('timeout-minutes')!r}, ждём 40",
+            shard.get("timeout-minutes") == 60,
+            f"доли: таймаут {shard.get('timeout-minutes')!r}, ждём 60",
         ),
         ("MIN_KILLED" not in gate, "доли: порог у доли — доля только считает, судит сумма"),
         (gate.get("MUTATION_WORKERS") == "4", "доли: воркеров не 4"),
@@ -286,12 +287,12 @@ COPIES = [
     ),
     ("A108-diff-area", r"LINT_PY_SRC: backend\n", "LINT_PY_SRC: backend/src\n", "LINT_PY_SRC"),
     ("A99-timeout-40", r"timeout-minutes: 30\n", "timeout-minutes: 40\n", "ждём 30"),
-    ("A289-shard-timeout-30", r"timeout-minutes: 40\n", "timeout-minutes: 30\n", "ждём 40"),
+    ("A289-shard-timeout-30", r"timeout-minutes: 60\n", "timeout-minutes: 30\n", "ждём 60"),
     (
         "A289-budget-1200",
-        r'BUDGET_SEC: "1800"(?=\n {8}run:)',
+        r'BUDGET_SEC: "3000"(?=\n {8}run:)',
         'BUDGET_SEC: "1200"',
-        "бюджет не 1800 с",
+        "бюджет не 3000 с",
     ),
     ("lock-not-checked", r"run: uv lock --check\n", "run: uv lock\n", "замок"),
     ("A281-workers-1", r'MUTATION_WORKERS: "4"', 'MUTATION_WORKERS: "1"', "воркеров не 4"),
@@ -304,7 +305,7 @@ COPIES = [
     ("A289-sum-threshold-50", r'MIN_KILLED: "60"', 'MIN_KILLED: "50"', "сумма: порог не 60 %"),
     (
         "A289-threshold-on-shard",
-        r'(?=          BUDGET_SEC: "1800"\n {8}run:)',
+        r'(?=          BUDGET_SEC: "3000"\n {8}run:)',
         '          MIN_KILLED: "60"\n',
         "порог у доли",
     ),
@@ -444,9 +445,15 @@ COPIES = [
     ),
     (
         "A890-ts-recheck-120",
-        r'MUTATION_RECHECK_SEC: "240"',
+        r'MUTATION_RECHECK_SEC: "240"(?=\n {10}MUTATION_COUNTS_DIR: reports/mutation/ts-shards)',
         'MUTATION_RECHECK_SEC: "120"',
         "доли TS: самопроверка не 240 с",
+    ),
+    (
+        "A289-recheck-120",
+        r'MUTATION_RECHECK_SEC: "240"(?=\n {10}BUDGET_SEC: "3000")',
+        'MUTATION_RECHECK_SEC: "120"',
+        "доли: самопроверка не 240 с",
     ),
 ]
 

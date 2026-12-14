@@ -1,0 +1,74 @@
+# Tasks — ch4-07a1-browser
+
+По слову владельца 2026-12-14 (новый режим) задачи — тесты по примерам спеки: критерий → тесты.
+Тесты — доля а1 набора r2, подписанного ведущей вместе со спекой v0.3.2 (2026-12-14T11:18:17Z);
+раскладка а1 и а2 — строка разреза в шапке `spec.md`. Сначала красным коммитом, потом код. Пути —
+`backend/tests/`; тесты с Chromium (`-m chromium`) идут своим шагом CI против Chromium образа
+службы; основной pytest джобы `tests` снимает метку явно.
+
+## Примеры спеки → тесты
+
+| Пример | Критерий | Тесты |
+|---|---|---|
+| A1431 | К1 | `test_dockerfiles.py::test_a1431_each_spoiled_browser_dockerfile_is_red`<br>`test_dockerfiles.py::test_a1431_a_sound_browser_dockerfile_is_green` |
+| A1432 | К3 | `test_render_protocol.py::test_a1432_a_broken_frame_ends_the_session`<br>`test_render_protocol.py::test_a1432_the_first_frame_is_cut_before_json`<br>`test_render_protocol.py::test_a1432_the_key_is_never_in_a_frame`<br>`test_render_protocol.py::test_a1432_other_protocol_versions_are_named` |
+| A1433 | К4 | `test_render_service.py::test_a1433_only_the_generation_key_opens_a_session`<br>`test_render_service.py::test_a1433_a_second_session_is_refused`<br>`test_render_service.py::test_a1433_a_foreign_peer_is_cut_before_the_first_frame`<br>`test_render_service.py::test_a1433_a_health_probe_does_not_spend_the_session` |
+| A1434 | К4 | `test_render_service.py::test_a1434_each_session_gets_a_new_process_and_browser` |
+| A1435 | К5 | `test_render_service.py::test_a1435_markup_is_rendered_without_a_single_request` |
+| A1502 | К6 | `test_seccomp_browser.py::test_a1502_the_built_profile_is_the_source_plus_the_list`<br>`test_seccomp_browser.py::test_a1502_a_foreign_source_digest_builds_nothing`<br>`test_seccomp_browser.py::test_a1502_each_spoiled_build_is_red` |
+
+Примеры Ч4.7а2 (A1430, A1437–A1440, A1469, A1501) и функций Ч4.7б и Ч4.7в — в их PR; гейт
+называет их «без ссылки в тестах» до тех пор.
+
+## Тесты сверх спеки, без номера
+
+- `test_dockerfiles.py::test_a_backend_user_by_name_leaves_the_uid_unchecked_and_is_red`
+- `test_dockerfiles.py::test_further_spoiled_browser_dockerfile_is_red`
+- `test_dockerfiles.py::test_a_browser_image_outside_the_scan_list_is_named`
+- `test_dockerfiles.py::test_playwright_or_node_in_the_backend_image_is_red`
+- `test_dockerfiles.py::test_playwright_in_the_main_dependencies_reaches_the_backend_image`
+- `test_render_protocol.py::test_only_the_first_frame_has_the_small_limit`
+- `test_render_protocol.py::test_break_reasons_are_distinct_words`
+- `test_render_protocol.py::test_messages_come_back_as_they_were_sent`
+- `test_render_protocol.py::test_a_stream_byte_by_byte_gives_the_same_messages`
+- `test_render_protocol.py::test_service_refusals_are_codes_named_by_the_worker`
+- `test_render_protocol.py::test_limits_are_read_from_their_keys_at_call_time`
+- `test_render_protocol.py::test_an_unset_limit_is_refused_by_its_name`
+- `test_render_client.py::test_a_link_in_place_of_the_socket_is_refused_before_connect`
+- `test_render_client.py::test_a_path_that_is_not_a_socket_is_refused_before_connect`
+- `test_render_client.py::test_a_foreign_service_uid_is_refused_before_the_first_frame`
+- `test_render_client.py::test_another_generation_is_refused_by_compare_digest`
+- `test_render_client.py::test_an_entry_is_hello_session_and_end_with_a_new_challenge`
+- `test_render_client.py::test_no_service_asks_for_a_retry`
+- `test_render_client.py::test_a_service_closing_before_the_proof_asks_for_a_retry`
+- `test_render_client.py::test_the_client_names_both_protocol_versions`
+- `test_render_client.py::test_the_peer_uid_of_a_socket_pair_is_this_process_uid`
+- `test_render_service.py::test_chromium_of_a_session_runs_headless_with_its_sandbox`
+- `test_render_service.py::test_nothing_in_the_service_turns_the_sandbox_off`
+- `test_render_service.py::test_the_service_takes_the_key_from_one_name`
+- `test_render_service.py::test_a_dropped_session_ends_the_service`
+- `test_render_service.py::test_the_key_never_leaves_the_service`
+- `test_render_service.py::test_the_service_does_not_start_without_a_key`
+- `test_seccomp_browser.py::test_the_repo_pins_the_list_the_docker_tag_and_both_digests`
+- `test_seccomp_browser.py::test_the_list_holds_no_forbidden_call`
+- `test_seccomp_browser.py::test_the_apparmor_profile_is_the_default_plus_one_rule`
+- `test_ci_contract.py::test_the_tests_job_deselects_the_chromium_mark`
+- `test_ci_contract.py::test_the_chromium_mark_runs_in_its_own_step`
+- `test_ci_contract.py::test_the_chromium_mark_is_registered`
+- `test_ci_contract.py::test_marks_sound_forms_have_no_problems`
+- `test_ci_contract.py::test_marks_copies_are_red_and_named`
+
+## Смежное
+
+- `test_image_scan.py`: в списке скана — образ `browser` (К1).
+- Сверки одного имени ключа поколения и имени профиля AppArmor с правилами стека — Ч4.7а2: им
+  нужен `ops/stack_browser.py`; здесь имена сверяются литералом.
+
+## Пробы открытия (до кода, по «можно» ведущей 2026-12-14)
+
+- [ ] Playwright 1.65.2 против chromium Debian trixie-security: перехват, отрисовка, снимок
+      (строки К7 и К13); песочница под собранным профилем; нужны ли `setns` и io_uring.
+- [ ] Память службы и время на странице-образце и тяжёлой странице, размер образа — `mem_limit`.
+- [ ] AppArmor — ветка-проба на раннере CI (ждёт слова владельца): нужен профиль — файл и тест
+      здесь, загрузка на сервер — Ч4.7а2, строкой ведущей и владельцу до кода.
+- [ ] Даты шрифтов Debian; моложе 14 суток — строкой ведущей.

@@ -81,9 +81,10 @@ def injected(text: str) -> list[str]:
 
 
 def script(text: str, body: str) -> str:
-    """Сценарий `bash`: вступление памятки и команда; без `set -e` — отказ процесса наблюдения
-    — ожидаемый код, а не обрыв сценария."""
-    return f"set -u\n{command(text, PREAMBLE)}{body}"
+    """Сценарий `bash`: вступление памятки и команда; вывод — один поток по порядку (`exec 2>&1`),
+    иначе строки отказа и шум докера в stderr не сверить «подряд»; без `set -e` — отказ процесса
+    наблюдения — ожидаемый код, а не обрыв сценария."""
+    return f"set -u\nexec 2>&1\n{command(text, PREAMBLE)}{body}"
 
 
 def recipe(text: str, values: Mapping[str, str]) -> list[tuple[str, str]]:

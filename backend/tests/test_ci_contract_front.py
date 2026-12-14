@@ -126,7 +126,7 @@ FRONT_COPIES = [
         "A382-setup-node-by-tag",
         r"actions/setup-node@[0-9a-f]{40}",
         "actions/setup-node@v7",
-        "не закреплено по коммиту: jobs/gates/steps/5/uses = actions/setup-node@v7",
+        "не закреплено по коммиту: jobs/gates/steps/6/uses = actions/setup-node@v7",
     ),
     (
         "A382-frontend-writes",
@@ -138,7 +138,7 @@ FRONT_COPIES = [
         "A382-npm-install",
         r"run: npm ci",
         "run: npm install",
-        "jobs/gates/steps/6/run — `npm install`",
+        "jobs/gates/steps/7/run — `npm install`",
     ),
     (
         "A382-front-after-hooks",

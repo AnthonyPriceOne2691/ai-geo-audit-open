@@ -157,10 +157,19 @@ def own(found: list[list[str]], host: str) -> list[list[str]]:
     return [reg for reg in found if reg[1] == host and reg[3] == "-"]
 
 
-def state_of(found: list[list[str]], host: str) -> str:
-    """`state` единственной живой регистрации hostname; иначе — сколько их."""
-    live = own(found, host)
+def state_of(found: list[list[str]], host: str, started: datetime | None) -> str:
+    """`state` единственной живой регистрации hostname этой жизни контейнера; иначе — сколько их.
+    Ключ, рождённый раньше `started` (`StartedAt`), — прежней жизни: после SIGKILL rq держит его
+    без `death` ещё `worker_ttl` + 60 с (L331), в счёт он не идёт."""
+    live = [reg for reg in own(found, host) if not earlier(reg[4], started)]
     return live[0][2] if len(live) == 1 else f"живых регистраций {len(live)}"
+
+
+def earlier(birth: str, started: datetime | None) -> bool:
+    """Регистрация родилась раньше старта жизни контейнера. Рождение не читается или старт
+    неизвестен — нет: прежнюю жизнь доказывает только время."""
+    born = parse_time(birth)
+    return born is not None and started is not None and born < started
 
 
 def fresh(found: list[list[str]], host: str, before: set[str]) -> list[list[str]]:
@@ -276,10 +285,12 @@ def probe_log(run: Run) -> str:
     return f"журнал пробы: {run.docker.masked(' | '.join(log.strip().splitlines()[-6:]))}"
 
 
-def idle(run: Run, who: str, host: str) -> None:
-    """Готовность — регистрация hostname в `state=idle`, а не сама регистрация (L328)."""
+def idle(run: Run, who: str, item: dict[str, Any]) -> None:
+    """Готовность — регистрация этой жизни контейнера `item` в `state=idle`, а не сама регистрация
+    (L328): ключ прежней жизни того же hostname после SIGKILL A512 — не в счёте (L331)."""
+    host, started = item["Config"]["Hostname"], parse_time(item["State"]["StartedAt"])
     case = f"{who}: регистрация не idle за {READY:g} с"
-    wait(case, READY, lambda: state_of(registrations(run), host), lambda seen: seen == "idle")
+    wait(case, READY, lambda: state_of(registrations(run), host, started), "idle".__eq__)
 
 
 def restore(run: Run) -> None:
@@ -418,7 +429,7 @@ def step_once(run: Run) -> str:
 def softly(run: Run) -> str:
     still = copies(run)[-1]
     copy = number(still)
-    idle(run, f"копия {copy}", still["Config"]["Hostname"])
+    idle(run, f"копия {copy}", still)
     seconds, _, said = stop_one(run, still["Id"])
     if said != STOPPED or seconds > IDLE_STOP:
         raise StepError(f"копия {copy} без задачи — «{said}» за {seconds:.1f} с")
@@ -427,7 +438,7 @@ def softly(run: Run) -> str:
     ids = probe(run, "ps", "--all", "--quiet", PROBE, limit="docker").split()
     if not ids:
         raise StepError("контейнера пробы нет")
-    idle(run, "проба", life(run, ids[0])["Config"]["Hostname"])
+    idle(run, "проба", life(run, ids[0]))
     harness(run, "enqueue", run.name)
     steps = functools.partial(harness, run, "steps", run.name)
     first = f"проба: шаг 1 не кончен за {FIRST:g} с"

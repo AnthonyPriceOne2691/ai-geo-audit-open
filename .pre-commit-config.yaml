@@ -482,6 +482,21 @@ repos:
         language: system
         stages: [pre-push]
         pass_filenames: false
+      # Страж корня (адаптация, scripts/lint/adapted.json; A937, A939): выкладываемая ветка и
+      # все ссылки папки — ветки, метки, ветки серверов — против корня `origin/main` этой папки;
+      # основа — он сам, без лестницы `b()`: её запасной `origin/master` скрыл бы отказ «основы
+      # нет». pre-commit отдаёт хуку одну ветку push — первую с новыми коммитами, а ветке с чужим
+      # корнем не даёт `PRE_COMMIT_TO_REF`: ветка — по имени из `PRE_COMMIT_LOCAL_BRANCH`, другие
+      # ловит `--local-refs`. `always_run`: и выкладку без файлов судить надо.
+      - id: root-guard
+        name: страж корня — один корень, как у origin/main (pre-push)
+        entry: >-
+          bash -c 'PY=$(command -v python3 || command -v python); "$PY" -I scripts/root_guard.py
+          --base origin/main --head "${PRE_COMMIT_LOCAL_BRANCH:-HEAD}" --local-refs'
+        language: system
+        stages: [pre-push]
+        pass_filenames: false
+        always_run: true
 
   # Мета-гейт — ПОСЛЕДНИМ. Проверяет, что все гейты выше вообще подключены:
   # забытый в этом файле скрипт молча не работает (§3, gate-coverage).

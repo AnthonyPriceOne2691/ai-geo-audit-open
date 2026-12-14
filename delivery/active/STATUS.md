@@ -9,7 +9,7 @@
 - **kind:** bugfix
 - **repro_test:** backend/tests/test_stack_oracle_worker.py::test_a513_one_copy_killed_by_a512_is_idle_by_the_registration_of_its_life
 - **diagnosis:** active/diagnosis.md
-- **phase:** implement
+- **phase:** verify
 - **builder:** agent:worker-queue-session
 - **verifier:** agent:lead-session
 - **human_ok_spec:** deferred (reason=мини-спека — tasks.md; подпись ведущей — на verify)

@@ -46,8 +46,22 @@
 | A513 | правило жизни: ключ, рождённый раньше `StartedAt`, не в счёте | `backend/tests/test_stack_oracle_worker.py::test_a513_registration_born_before_the_life_start_is_not_counted` |
 | A512 | живые регистрации hostname без правила жизни (`started` — `None`) | `backend/tests/test_stack_oracle_worker.py::test_a512_live_registrations_of_a_host_and_new_ones_after_the_snapshot` |
 
+## Уроки
+Функцией гейта по путям поставки на INDEX main `fc35984`: L6, L12, L216, L356, L357, L358, L360.
+- L6, L12 — применены: красное и зелёное — на архивах коммитов с `PYTHONPATH` на `src` архива и
+  `PYTHONDONTWRITEBYTECODE=1`; точечные порчи — на копии архива, без `__pycache__`.
+- L357 — применён: после тестов — покрытие веток модуля оракула на модели, 100 % строк и веток.
+- L216, L356 — применены там же: замер — своим rcfile без `source` и `patch`; тест на Postgres
+  (`test_a512_count_and_holder_work_on_postgres`) правка не трогает.
+- L358 — не применим: возврат копий (`restore`) правка не трогает.
+- L360 — не применим: шаг не снят и на живом стеке не порчен; число и имена шагов судит зелёный
+  тест модели с тремя копиями.
+
 ## Tasks
 - [x] T1: диагноз — `diagnosis.md`.
-- [ ] T2: тесты — модель стека с одной копией, тест-повтор и правило жизни; красное на архиве.
-- [ ] T3: правка — `state_of`, `earlier` и `idle` в `scripts/stack_oracle_worker.py`.
-- [ ] T4: сверка — тесты, обе стадии хуков, гейт, скан; бандл ведущей.
+- [x] T2: тесты — `fd355c6`: модель стека с одной копией, тест-повтор и правило жизни; на его
+      архиве 3 красных из 38, повтор — той же строкой, что в CI.
+- [x] T3: правка — `8acef8e`: `state_of`, `earlier` и `idle` в `scripts/stack_oracle_worker.py`;
+      на его архиве 38 из 38.
+- [x] T4: сверка — обе стадии хуков, гейт, покрытие веток, точечные порчи; `verify-report.md`.
+      Скан A23 и выкладка — ведущей; два теста на живых Postgres и Redis — в CI.

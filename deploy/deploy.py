@@ -1290,22 +1290,26 @@ def rehearsal_on(args: argparse.Namespace) -> bool:
     return bool(args.rehearsal) and os.environ.get("GITHUB_ACTIONS") == "true"
 
 
+def by_label(args: argparse.Namespace) -> bool:
+    """Репетиция по метке прогона (расхождение 10): `--rehearsal` без дайджестов. С обоими — по
+    реестру (6в-5): образы по метке SHA со сверкой дайджестов, как выкат на сервер."""
+    return bool(args.rehearsal) and args.backend_digest is None and args.web_digest is None
+
+
 def up_input(args: argparse.Namespace, rehearsal: bool) -> None:
     """Вход `up` (A187, первая строка): полный SHA и оба дайджеста — до любой команды; репетиция
-    — только на машине джобы CI (A400) и без дайджестов: образы прогона — по метке SHA."""
+    — только на машине джобы CI (A400): без дайджестов — образы прогона по метке SHA, с парой —
+    из реестра (6в-5); один дайджест — отказ."""
     problems = [] if SHA_RE.fullmatch(args.sha) else ["SHA — не 40 знаков hex строчными"]
     if args.rehearsal and not rehearsal:
         problems.append("режим репетиции — только на машине джобы CI")
-    for flag, given in (
-        ("--backend-digest", args.backend_digest),
-        ("--web-digest", args.web_digest),
-    ):
-        if args.rehearsal:
-            if given is not None:
-                why = "на репетиции не нужен — образы прогона по метке SHA; по реестру — 6в-5"
-                problems.append(f"{flag} {why}")
-        elif given is None:
-            problems.append(f"нет {flag} — дайджест из итога публикации")
+    flags = (("--backend-digest", args.backend_digest), ("--web-digest", args.web_digest))
+    lack = "дайджест из итога публикации"
+    if args.rehearsal:
+        lack = "репетиция по реестру берёт оба дайджеста"
+    for flag, given in () if by_label(args) else flags:
+        if given is None:
+            problems.append(f"нет {flag} — {lack}")
         elif not DIGEST_RE.fullmatch(given):
             problems.append(f"{flag} — не sha256:<64 знака hex>")
     if problems:
@@ -1929,13 +1933,13 @@ def checked_images(
     growth: int,
 ) -> tuple[str, Snapshot, list[str], dict[str, Any]]:
     """Порядок A187 до копии: `deploy.py check` → снимок чужих стеков → backend и web по метке
-    SHA со сверкой дайджестов (на репетиции — метки прогона на машине) → db и redis, только если
-    их нет → правила `--prod` в образе → разовый старт. Снимок чужих стеков после — в конце `up`
-    (A186): адреса, снимок до, ссылки и конфиг."""
+    SHA со сверкой дайджестов (на репетиции без дайджестов — метки прогона на машине) → db и
+    redis, только если их нет → правила `--prod` в образе → разовый старт. Снимок чужих стеков
+    после — в конце `up` (A186): адреса, снимок до, ссылки и конфиг."""
     urls = preflight(ctx, rep, rehearsal).values.get("NEIGHBOR_HEALTH_URLS", "")
     before = neighbor_snapshot(ctx, urls)
     roles, digests = ("backend", "web"), (args.backend_digest, args.web_digest)
-    if rehearsal:
+    if rehearsal and by_label(args):
         refs = [
             rehearsal_image(ctx, r, path, args.sha) for r, path in zip(roles, paths, strict=True)
         ]
@@ -2239,7 +2243,9 @@ def cmd_up(ctx: Context, args: argparse.Namespace) -> int:
             ctx.files.write(ctx.paths.copies, copies_overlay(copies))
             script = roles_script(ctx)
             paths = image_paths(git(ctx, "remote", "get-url", "origin"))  # \n убирает urlsplit
-            said = "репетиция без дайджестов" if rehearsal else "оба дайджеста"
+            said = "оба дайджеста"
+            if rehearsal:
+                said = "репетиция без дайджестов" if by_label(args) else "репетиция по реестру"
             rep.line(f"вход сверен: SHA, {said}, дерево на SHA, адрес origin")
             urls, before, refs, config = checked_images(ctx, rep, args, paths, rehearsal, growth)
             limit = wait_timeout(config["services"].get("worker") or {}, copies)  # до изменений

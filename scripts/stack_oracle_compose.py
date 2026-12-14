@@ -366,6 +366,33 @@ def step_health(run: Run) -> str:
     )
 
 
+#: Роли в справке команды учёток — описание верхнего разбора: значение и слово (A615). Оракул пакет
+#: не импортирует — роли литералами.
+ACCOUNT_ROLES = ("admin — Админ", "manager — Руководитель", "user — Юзер")
+#: Хвост stderr в отказе справки: последних строк и знаков — не больше.
+TAIL_LINES, TAIL_CHARS = 2, 200
+
+
+def step_accounts(run: Run) -> str:
+    """A615, оракул: справка команды учёток в контейнере api — код 0, описание верхнего разбора
+    называет три роли значением и словом: общий `--help` подкоманд не раскрывает (L344). Переносы
+    строк справки — по ширине терминала, сверка — без них. Роли ищутся только в stdout: stderr
+    вердикт не меняет (L184). Код не 0 — справки не было (api не запущен, отказ команды): причина
+    — код и хвост stderr, не больше двух строк и 200 знаков, а не роли (L88, L314)."""
+    call = ("exec", "-T", "api", "python", "-m", "ai_geo_audit.accounts", "--help")
+    done = compose_result(run, *call)
+    if done.returncode:
+        lines = done.stderr.decode("utf-8", "replace").strip().splitlines()
+        tail = " | ".join(lines[-TAIL_LINES:])[:TAIL_CHARS]
+        reason = f"код {done.returncode}" + (f": {tail}" if tail else "")
+        raise StepError(f"справка команды учёток в api — {reason}")
+    shown = " ".join(done.stdout.decode("utf-8", "replace").split())
+    missing = [f"не названа роль «{role}»" for role in ACCOUNT_ROLES if role not in shown]
+    if missing:
+        raise StepError(f"справка команды учёток в api — {'; '.join(missing)}")
+    return f"справка команды учёток в api — код 0, роли названы: {len(ACCOUNT_ROLES)}"
+
+
 def step_repeat(run: Run) -> str:
     """A66: migrate второй раз — код 0, ревизия прежняя, «Running upgrade» в выводе нет."""
     before = alembic(run, "current")
@@ -421,6 +448,7 @@ STACK_STEPS: list[tuple[str, str, Callable[[Run], str], bool]] = [
     ("A89", "правила на основном файле с боевым наложением", step_rules_on_prod, False),
     ("A65 A63", "подъём стека и migrate", step_up, True),
     ("A69", "здоровье api после старта", step_health, False),
+    ("A615", "справка команды учёток в контейнере api", step_accounts, False),
     ("A66", "повтор migrate", step_repeat, False),
     ("A69", "остановка и старт db", step_outage, False),
 ]

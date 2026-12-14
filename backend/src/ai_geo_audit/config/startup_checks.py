@@ -39,8 +39,9 @@ DB_URL_UNENCODED_CHARS = "в пароле незакодированные зн�
 #: пароли публичны, в бою — отказ (A175). Второго литерала пароля нет — разойтись не с чем.
 _DEV = config.StorageSettings.model_construct()
 
-#: `reference` — команда справочника (A310): сервиса в compose нет, идёт в контейнере api.
-Process = Literal["api", "worker", "migrate", "reference"]
+#: `reference` и `accounts` — команды справочника (A310) и учёток (A615): сервиса в compose у них
+#: нет, идут в контейнере api.
+Process = Literal["api", "worker", "migrate", "reference", "accounts"]
 
 #: Роль базы у каждого процесса (A174): в бою адрес с чужой ролью не даёт старта. Те же имена
 #: заводит `deploy/db/roles.sql`; их равенство держит A179.
@@ -49,6 +50,7 @@ DB_ROLES: dict[Process, str] = {
     "api": "audit_app",
     "worker": "audit_app",
     "reference": "audit_app",
+    "accounts": "audit_app",
 }
 #: Причина чужой роли — с нужной ролью, без найденного имени: на месте имени бывает пароль.
 DB_ROLE_FOREIGN = "в адресе чужая роль базы — нужна {}"
@@ -59,7 +61,8 @@ _CHAT_ID = re.compile(r"-?[0-9]+")
 #: Миграциям не нужен секрет входа, воркеру — тоже; адреса прокси и пара бота тревог (A192) нужны
 #: только api. Ключи параметров аудита — у читателей: api судит ввод аудита, worker берёт
 #: одновременные (A900); пауза экономного режима и предел разных `href` страницы — только worker:
-#: их читает обход.
+#: их читает обход. Команде учёток — адреса базы и очереди, оба из списка api (L138): тревога
+#: «новый Админ» идёт в исходящие Redis.
 _NEEDS: dict[Process, frozenset[str]] = {
     "api": frozenset(
         {
@@ -89,6 +92,7 @@ _NEEDS: dict[Process, frozenset[str]] = {
     ),
     "migrate": frozenset({"DATABASE_URL"}),
     "reference": frozenset({"DATABASE_URL"}),
+    "accounts": frozenset({"DATABASE_URL", "REDIS_URL"}),
 }
 
 

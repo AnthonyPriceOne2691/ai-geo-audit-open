@@ -22,6 +22,7 @@ ROLE: dict[sc.Process, str] = {
     "worker": "audit_app",
     "migrate": "audit_migrate",
     "reference": "audit_app",
+    "accounts": "audit_app",
 }
 # pragma: allowlist nextline secret
 DSN = "postgresql+asyncpg://audit_app:pw-1234567890@db:5432/audit"
@@ -231,7 +232,7 @@ def test_outside_prod_checks_are_silent(monkeypatch: pytest.MonkeyPatch, env: st
 
 
 UNENCODED = ["pa@ss-word-123456", "pa#ss-word-123456", "pa?ss-word-123456", "pa/ss-word-123456"]
-PROCESSES: list[sc.Process] = ["api", "worker", "migrate", "reference"]
+PROCESSES: list[sc.Process] = ["api", "worker", "migrate", "reference", "accounts"]
 
 
 def db(password: str | None, rest: str = "db:5432/audit", user: str = "audit_migrate") -> str:
@@ -408,8 +409,9 @@ def test_a174_process_roles_come_from_one_table() -> None:
     assert sc.DB_ROLES == ROLE
 
 
-#: Процессы, которым нужен адрес очереди (A175); у `migrate` его нет в списке.
-QUEUE_PROCESSES: list[sc.Process] = ["api", "worker"]
+#: Процессы, которым нужен адрес очереди (A175); у `migrate` его нет в списке; `accounts` ставит
+#: тревогу «новый Админ» (Ч1.8а).
+QUEUE_PROCESSES: list[sc.Process] = ["api", "worker", "accounts"]
 QUEUE_SHORT = sc.Problem("REDIS_URL", f"пароль очереди короче {sc.MIN_DB_PASSWORD} знаков")
 #: Пароль на месте имени — вход без двоеточия: адрес читается как имя без пароля.
 NAME_PLACE = "Name-Pass-123456"

@@ -35,7 +35,7 @@ PREFIX = "audit_test_"
 #: Новая ревизия сервиса — правка здесь и номера файлов и `down_revision` в `probe_revisions/`;
 #: строка A18 «голова -> проба» (`test_migrations.py`) и докстринги о голове берут `HEAD` и
 #: `PROBE`, номеров в них нет; A19 сверяет `PROBE` (L224).
-HEAD = "0011"
+HEAD = "0012"
 #: Номер пробы над головой — от `HEAD`, а не литералом в тестах.
 PROBE = f"{int(HEAD) + 1:04d}"
 #: База после ревизии (A320, решение ведущей 2026-11-27): встроенный набор — вид, имя, версия 1
@@ -414,9 +414,13 @@ def service_tables() -> list[str]:
 
 async def truncate(engine: AsyncEngine) -> None:
     """После теста с фиксациями: проба и таблицы сервиса пусты, счётчики — с начала; встроенный
-    набор — снова один (`ensure_all_checks`): база после ревизии."""
+    набор — снова один (`ensure_all_checks`): база после ревизии. Журнал только дописывается
+    (A610): его триггеры молчат лишь под `SET LOCAL session_replication_role = replica` в той же
+    транзакции, что `TRUNCATE`, — суперпользователем тестовой базы; после фиксации замок снова в
+    силе (проба 2 T1 Ч1.8а)."""
     tables = ", ".join(["probe.probe", "probe.owner", *service_tables()])
     async with engine.begin() as conn:
+        await conn.execute(text("SET LOCAL session_replication_role = replica"))
         await conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY"))
     async with AsyncSession(engine, expire_on_commit=False) as session:
         await ensure_all_checks(session)

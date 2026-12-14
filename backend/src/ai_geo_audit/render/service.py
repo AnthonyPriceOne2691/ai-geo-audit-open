@@ -193,7 +193,7 @@ def _swept(folder: Path) -> None:
     with os.scandir(folder) as entries:
         for entry in entries:
             if entry.is_dir(follow_symlinks=False):
-                log.warning(VOLUME_FOLDER, extra={"name": entry.name})
+                log.warning(VOLUME_FOLDER, extra={"folder": entry.name})
                 continue
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(entry.path)

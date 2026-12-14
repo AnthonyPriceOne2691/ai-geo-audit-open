@@ -19,6 +19,9 @@ RUN --mount=from=uv,source=/uv,target=/usr/local/bin/uv \
 COPY backend/tests/test_render_service.py backend/tests/hang_guard.py backend/tests/sandbox_flags.py \
     ./tests/
 COPY scripts/lint/run_sentinels.py scripts/lint/sentinels_taps.py /src/scripts/lint/
+# Итог A106 без conftest: плагин — в `/src/backend`, на пути импорта до сбора (`pythonpath` «.»);
+# `-p run_summary` — и здесь, и в шаге CI: пропуск теста красит прогон.
+COPY backend/tests/run_summary.py ./run_summary.py
 USER 10002
-CMD ["python", "-m", "pytest", "-p", "no:cacheprovider", "--noconftest", "-m", "chromium", \
-    "tests/test_render_service.py"]
+CMD ["python", "-m", "pytest", "-p", "no:cacheprovider", "--noconftest", "-p", "run_summary", \
+    "-m", "chromium", "tests/test_render_service.py"]

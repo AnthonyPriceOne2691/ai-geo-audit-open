@@ -44,8 +44,8 @@ dev = [
 browser = [
     "playwright==1.65.2",
 ]
-# Тесты `chromium` в контейнере образа browser (Ч4.7а1, `deploy/browser/Dockerfile.test`): pytest
-# и pytest-asyncio — те же пакеты и версии замка, что в группе dev.
+# Тесты `chromium` в контейнере образа browser (Ч4.7а1, `backend/tests/browser/Dockerfile`):
+# pytest и pytest-asyncio — те же пакеты и версии замка, что в группе dev.
 browser-test = [
     "pytest>=8.3,<10",
     "pytest-asyncio>=1,<2",

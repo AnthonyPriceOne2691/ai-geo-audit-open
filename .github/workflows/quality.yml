@@ -386,8 +386,9 @@ jobs:
 
       # Тесты `chromium` (Ч4.7а1) — в контейнере образа службы browser: chromium Debian и Playwright
       # замка, профиль seccomp службы, без прав, `--network none`, без базы (`--noconftest`) — так,
-      # как служба живёт в бою. Шаги здесь, а не своей джобой: список джоб — обязательные проверки
-      # main (A116, A289). Сборка образов и прогон на маке — около 50 с.
+      # как служба живёт в бою; итог A106 — `-p run_summary`: пропуск теста красит шаг. Шаги здесь,
+      # а не своей джобой: список джоб — обязательные проверки main (A116, A289). Сборка образов и
+      # прогон на маке — около 50 с.
       - name: Профиль seccomp службы browser (К6)
         run: bash deploy/browser/seccomp.sh "$RUNNER_TEMP/seccomp-source.json"
       - name: Образ службы browser и образ тестов chromium
@@ -400,8 +401,8 @@ jobs:
           docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
             --security-opt seccomp=deploy/browser/seccomp.json --read-only \
             --tmpfs /tmp:rw,size=512m --shm-size 512m --pids-limit 512 --init \
-            ai-geo-audit-browser-test:ci python -m pytest -p no:cacheprovider --noconftest -m chromium \
-            tests/test_render_service.py
+            ai-geo-audit-browser-test:ci python -m pytest -p no:cacheprovider --noconftest \
+            -p run_summary -m chromium tests/test_render_service.py
 
   # Ход 3 «Скорости CI» (A289): порчи — на 4 машинах параллельно с `tests`. Доля берёт каждую 4-ю
   # группу файлов диффа — изменённый `__init__.py` идёт с файлами своего пакета (`MUTATION_SHARD`,

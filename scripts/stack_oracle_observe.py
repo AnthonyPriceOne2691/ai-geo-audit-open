@@ -86,6 +86,8 @@ def restore(run: Run, core: ModuleType, up_args: tuple[str, ...], said: list[str
     сверка — его шаги; проверочная строка — та же."""
     text = memo.MEMO.read_text(encoding="utf-8")
     copy = latest_copy()
+    if not core.COPY_RE.fullmatch(copy):
+        raise StepError("восстановление: имя копии в истории — не по образцу копии")
     where = f"{core.Paths().backups}/{core.PREDEPLOY}/{copy}"
     steps = memo.recipe(text, {"копия": where})
     preamble = memo.command(text, memo.PREAMBLE)

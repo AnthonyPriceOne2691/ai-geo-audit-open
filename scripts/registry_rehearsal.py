@@ -168,6 +168,17 @@ def children(pid: str) -> list[str]:
     return done.stdout.split()
 
 
+def descendants(pid: str) -> list[str]:
+    """Все потомки процесса — дети, их дети и дальше: при `use_pty` между `sudo` и командой стоит
+    процесс-монитор `sudo` (вывод по описанию `use_pty`, не проба)."""
+    found, queue = list[str](), [pid]
+    while queue:
+        kids = children(queue.pop())
+        found += kids
+        queue += kids
+    return found
+
+
 def settle(pids: list[str]) -> None:
     """Дочерние процессы оборванного `up` — `docker compose` и разовые — доживают сами: повтор
     ждёт их, а не спорит с ними за стек."""
@@ -183,18 +194,23 @@ def settle(pids: list[str]) -> None:
 
 def broken_up(run: Run, args: tuple[str, ...], said: list[str]) -> str:
     """Обрыв посреди `up` после копии — `SIGKILL` процесса выката, метка остаётся устаревшей;
-    повтор той же команды снимает её и доводит выкат; метки «идёт выкат» нет, строка та же."""
+    повтор той же команды снимает её и доводит выкат; метки «идёт выкат» нет, строка та же.
+    Сигнал — только pid из замка, который потомок нашего `sudo`; запасной путь на красном —
+    `kill` дерева нашего `sudo`, чужие процессы скрипта выката не задеты."""
     with tempfile.TemporaryFile() as out:
         started = start_up(args, out)
         try:
             pid = midway(started, said)
+            if pid not in descendants(str(started.pid)):
+                mine = f"не потомок нашего sudo {started.pid}, kill не шлю"
+                raise StepError(f"обрыв: процесс {pid} из замка — {mine}")
             waited = children(pid)
             must(root("kill", "-KILL", pid), "обрыв: kill")
             started.wait(timeout=30)
             settle(waited)
         finally:
             if started.poll() is None:
-                root("pkill", "-KILL", "-f", DEPLOY)
+                root("kill", "-KILL", *descendants(str(started.pid)), str(started.pid))
                 started.wait(timeout=30)
             out.seek(0)
             said.append(out.read().decode("utf-8", "replace"))

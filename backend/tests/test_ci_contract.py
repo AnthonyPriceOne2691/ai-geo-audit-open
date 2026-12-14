@@ -329,8 +329,13 @@ def declared_problems(workflow: dict[Any, Any]) -> list[str]:
     return [] if always else ["объявления n/a: у шага причин нет `if: always()`"]
 
 
-#: A381, A382: команды фронта во `frontend/` — установка по замку и цепочка целиком.
-FRONT_COMMANDS = {"gates": ("npm ci",), "frontend": ("npm ci", "npm run check")}
+#: A381, A382: команды фронта во `frontend/` — установка по замку и цепочка целиком; доли порч TS
+#: ставят фронт тем же правилом (A890).
+FRONT_COMMANDS = {
+    "gates": ("npm ci",),
+    "frontend": ("npm ci", "npm run check"),
+    "mutation-shard": ("npm ci",),
+}
 
 
 def front_steps_problems(name: str, found: list[dict[Any, Any]]) -> list[str]:
@@ -357,8 +362,8 @@ def front_steps_problems(name: str, found: list[dict[Any, Any]]) -> list[str]:
 
 
 def frontend_problems(workflow: dict[Any, Any]) -> list[str]:
-    """A381, A382, A386: фронт ставится в `gates` до pre-commit (хуки TS) и своей джобой
-    `frontend`; порчи TS — только на запросе, отдельно от Python, бюджет 300 с, порог 60 %."""
+    """A381, A382: фронт ставится в `gates` до pre-commit (хуки TS), своей джобой `frontend` и в
+    долях порч TS (A890); правила порч TS судит `test_tests_job.py`."""
     problems = []
     for name in FRONT_COMMANDS:
         found = workflow["jobs"].get(name, {}).get("steps", [])
@@ -368,24 +373,7 @@ def frontend_problems(workflow: dict[Any, Any]) -> list[str]:
     hooks = next((n for n, step in enumerate(order) if step.startswith("pre-commit")), None)
     if front is None or hooks is None or front > hooks:
         problems.append("gates: фронт не стоит до pre-commit — хуки TS без node_modules")
-    mutation = [
-        s
-        for s in workflow["jobs"].get("frontend", {}).get("steps", [])
-        if "check_mutation_gate.sh" in str(s.get("run", ""))
-    ]
-    if len(mutation) != 1:
-        return [*problems, "frontend: шага порч TS нет"]
-    env = mutation[0].get("env", {})
-    checks = [
-        (
-            mutation[0].get("if") == "github.event_name == 'pull_request'",
-            "порчи TS не только на запросе",
-        ),
-        (not (ROOT / str(env.get("LINT_PY_SRC", "backend/src"))).exists(), "порчи TS судят Python"),
-        (env.get("BUDGET_SEC") == "300", "бюджет порч TS не 300 с"),
-        (env.get("MIN_KILLED") == "60", "порог порч TS не 60 %"),
-    ]
-    return problems + [f"frontend: {message}" for ok, message in checks if not ok]
+    return problems
 
 
 def audit_step_problems(workflow: dict[Any, Any]) -> list[str]:

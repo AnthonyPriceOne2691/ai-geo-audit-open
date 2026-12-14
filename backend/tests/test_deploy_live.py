@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 import yaml
-from deploy_fakes import ROOT
+from deploy_fakes import ROOT, tool
 
 SCRIPT = ROOT / "scripts" / "deploy_live.py"
 WORKFLOW = ROOT / ".github" / "workflows" / "quality.yml"
@@ -124,6 +124,209 @@ def test_a182_live_owner_file_is_exactly_the_owner_names_of_the_sample() -> None
     block = text.split("## задаёт владелец\n", 1)[1].split("## ", 1)[0]
     names = re.findall(r"(?m)^# ([A-Z][A-Z0-9_]*)=", block)
     assert list(load().OWNER) == names
+
+
+#: Малый образец: три имени «создаёт скрипт» (комментарий внутри блока его не закрывает), два —
+#: «задаёт владелец», одно — «пишет выкат»; строка без `#` закрывает блок, имя за ней — не в нём.
+SMALL = (
+    "APP_ENV=dev\n"
+    "# OUTSIDE_BEFORE=1\n"
+    "## создаёт скрипт\n"
+    "# DB_PASSWORD=CHANGE_ME\n"
+    "# JWT_SECRET=CHANGE_ME\n"
+    "# адрес несёт пароль своей пары\n"
+    "# API_DATABASE_URL=CHANGE_ME\n"
+    "## задаёт владелец\n"
+    "# SITE_DOMAIN=CHANGE_ME\n"
+    "# WEB_PORT=CHANGE_ME\n"
+    "## пишет выкат\n"
+    "# BACKEND_IMAGE=\n"
+    "LOG_LEVEL=info\n"
+    "# OUTSIDE_AFTER=1\n"
+)
+SMALL_NAMES = [
+    "DB_PASSWORD",
+    "JWT_SECRET",
+    "API_DATABASE_URL",
+    "SITE_DOMAIN",
+    "WEB_PORT",
+    "BACKEND_IMAGE",
+]
+#: Вывод `env-init` выката: число «создано» и хвост строки — как печатает `deploy.py`.
+MADE = "создано: {n}; мастер-ключ и каталог входящих есть\n"
+TAIL = "файл 600 root, ключ 400 uid 10001, каталоги 700"
+#: Значения файла сервера в тестах шага — метка, которой не должно быть в причине красного.
+VALUE = "значение-метка"
+Answer = Callable[..., ModuleType]
+
+
+def deploy_block() -> dict[str, str]:
+    """Блок «сервер» образца клона разбором самого выката: имя → пометка."""
+    found = tool.server_block(tool.Files([ROOT]), tool.Paths(ROOT, ROOT, ROOT))
+    return {name: mark for name, (mark, _) in found.items()}
+
+
+@pytest.fixture
+def env_init(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Answer:
+    """Скрипт, у которого `deploy.py env-init` отвечает кодом и выводом, а файл сервера несёт
+    заданные имена; образец — в корне сервиса, как после копии клона. Права и владельцы — те, что
+    ждёт шаг: их ставит только root, и правка их не трогает. Вывод `None` — `env-init` не зовётся:
+    красное обязано прийти раньше."""
+    live = load()
+    service, etc = tmp_path / "srv", tmp_path / "etc"
+    service.mkdir()
+    etc.mkdir()
+    monkeypatch.setattr(live, "SERVICE", service)
+    monkeypatch.setattr(live, "ETC", etc)
+    owners = {service / ".env": (0o600, 0), etc / "master.key": (0o400, live.API_UID)}
+    monkeypatch.setattr(live, "rights", lambda path: owners.get(path, (0o700, 0)))
+
+    def answer(sample: str, names: list[str], out: str | None, code: int = 0) -> ModuleType:
+        (service / ".env.example").write_text(sample, encoding="utf-8")
+        rows = "".join(f"{name}={VALUE}\n" for name in names)
+        (service / ".env").write_text(rows, encoding="utf-8")
+
+        def deploy(*args: str) -> subprocess.CompletedProcess[str]:
+            if out is None:
+                raise AssertionError("env-init до сверки образца")
+            return subprocess.CompletedProcess(["deploy.py", *args], code, out, "")
+
+        monkeypatch.setattr(live, "deploy", deploy)
+        return live
+
+    return answer
+
+
+def test_a182_live_env_init_counts_the_names_of_the_clone_sample(env_init: Answer) -> None:
+    """A182, повтор прогона 49261087841: блок «сервер» образца клона вырос (имена владельца для
+    параметров аудита и паузы обхода), `env-init` пишет его целиком — шаг зелёный, и итог несёт
+    числа образца, а не литералы."""
+    block = deploy_block()
+    made = sum(mark == "создаёт скрипт" for mark in block.values())
+    sample = (ROOT / ".env.example").read_text(encoding="utf-8")
+    live = env_init(sample, list(block), MADE.format(n=made))
+    assert live.step_env_init() == f"код 0, имён {len(block)}, создано {made}, {TAIL}"
+
+
+def test_a182_live_env_init_follows_a_small_sample(env_init: Answer) -> None:
+    """A182: числа шага — из образца: шесть имён и «создано: 3» — зелёное с ними в итоге."""
+    live = env_init(SMALL, SMALL_NAMES, MADE.format(n=3))
+    assert live.step_env_init() == f"код 0, имён 6, создано 3, {TAIL}"
+
+
+@pytest.mark.parametrize(
+    ("names", "out", "code", "why"),
+    [
+        (
+            [*SMALL_NAMES[:4], *SMALL_NAMES[5:]],
+            3,
+            0,
+            "имён 5, в образце 6; лишние: —; нет: WEB_PORT$",
+        ),
+        (
+            [*SMALL_NAMES, "OUTSIDE_AFTER"],
+            3,
+            0,
+            "имён 7, в образце 6; лишние: OUTSIDE_AFTER; нет: —$",
+        ),
+        ([*SMALL_NAMES, "WEB_PORT"], 3, 0, "имён 7, в образце 6; лишние: —; нет: —$"),
+        (
+            [*SMALL_NAMES[:4], "LOG_LEVEL", *SMALL_NAMES[5:]],
+            3,
+            0,
+            "имён 6, в образце 6; лишние: LOG_LEVEL; нет: WEB_PORT$",
+        ),
+        (SMALL_NAMES, 31, 0, "env-init — код 0, создано 31, в образце 3$"),
+        (SMALL_NAMES, 11, 0, "env-init — код 0, создано 11, в образце 3$"),
+        (SMALL_NAMES, 3, 1, "env-init — код 1, создано 3, в образце 3$"),
+    ],
+    ids=["нет-имени", "лишнее-за-блоком", "повтор", "подмена", "31-за-3", "11-за-3", "код-1"],
+)
+def test_a182_live_env_init_red_names_only(
+    env_init: Answer, names: list[str], out: int, code: int, why: str
+) -> None:
+    """A182: потерянное, лишнее (и имя за строкой, что закрыла блок), повторённое и подменённое
+    имя, «создано» не числом образца (и «31» при 3 — целым числом, а не подстрокой), код 1 —
+    красное; в причине — имена и числа, значений файла сервера нет."""
+    live = env_init(SMALL, names, MADE.format(n=out), code)
+    with pytest.raises(live.LiveError, match=why) as red:
+        live.step_env_init()
+    assert VALUE not in str(red.value)
+
+
+@pytest.mark.parametrize(
+    "sample",
+    ["APP_ENV=dev\n# DB_PASSWORD=CHANGE_ME\n", "## создаёт скрипт\nAPP_ENV=dev\n# DB_PASSWORD=\n"],
+    ids=["нет-пометки", "пустой-блок"],
+)
+def test_a182_live_env_init_empty_sample_block_is_red(env_init: Answer, sample: str) -> None:
+    """A182: в образце нет блока «сервер» или он пуст — красное до `env-init`, а не «имён 0 из 0»
+    на пустом файле сервера."""
+    live = env_init(sample, [], None)
+    with pytest.raises(live.LiveError, match=r"^в образце нет блока «сервер»$"):
+        live.step_env_init()
+
+
+def test_a182_live_sample_block_is_the_server_block_of_deploy() -> None:
+    """A182: свой разбор шага и `server_block` выката на образце клона дают одни имена с одними
+    пометками, а шаг выката не импортирует."""
+    assert load().sample_block(ROOT / ".env.example") == deploy_block()
+    assert "server_block" not in SCRIPT.read_text(encoding="utf-8")
+
+
+def put_secret_live(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, said: Callable[[int], str]
+) -> ModuleType:
+    """Скрипт, у которого `deploy.py put-secret` вносит входящий файл в файл сервера, удаляет его и
+    печатает `said` от числа его строк; корни сервера — во временном каталоге."""
+    live = load()
+    service, etc = tmp_path / "srv", tmp_path / "etc"
+    (etc / "incoming").mkdir(parents=True)
+    service.mkdir()
+    monkeypatch.setattr(live, "SERVICE", service)
+    monkeypatch.setattr(live, "ETC", etc)
+
+    def put(*args: str) -> subprocess.CompletedProcess[str]:
+        incoming = Path(args[1])
+        rows = incoming.read_text(encoding="utf-8")
+        incoming.unlink()
+        (service / ".env").write_text(rows, encoding="utf-8")
+        return subprocess.CompletedProcess(
+            ["deploy.py", *args], 0, said(len(rows.splitlines())), ""
+        )
+
+    monkeypatch.setattr(live, "deploy", put)
+    return live
+
+
+@pytest.mark.parametrize(
+    "owner",
+    [None, {"SITE_DOMAIN": "example.test", "WEB_PORT": "18180"}],
+    ids=["владелец-образца", "два-имени"],
+)
+def test_a182_live_put_secret_counts_the_owner_names(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, owner: dict[str, str] | None
+) -> None:
+    """A182, К6: итог `put-secret` — «внесено N» по числу имён файла владельца, тем же, что ждёт
+    вывод выката, а не литералом; у файла владельца образца — 14 имён."""
+    live = put_secret_live(monkeypatch, tmp_path, "внесено: {}\n".format)
+    if owner is not None:
+        monkeypatch.setattr(live, "OWNER", owner)
+    count = len(live.OWNER)
+    assert count == (14 if owner is None else 2)
+    assert live.step_put_secret() == f"код 0, внесено {count}, входящий удалён"
+
+
+def test_a182_live_put_secret_said_count_is_a_whole_number(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A182, К6: «внесено: 140» при 14 именах владельца — красное: число сверяется целым, а не
+    подстрокой."""
+    live = put_secret_live(monkeypatch, tmp_path, "внесено: {}0\n".format)
+    with pytest.raises(
+        live.LiveError, match=r"^put-secret — код 0, внесено 140, в файле владельца 14$"
+    ):
+        live.step_put_secret()
 
 
 def test_a182_live_step_runs_after_the_oracle_in_the_stack_job() -> None:

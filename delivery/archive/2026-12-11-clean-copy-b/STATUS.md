@@ -16,7 +16,9 @@
 - **builder:** agent:clean-copy-hands
 - **verifier:** agent:lead-session
 - **human_ok_spec:** yes (by=human:owner at=2026-12-10T21:46:02Z)
-  <!-- Спека здесь — побайтно v2.1 с показа владельцу, sha256 `92ddd4dda8f4`. -->
+  <!-- Спека здесь — v2.1 с показа владельцу и строкой предела хука стража в «Чего защита не
+       ловит», sha256 `19cac8149273`; строку одобрил владелец — поле ниже. -->
+- **human_ok_spec_pair:** yes (by=human:owner at=2026-12-14T11:04:46Z)
 - **human_ok_plan:** yes (by=agent:lead at=2026-12-11T09:03:02Z)
   <!-- Подписаны ведущей (09:03:02Z): plan.md `ea9b1a41842b` — эта редакция; tasks.md после подписи
        дополнялся по ходу (б). -->

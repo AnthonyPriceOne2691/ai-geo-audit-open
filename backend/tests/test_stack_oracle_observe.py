@@ -151,6 +151,8 @@ check = importlib.import_module("stack_oracle_check")
 compose_mod = importlib.import_module("stack_oracle_compose")
 
 SHA = "a" * 40
+#: Аргументы `up` живого подъёма: репетиция по метке прогона.
+LIVE = ("--rehearsal", SHA)
 SECRET = "server-value-1234567890"
 #: История живого подъёма к восстановлению: первый выкат без копии, два «выкат» с копиями и
 #: «отказ» четвёртого `up` с копией на выдуманной ревизии.
@@ -240,7 +242,7 @@ def test_k7_restore_runs_memo_recipe_then_up_and_finds_row(machine: Machine) -> 
     """К7: копия последней строки «выкат» истории, шаги рецепта памятки по порядку — `set -e` и
     вступление памятки, `up --rehearsal` того же SHA, проверочная строка та же."""
     db, said = Db(), list[str]()
-    said_line = step.restore(run_with(db), tool, SHA, said)
+    said_line = step.restore(run_with(db), tool, LIVE, said)
     where = f"{tool.Paths().backups}/{tool.PREDEPLOY}/c3"
     steps = memo.recipe(real(), {"копия": where})
     preamble = memo.command(real(), memo.PREAMBLE)
@@ -256,7 +258,7 @@ def test_k7_restore_takes_commands_from_memo_not_a_copy(
 ) -> None:
     """Порча «команда копией, а не из памятки»: правка команды в памятке — правка шага."""
     edited(tmp_path, monkeypatch, "dc stop api worker\n", "dc stop api worker  # правка памятки\n")
-    step.restore(run_with(Db()), tool, SHA, [])
+    step.restore(run_with(Db()), tool, LIVE, [])
     assert any("# правка памятки" in script for script in machine.scripts)
 
 
@@ -265,7 +267,7 @@ def test_k7_restore_red_on_failed_recipe_step_masks_output(machine: Machine) -> 
     шаги и `up` не идут."""
     machine.answers["docker volume rm"] = (1, f"Error: volume in use {SECRET}\n")
     with pytest.raises(compose_mod.StepError) as red:
-        step.restore(run_with(Db()), tool, SHA, [])
+        step.restore(run_with(Db()), tool, LIVE, [])
     assert str(red.value).startswith("восстановление, restore-stop: код 1; ")
     assert "<значение>" in str(red.value) and SECRET not in str(red.value)
     assert len(machine.scripts) == 2 and machine.ups == []
@@ -275,7 +277,7 @@ def test_k7_restore_red_without_copy_in_history(machine: Machine) -> None:
     """В истории нет строки «выкат» с копией — красное до любого шага."""
     machine.history = HISTORY[:1]
     with pytest.raises(compose_mod.StepError, match="в истории нет строки «выкат» с копией"):
-        step.restore(run_with(Db()), tool, SHA, [])
+        step.restore(run_with(Db()), tool, LIVE, [])
     assert machine.scripts == []
 
 
@@ -283,10 +285,10 @@ def test_k7_restore_red_when_up_fails_or_row_lost(machine: Machine) -> None:
     """`up` после восстановления не ок — красное его строкой; строки нет — красное."""
     machine.up_answer = (1, "10:00:00 итог: отказ — разовый migrate: код 1\n")
     with pytest.raises(compose_mod.StepError, match="восстановление: up — код 1; итог: отказ"):
-        step.restore(run_with(Db()), tool, SHA, [])
+        step.restore(run_with(Db()), tool, LIVE, [])
     machine.up_answer = (0, "10:00:00 стек поднят, сверка — ок\n")
     with pytest.raises(compose_mod.StepError, match="проверочной строки нет"):
-        step.restore(run_with(Db(row="")), tool, SHA, [])
+        step.restore(run_with(Db(row="")), tool, LIVE, [])
 
 
 def answer(machine: Machine, wrong: dict[str, tuple[int, str]] | None = None) -> None:

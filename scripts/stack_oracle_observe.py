@@ -79,10 +79,11 @@ def last_line(stdout: str, stderr: str) -> str:
     return found or (stderr.strip().splitlines() or ["вывода нет"])[-1]
 
 
-def restore(run: Run, core: ModuleType, sha: str, said: list[str]) -> str:
+def restore(run: Run, core: ModuleType, up_args: tuple[str, ...], said: list[str]) -> str:
     """Рецепт памятки на копии последнего удачного `up`: каждый шаг — `set -e` и вступление
-    памятки, код не 0 — красное с именем шага; затем `up --rehearsal` того же SHA — скрипт
-    ролей, migrate и сверка — его шаги; проверочная строка — та же."""
+    памятки, код не 0 — красное с именем шага; затем `up` того же SHA с аргументами `up_args`
+    (живой подъём — `--rehearsal`, репетиция по реестру — дайджесты) — скрипт ролей, migrate и
+    сверка — его шаги; проверочная строка — та же."""
     text = memo.MEMO.read_text(encoding="utf-8")
     copy = latest_copy()
     where = f"{core.Paths().backups}/{core.PREDEPLOY}/{copy}"
@@ -94,7 +95,7 @@ def restore(run: Run, core: ModuleType, sha: str, said: list[str]) -> str:
         if done.returncode:
             out = masked(done.stdout + done.stderr)
             raise StepError(f"восстановление, {name}: код {done.returncode}; {out}")
-    done = sudo(DEPLOY, "up", "--rehearsal", sha, limit=UP_LIMIT)
+    done = sudo(DEPLOY, "up", *up_args, limit=UP_LIMIT)
     said.append(done.stdout + done.stderr)
     if done.returncode or UP_DONE not in done.stdout:
         last = masked(last_line(done.stdout, done.stderr))

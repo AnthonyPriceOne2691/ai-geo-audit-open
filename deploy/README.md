@@ -134,6 +134,228 @@ python3 -I deploy/deploy.py verify
 сверка судит каждую копию — метки `worker-N` — и их число против наложения копий: «как
 задано», меньше или больше заданного — без чисел.
 
+## Выкат по шагам
+
+SHA и дайджесты — из итога джобы публикации на main: строка на образ, `<путь>@<дайджест>`.
+Выкат на сервер — только словом владельца.
+
+```sh
+cd /srv/ai-geo-audit
+git fetch origin
+git checkout --detach <SHA>
+tmux new -d -s ai-geo-audit-up python3 -I deploy/deploy.py up <SHA> \
+  --backend-digest <дайджест backend> --web-digest <дайджест web>
+python3 -I deploy/deploy.py last
+python3 -I deploy/deploy.py verify
+```
+
+1. **`git checkout --detach`** — дерево на SHA выката: `up` сверяет `HEAD` с SHA и чистоту дерева,
+   иначе отказ с этой же командой.
+2. **`up` под `tmux`** — обрыв связи выкат не роняет. Пока он идёт, `last` отвечает «идёт выкат»;
+   конец — «стек поднят, сверка — ок» или красная сверка с темами.
+3. **`verify`** — та же сверка ещё раз, только чтение. Обрыв посреди `up` — повтор той же
+   команды доводит выкат; метку «идёт выкат» снимает повтор.
+
+## Смена пароля роли сервиса
+
+Пара — пароль роли `audit_app` у db и адреса api и worker с ним. Команда ниже правит в файле
+сервера все три строки разом: новый пароль — 48 знаков hex, как у `env-init`; значений нет ни в
+выводе, ни в аргументах; файл — целиком через временный и переименование, права 600. Пароля нет
+или он в адресе не ровно раз — отказ, файл прежний.
+
+```sh id=password-app
+python3 -I - <<'EOF'
+import os, secrets
+names = ("POSTGRES_APP_PASSWORD", "API_DATABASE_URL", "WORKER_DATABASE_URL")
+rows = open(".env", encoding="utf-8").read().splitlines(keepends=True)
+found = {n: v.rstrip("\n") for n, s, v in (r.partition("=") for r in rows) if s and n in names}
+old = found.get(names[0], "")
+if len(old) < 12 or any(found.get(n, "").count(old) != 1 for n in names[1:]):
+    raise SystemExit("пары роли сервиса нет — пароль в адресе не ровно раз; файл прежний")
+new = secrets.token_hex(24)
+
+
+def swap(row):
+    name = row.partition("=")[0]
+    if name == names[0]:
+        return f"{name}={new}\n"
+    return row.replace(old, new) if name in names else row
+
+
+tmp = f".env.{os.getpid()}.tmp"
+try:
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write("".join(swap(row) for row in rows))
+    os.replace(tmp, ".env")
+finally:
+    if os.path.exists(tmp):
+        os.unlink(tmp)
+print("пара роли сервиса: пароль и адреса api и worker — новые")
+EOF
+python3 -I deploy/deploy.py check
+```
+
+Затем `up` того же SHA (раздел «Выкат по шагам»). `check` — «пары «пароль — адрес»: ок». `up`
+снимает копию, пересоздаёт db с новым паролем в окружении, скрипт ролей ставит его роли, api и
+копии worker пересоздаются с новым адресом; migrate ходит своей ролью и не пересоздаётся. Прежний
+адрес больше не входит — `28P01`.
+
+## Восстановление копии — только словом владельца
+
+Копии `up` — `/srv/ai-geo-audit-backups/predeploy/<имя>/`: `db.dump`, рядом `revision` —
+ревизия базы, `version` — SHA выката и образы, с которыми база работала. Владелец называет копию;
+снос тома необратим, поэтому сначала — копия нынешней базы той же командой, что у `up`. Паролей
+ролей в копии нет: роли с паролями файла сервера ставит скрипт ролей.
+
+```sh id=compose
+cd /srv/ai-geo-audit
+dc() { docker compose --project-name ai-geo-audit --file docker-compose.yml \
+  --file docker-compose.prod.yml --file .deploy/copies.yml "$@"; }
+```
+
+```sh id=restore-keep
+(umask 077; dc exec -T db sh -c \
+  'exec pg_dump -Fc --lock-wait-timeout=10s -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+  > "/srv/ai-geo-audit-backups/before-restore-$(date -u +%Y%m%dT%H%M%SZ).dump")
+```
+
+```sh id=restore-stop
+dc stop api worker
+dc rm --stop --force db
+docker volume rm ai-geo-audit_db-data
+```
+
+```sh id=restore-db
+dc up -d --no-deps --wait db
+```
+
+```sh id=restore-load
+dc exec -T db sh -c 'exec pg_restore --exit-on-error -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+  < <копия>/db.dump
+```
+
+1. Копия нынешней базы — код 0; база уже не читается — дальше только словом владельца.
+2. db на пустом томе: образ заводит суперпользователя и роли скриптом ролей.
+3. `pg_restore` суперпользователем — код 0; таблицы — снова у роли миграций, как в копии.
+4. Затем `up` того же SHA: скрипт ролей, migrate, подъём api и worker и сверка — его шаги. Копия
+   старше кода — migrate доводит её ревизию до кода; копия новее кода — это откат, не этот рецепт.
+
+## Разовые наблюдения
+
+Готовые команды с ожидаемым выводом — после выката, из корня сервиса, с `dc` из раздела выше.
+Подменённое значение — только этому разовому контейнеру: окружением команды и `-e ИМЯ` без
+значения, в строке процесса его нет. В выводе отказа нет ни `Traceback`, ни подменённого
+значения; ожидаемые строки идут подряд, прочие строки докера — не в счёт. База — движком сервиса
+из контейнера api, код — в самой команде.
+
+Разовый старт api с заглушкой секрета подписи:
+
+```sh id=observe-api-stub
+JWT_SECRET='CHANGE_ME' dc run --rm -T --no-deps -e JWT_SECRET api  # pragma: allowlist secret
+```
+
+```text id=observe-api-stub code=!0
+Процесс «api» не стартует в боевом режиме:
+  JWT_SECRET — стоит заглушка из .env.example — подпись пропусков: openssl rand -hex 32
+```
+
+Разовый старт migrate с заглушкой адреса базы:
+
+```sh id=observe-migrate-stub
+stub='postgresql+asyncpg://audit_migrate:CHANGE_ME@db:5432/audit'  # pragma: allowlist secret
+DATABASE_URL="$stub" dc run --rm -T --no-deps -e DATABASE_URL migrate
+```
+
+```text id=observe-migrate-stub code=!0
+Процесс «migrate» не стартует в боевом режиме:
+  DATABASE_URL — стоит заглушка из .env.example — подключение
+```
+
+Разовый migrate с негодной настройкой ожидания замка:
+
+```sh id=observe-migrate-lock-wait
+MIGRATION_LOCK_WAIT_SECONDS='abc' dc run --rm -T --no-deps -e MIGRATION_LOCK_WAIT_SECONDS migrate
+```
+
+```text id=observe-migrate-lock-wait code=!0
+Процесс «migrate» не стартует, негодные настройки:
+  MIGRATION_LOCK_WAIT_SECONDS — Input should be a valid integer, unable to parse string as an integer
+```
+
+Разовый migrate с паролем базы короче 12 знаков:
+
+```sh id=observe-migrate-short-password
+short='postgresql+asyncpg://audit_migrate:short-pw-11@db:5432/audit'  # pragma: allowlist secret
+DATABASE_URL="$short" dc run --rm -T --no-deps -e DATABASE_URL migrate
+```
+
+```text id=observe-migrate-short-password code=!0
+Процесс «migrate» не стартует в боевом режиме:
+  DATABASE_URL — пароль базы короче 12 знаков
+```
+
+Два migrate разом — оба код 0:
+
+```sh id=observe-migrate-twice
+dc run --rm -T --no-deps migrate & one=$!
+dc run --rm -T --no-deps migrate & two=$!
+wait "$one"; first=$?; wait "$two"; second=$?
+echo "migrate разом: коды $first и $second"
+[ "$first" = 0 ] && [ "$second" = 0 ]
+```
+
+```text id=observe-migrate-twice code=0
+migrate разом: коды 0 и 0
+```
+
+Сверка моделей и базы из образа:
+
+```sh id=observe-alembic-check
+dc run --rm -T --no-deps migrate alembic check
+```
+
+```text id=observe-alembic-check code=0
+No new upgrade operations detected.
+```
+
+Ревизия, соединения api и пояс сеанса — движком сервиса из контейнера api:
+
+```sh id=observe-database
+dc exec -T api python - <<'EOF'
+import asyncio
+from sqlalchemy import text
+from ai_geo_audit.storage import build_engine
+
+ASK = {
+    "rows": "SELECT count(*) FROM alembic_version",
+    "api": "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'ai-geo-audit:api'",
+    "zone": "SHOW timezone",
+}
+
+
+async def main() -> int:
+    engine = build_engine("observe")
+    async with engine.connect() as db:
+        got = {key: (await db.execute(text(sql))).scalar_one() for key, sql in ASK.items()}
+    await engine.dispose()
+    print(f"строк alembic_version: {got['rows']}")
+    many = "не больше 10" if got["api"] <= 10 else f"{got['api']} — больше 10"
+    print(f"соединений ai-geo-audit:api: {many}")
+    print(f"пояс сеанса: {got['zone']}")
+    return 0 if got["rows"] == 1 and got["api"] <= 10 and got["zone"] == "UTC" else 1
+
+
+raise SystemExit(asyncio.run(main()))
+EOF
+```
+
+```text id=observe-database code=0
+строк alembic_version: 1
+соединений ai-geo-audit:api: не больше 10
+пояс сеанса: UTC
+```
+
 ## Наблюдение после выката — копии worker
 
 `up` пересоздаёт копии worker по очереди: каждой — сигнал остановки и до 90 с на мягкий выход.

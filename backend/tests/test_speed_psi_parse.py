@@ -83,7 +83,7 @@ async def test_a1050_page_measured_with_one_request(google: Google) -> None:
     assert "Cookie" not in request.headers
     assert read.copy is not None
     copy = gzip.decompress(read.copy).decode()
-    assert audits(json.loads(copy))["total-byte-weight"]["numericValue"] == 1_843_200
+    assert audits(json.loads(copy))["total-byte-weight"]["numericValue"] == 1_843_712
     assert audits(json.loads(copy))["cumulative-layout-shift"]["numericValue"] == 0.05
     assert (SHOT in copy, "data:image/" in copy, copy.count("снимок снят")) == (False, False, 3)
 

@@ -51,13 +51,13 @@ def crux(url: str, lcp: int, cls: int, inp: int, ttfb: int, category: str) -> di
 
 def answer_l(final_url: str = PAGE) -> dict[str, Any]:
     """Ответ Л: лаборатория — LCP 2400 мс, CLS 0,05, ответ сервера 320 мс, TBT 150 мс, вес
-    1 843 200 байт, две долгие задачи, скрипты — 412 000 байт; поле страницы — 2600, 8, 180, 700;
-    поле сайта — 2900, 12, 210, 800; три снимка экрана."""
+    1 843 712 байт, две долгие задачи, скрипты — 412 000 байт; поле страницы — 2600, 8, 180, 700;
+    поле сайта — 2900, 12, 210, 830; три снимка экрана."""
     return {
         "id": PAGE,
         "analysisUTCTimestamp": "2026-12-11T10:00:00.000Z",
         "loadingExperience": crux(final_url, 2600, 8, 180, 700, "AVERAGE"),
-        "originLoadingExperience": crux("https://site.example", 2900, 12, 210, 800, "SLOW"),
+        "originLoadingExperience": crux("https://site.example", 2900, 12, 210, 830, "SLOW"),
         "lighthouseResult": {
             "requestedUrl": PAGE,
             "finalUrl": final_url,
@@ -67,13 +67,13 @@ def answer_l(final_url: str = PAGE) -> dict[str, Any]:
                 "cumulative-layout-shift": numeric(0.05),
                 "server-response-time": numeric(320),
                 "total-blocking-time": numeric(150),
-                "total-byte-weight": numeric(1_843_200),
+                "total-byte-weight": numeric(1_843_712),
                 "long-tasks": {"details": {"items": [{"duration": 120}, {"duration": 80}]}},
                 "resource-summary": {
                     "details": {
                         "items": [
                             {"resourceType": "script", "transferSize": 412_000},
-                            {"resourceType": "total", "transferSize": 1_843_200},
+                            {"resourceType": "total", "transferSize": 1_843_712},
                         ]
                     }
                 },
@@ -169,12 +169,12 @@ LAB_L = Lab(
     cls=Metric(0.05),
     server=Metric(320),
     tbt=Metric(150),
-    weight=Metric(1_843_200),
+    weight=Metric(1_843_712),
     long_tasks=Metric(2),
     script_weight=Metric(412_000),
 )
 PAGE_L = Crux(Metric(2600), Metric(0.08), Metric(180), Metric(700), "AVERAGE", PAGE)
-SITE_L = Crux(Metric(2900), Metric(0.12), Metric(210), Metric(800), "SLOW", "https://site.example")
+SITE_L = Crux(Metric(2900), Metric(0.12), Metric(210), Metric(830), "SLOW", "https://site.example")
 
 
 def read_l(url: str = PAGE, strategy: str = "mobile", **changed: Any) -> SpeedRead:

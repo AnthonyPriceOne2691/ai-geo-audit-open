@@ -77,14 +77,13 @@ async def hold():
     await connection.close()
 asyncio.run(hold())
 """
-#: Регистрации реестра очереди договора одним вызовом: ключ, hostname, state, `death` или «-»,
+#: Регистрации реестра очереди договора одним вызовом: ключ, hostname, state, время `death` или «-»,
 #: `birth`; пароль — из окружения контейнера redis, в строке команды его нет.
 LUA = """
 local out = {}
 for _, key in ipairs(redis.call('SMEMBERS', KEYS[1])) do
   local f = redis.call('HMGET', key, 'hostname', 'state', 'death', 'birth')
-  local death = f[3] and 'death' or '-'
-  out[#out + 1] = table.concat({key, f[1] or '-', f[2] or '-', death, f[4] or '-'}, ' ')
+  out[#out + 1] = table.concat({key, f[1] or '-', f[2] or '-', f[3] or '-', f[4] or '-'}, ' ')
 end
 return out
 """
@@ -147,7 +146,7 @@ def service(run: Run) -> dict[str, Any]:
 
 
 def registrations(run: Run) -> list[list[str]]:
-    """Регистрации реестра очереди audits: ключ, hostname, state, `death` или «-», `birth`."""
+    """Регистрации реестра очереди audits: ключ, hostname, state, время `death` или «-», `birth`."""
     out = compose(run, "exec", "-T", "redis", "sh", "-c", CLI, "sh", LUA, limit="docker")
     return [line.split() for line in out.splitlines() if line.strip()]
 
@@ -287,10 +286,25 @@ def probe_log(run: Run) -> str:
 
 def idle(run: Run, who: str, item: dict[str, Any]) -> None:
     """Готовность — регистрация этой жизни контейнера `item` в `state=idle`, а не сама регистрация
-    (L328): ключ прежней жизни того же hostname после SIGKILL A512 — не в счёте (L331)."""
-    host, started = item["Config"]["Hostname"], parse_time(item["State"]["StartedAt"])
+    (L328): ключ прежней жизни того же hostname после SIGKILL A512 — не в счёте (L331). Красное —
+    итог правила жизни, `StartedAt` и регистрации последнего опроса."""
+    host, start = item["Config"]["Hostname"], item["State"]["StartedAt"]
+    started = parse_time(start)
     case = f"{who}: регистрация не idle за {READY:g} с"
-    wait(case, READY, lambda: state_of(registrations(run), host, started), "idle".__eq__)
+    wait(
+        case,
+        READY,
+        lambda: registrations(run),
+        lambda found: state_of(found, host, started) == "idle",
+        lambda found: told_registry(found, host, started, start),
+    )
+
+
+def told_registry(found: list[list[str]], host: str, started: datetime | None, start: str) -> str:
+    """Последний ответ красного готовности: итог правила жизни, `StartedAt` копии, как его дал
+    Docker, и каждая регистрация реестра — ключ, hostname, state, `death`, `birth`; пуст — «нет»."""
+    listed = "; ".join(" ".join(reg) for reg in found) or "нет"
+    return f"{state_of(found, host, started)}; StartedAt {start}; регистрации: {listed}"
 
 
 def restore(run: Run) -> None:

@@ -72,7 +72,8 @@ def references(core: ModuleType, digests: tuple[str, str]) -> dict[str, str]:
 
 
 def serve(place: Path) -> tuple[subprocess.Popen[bytes], int]:
-    """Сосед на петле: адрес здоровья для файла владельца — каталог без файлов отвечает 200."""
+    """Заглушка чужого стека на петле: адрес здоровья для файла владельца — каталог без файлов
+    отвечает 200."""
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = int(probe.getsockname()[1])
@@ -88,7 +89,7 @@ def serve(place: Path) -> tuple[subprocess.Popen[bytes], int]:
                 return server, port
         time.sleep(0.25)
     server.kill()
-    raise StepError("сосед на петле не ответил за 10 с")
+    raise StepError("заглушка чужого стека не ответила за 10 с")
 
 
 def on_digests(run: Run, refs: dict[str, str]) -> list[str]:
@@ -212,8 +213,8 @@ def broken_up(run: Run, args: tuple[str, ...], said: list[str]) -> str:
 
 
 def rehearse(run: Run, core: ModuleType, sha: str, digests: tuple[str, str]) -> str:
-    """Корни, `env-init`, файл владельца, четыре `up` по реестру, восстановление и обрыв, поиск
-    значений; уборка — стек, тома, корни, сосед и образы — и на красном."""
+    """Корни, `env-init`, файл владельца, пять `up` по реестру — с восстановлением и обрывом, поиск
+    значений; уборка — стек, тома, корни, заглушка чужого стека и образы — и на красном."""
     refs = references(core, digests)
     labels = [ref.partition("@")[0] + f":{sha}" for ref in refs.values()]
     run.docker.images.extend([*refs.values(), *labels])  # уборка — и скачанного `up`

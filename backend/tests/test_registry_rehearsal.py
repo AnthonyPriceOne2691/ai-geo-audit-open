@@ -114,7 +114,8 @@ class Machine:
         if argv[:2] == (check.DEPLOY, "last"):
             return self.last(argv)
         if argv[:2] == (check.DEPLOY, "verify"):
-            return self.done(argv, 0, f"10:00:00 verify: начало\n10:00:01 {VERIFIED}\n")
+            rows = ("verify: начало", VERIFIED, "итог: ок")
+            return self.done(argv, 0, "".join(f"10:00:00 {row}\n" for row in rows))
         if argv == (check.HELPER, "read"):
             rows = [json.dumps(row) for row in self.history]
             return self.done(argv, 0, json.dumps({"history": rows, "copies": []}))
@@ -222,10 +223,11 @@ def rehearse(run: SimpleNamespace) -> str:
 
 
 def test_k4_order_from_roots_to_repeat_and_cleanup(machine: Machine, server: Server) -> None:
-    """К4: корни с портом соседа, `env-init`, файл владельца, `put-secret`; первый `up` по обоим
-    дайджестам и `verify`; проверочная строка; второй `up`; восстановление — история, шаги памятки,
-    `up`; обрыв — `up` в фоне, `last` до строки копии, `kill -KILL` его pid, ожидание дочерних,
-    `last`; повтор, `last`, `verify`; поиск значений; уборка — стек, корни, сосед, образы."""
+    """К4: корни с портом чужого стека, `env-init`, файл владельца, `put-secret`; первый `up` по
+    обоим дайджестам и `verify`; проверочная строка; второй `up`; восстановление — история, шаги
+    памятки, `up`; обрыв — `up` в фоне, `last` до строки копии, `kill -KILL` его pid, ожидание
+    дочерних, `last`; повтор, `last`, `verify`; поиск значений; уборка — стек, корни, заглушка
+    чужого стека, образы."""
     run = job()
     line = rehearse(run)
     deploy_up = ("sudo", check.DEPLOY, "up")
@@ -454,7 +456,7 @@ def test_settle_waits_for_living_children_up_to_its_limit(
 
 
 def test_serve_answers_on_loopback(tmp_path: Path) -> None:
-    """Сосед на петле отвечает 200 по своему адресу здоровья."""
+    """Заглушка чужого стека на петле отвечает 200 по своему адресу здоровья."""
     process, port = reh.serve(tmp_path)
     try:
         address = f"http://127.0.0.1:{port}/"

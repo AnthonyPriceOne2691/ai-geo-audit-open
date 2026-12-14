@@ -6,11 +6,16 @@
 from __future__ import annotations
 
 import importlib
+import json
+import subprocess
 import sys
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import dbtools
 import pytest
+from deploy_fakes import tool
 
 sys.path.insert(0, str(dbtools.ROOT / "scripts"))
 memo = importlib.import_module("deploy_memo")
@@ -134,6 +139,203 @@ def test_a213_script_runs_command_after_compose_preamble() -> None:
     — ожидаемый код, а не обрыв сценария."""
     obs = found("observe-alembic-check")
     text = memo.script(real(), obs.command)
-    assert text.startswith("set -u\ncd /srv/ai-geo-audit\ndc() {")
+    assert text.startswith("set -u\nexec 2>&1\ncd /srv/ai-geo-audit\ndc() {")
     assert text.endswith("dc run --rm -T --no-deps migrate alembic check\n")
     assert "set -e" not in text
+
+
+# Шаг оракула (К7): восстановление по рецепту памятки и наблюдения в живом подъёме.
+
+step = importlib.import_module("stack_oracle_observe")
+check = importlib.import_module("stack_oracle_check")
+compose_mod = importlib.import_module("stack_oracle_compose")
+
+SHA = "a" * 40
+SECRET = "server-value-1234567890"
+#: История живого подъёма к восстановлению: первый выкат без копии, два «выкат» с копиями и
+#: «отказ» четвёртого `up` с копией на выдуманной ревизии.
+HISTORY = [
+    {"outcome": "выкат", "copy": None},
+    {"outcome": "выкат", "copy": "c2"},
+    {"outcome": "выкат", "copy": "c3"},
+    {"outcome": "отказ", "copy": "c4"},
+]
+
+
+class Machine:
+    """Подставные `root` и `sudo` шага: сценарии `bash -c` — в запись, ответы — по куску
+    сценария; помощник читает историю и прячет значения, `up` — строкой конца."""
+
+    def __init__(self, history: list[dict[str, Any]] = HISTORY) -> None:
+        self.history, self.scripts, self.ups = history, list[str](), list[tuple[str, ...]]()
+        self.answers: dict[str, tuple[int, str]] = {}
+        self.up_answer = (0, "10:00:00 стек поднят, сверка — ок\n")
+
+    def root(self, *argv: str, **_kw: Any) -> subprocess.CompletedProcess[str]:
+        assert argv[:2] == ("bash", "-c")
+        self.scripts.append(argv[2])
+        code, out = next((a for k, a in self.answers.items() if k in argv[2]), (0, ""))
+        return subprocess.CompletedProcess(list(argv), code, out, "")
+
+    def sudo(
+        self, *argv: str, data: str | None = None, **_kw: Any
+    ) -> subprocess.CompletedProcess[str]:
+        if argv == (check.HELPER, "read"):
+            rows = [json.dumps(row) for row in self.history]
+            return subprocess.CompletedProcess(list(argv), 0, json.dumps({"history": rows}), "")
+        if argv == (check.HELPER, "mask"):
+            return subprocess.CompletedProcess(
+                list(argv), 0, (data or "").replace(SECRET, "<значение>"), ""
+            )
+        assert argv[:2] == (check.DEPLOY, "up")
+        self.ups.append(argv[2:])
+        return subprocess.CompletedProcess(list(argv), *self.up_answer, "")
+
+
+class Db:
+    """Подставной `docker` прогона: запросы суперпользователем к db — в запись; проверочная
+    строка — та, что дана."""
+
+    def __init__(self, row: str = step.ROW) -> None:
+        self.row, self.queries = row, list[str]()
+
+    def __call__(self, *argv: str, **_kw: Any) -> str:
+        assert argv[:3] == ("exec", "ai-geo-audit-db-1", "sh")
+        self.queries.append(argv[-1])
+        return f"{self.row}\n" if step.READ_ROW in argv[-1] else ""
+
+
+@pytest.fixture
+def machine(monkeypatch: pytest.MonkeyPatch) -> Machine:
+    fake = Machine()
+    monkeypatch.setattr(step, "root", fake.root)
+    monkeypatch.setattr(step, "sudo", fake.sudo)
+    return fake
+
+
+def run_with(db: Db) -> SimpleNamespace:
+    return SimpleNamespace(docker=db)
+
+
+def edited(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, old: str, new: str) -> str:
+    """Памятка с правкой одной команды — шагу вместо настоящей."""
+    text = real().replace(old, new)
+    assert text != real()
+    copy = tmp_path / "README.md"
+    copy.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(memo, "MEMO", copy)
+    return text
+
+
+def test_k7_plant_puts_check_row_in_own_schema() -> None:
+    """Проверочная строка — суперпользователем в своей схеме `rehearsal`: копии следующих `up`
+    несут её, `alembic check` её не сравнивает (проба, decisions)."""
+    db = Db()
+    step.plant(run_with(db))
+    assert len(db.queries) == 1
+    assert "CREATE SCHEMA rehearsal" in db.queries[0] and step.ROW in db.queries[0]
+
+
+def test_k7_restore_runs_memo_recipe_then_up_and_finds_row(machine: Machine) -> None:
+    """К7: копия последней строки «выкат» истории, шаги рецепта памятки по порядку — `set -e` и
+    вступление памятки, `up --rehearsal` того же SHA, проверочная строка та же."""
+    db, said = Db(), list[str]()
+    said_line = step.restore(run_with(db), tool, SHA, said)
+    where = f"{tool.Paths().backups}/{tool.PREDEPLOY}/c3"
+    steps = memo.recipe(real(), {"копия": where})
+    preamble = memo.command(real(), memo.PREAMBLE)
+    assert machine.scripts == [f"set -eu -o pipefail\n{preamble}{body}" for _, body in steps]
+    assert machine.ups == [("--rehearsal", SHA)]
+    assert db.queries == [step.database_sql(step.READ_ROW)]
+    assert said_line == f"копия c3, шагов {len(steps)}, up — сверка ок, проверочная строка та же"
+    assert "стек поднят, сверка — ок" in said[-1]
+
+
+def test_k7_restore_takes_commands_from_memo_not_a_copy(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Порча «команда копией, а не из памятки»: правка команды в памятке — правка шага."""
+    edited(tmp_path, monkeypatch, "dc stop api worker\n", "dc stop api worker  # правка памятки\n")
+    step.restore(run_with(Db()), tool, SHA, [])
+    assert any("# правка памятки" in script for script in machine.scripts)
+
+
+def test_k7_restore_red_on_failed_recipe_step_masks_output(machine: Machine) -> None:
+    """Шаг рецепта с кодом не 0 — красное с именем шага, кодом и выводом под маской; дальше
+    шаги и `up` не идут."""
+    machine.answers["docker volume rm"] = (1, f"Error: volume in use {SECRET}\n")
+    with pytest.raises(compose_mod.StepError) as red:
+        step.restore(run_with(Db()), tool, SHA, [])
+    assert str(red.value).startswith("восстановление, restore-stop: код 1; ")
+    assert "<значение>" in str(red.value) and SECRET not in str(red.value)
+    assert len(machine.scripts) == 2 and machine.ups == []
+
+
+def test_k7_restore_red_without_copy_in_history(machine: Machine) -> None:
+    """В истории нет строки «выкат» с копией — красное до любого шага."""
+    machine.history = HISTORY[:1]
+    with pytest.raises(compose_mod.StepError, match="в истории нет строки «выкат» с копией"):
+        step.restore(run_with(Db()), tool, SHA, [])
+    assert machine.scripts == []
+
+
+def test_k7_restore_red_when_up_fails_or_row_lost(machine: Machine) -> None:
+    """`up` после восстановления не ок — красное его строкой; строки нет — красное."""
+    machine.up_answer = (1, "10:00:00 итог: отказ — разовый migrate: код 1\n")
+    with pytest.raises(compose_mod.StepError, match="восстановление: up — код 1; итог: отказ"):
+        step.restore(run_with(Db()), tool, SHA, [])
+    machine.up_answer = (0, "10:00:00 стек поднят, сверка — ок\n")
+    with pytest.raises(compose_mod.StepError, match="проверочной строки нет"):
+        step.restore(run_with(Db(row="")), tool, SHA, [])
+
+
+def answer(machine: Machine, wrong: dict[str, tuple[int, str]] | None = None) -> None:
+    """Ответ каждого наблюдения памятки — его ожидаемый вывод с кодом, кроме `wrong`."""
+    for obs in memo.observations(real()):
+        code = 1 if obs.code.startswith("!") else int(obs.code)
+        out = NOISE + "\n".join(obs.expected) + "\n"
+        machine.answers[obs.command] = (wrong or {}).get(obs.name, (code, out))
+
+
+def test_k7_observe_runs_every_memo_observation_and_is_green(machine: Machine) -> None:
+    """К7: каждое наблюдение памятки — её сценарием, вывод по ожидаемому — зелёное; вывод — в
+    `said` для поиска значений."""
+    answer(machine)
+    said = list[str]()
+    assert step.observe(said) == f"наблюдений памятки {len(WANTED)} — по ожидаемому"
+    seen = memo.observations(real())
+    assert machine.scripts == [memo.script(real(), obs.command) for obs in seen]
+    assert len(said) == len(WANTED)
+
+
+def test_k7_observe_red_names_each_failed_observation(machine: Machine) -> None:
+    """Красное — имя каждого наблюдения с причинами и выводом под маской; прочие идут дальше."""
+    answer(
+        machine,
+        {
+            "observe-alembic-check": (1, f"FAILED: Target database is not up to date {SECRET}\n"),
+            "observe-database": (0, "строк alembic_version: 2\n"),
+        },
+    )
+    with pytest.raises(compose_mod.StepError) as red:
+        step.observe([])
+    text = str(red.value)
+    assert text.startswith("наблюдения памятки: observe-alembic-check: код 1, ждали 0; ")
+    assert "| observe-database: ожидаемых строк подряд нет" in text
+    assert "<значение>" in text and SECRET not in text
+    assert len(machine.scripts) == len(WANTED)
+
+
+def test_k7_observe_takes_commands_from_memo_not_a_copy(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Порча «команда копией, а не из памятки»: правка наблюдения в памятке — правка шага."""
+    edited(
+        tmp_path,
+        monkeypatch,
+        "dc run --rm -T --no-deps migrate alembic check\n",
+        "dc run --rm -T --no-deps migrate alembic check  # правка памятки\n",
+    )
+    with pytest.raises(compose_mod.StepError):
+        step.observe([])
+    assert any("alembic check  # правка памятки" in script for script in machine.scripts)

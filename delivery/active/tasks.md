@@ -49,6 +49,7 @@
 | A182 | пустой блок — красное до `env-init` | `backend/tests/test_deploy_live.py::test_a182_live_env_init_empty_sample_block_is_red` |
 | A182 | разбор шага и `server_block` выката сходятся на образце клона | `backend/tests/test_deploy_live.py::test_a182_live_sample_block_is_the_server_block_of_deploy` |
 | A182 | К6: итог `put-secret` — «внесено N» по числу имён файла владельца, а не литерал | `backend/tests/test_deploy_live.py::test_a182_live_put_secret_counts_the_owner_names` |
+| A182 | К6: «внесено» — целым числом, а не подстрокой | `backend/tests/test_deploy_live.py::test_a182_live_put_secret_said_count_is_a_whole_number` |
 
 ## Уроки
 Функцией гейта по путям поставки на INDEX ветки (`36d6554`): L6, L12, L13, L18, L26, L27, L34,
@@ -62,15 +63,18 @@ L35, L174, L177, L190, L206, L216, L217, L242, L315, L342, L361, L379, L380, L40
 - Прочие (L18, L26, L27, L34, L174, L177, L190, L242, L315, L342, L361, L379, L380, L409) — не
   применимы: проверяющего с порчами, `decisions.md`, точек меры, нескольких путей исполнения и
   новых строк STATUS у правки нет; `ci-oracles` — прежний.
+- По окну ветки `fc35984..HEAD` гейт называет ещё L331, L356, L357, L358, L360, L424 — уроки
+  путей правки A513 (`scripts/stack_oracle_worker.py` и её тест) в том же окне: к A182 не
+  относятся, их правку судит архив A513.
 
 ## Tasks
 - [x] T1: диагноз — `diagnosis.md`.
-- [ ] T2: тесты — повтор и К1–К5 на подставном `deploy.py`; на архиве — красные, повтор — той же
-      строкой, что в CI.
-- [ ] T3: правка — `step_env_init` в `scripts/deploy_live.py`: разбор образца, сверка имён,
-      «создано» и итог — из образца.
-- [ ] T4: сверка — обе стадии хуков, гейт, покрытие изменённых строк, точечные порчи;
-      `verify-report.md`. Скан A23 и выкладка — ведущей.
+- [x] T2: тесты — `b1d705d`: повтор и К1–К6 на подставном `deploy.py`; на его архиве 15
+      красных из 48, повтор — той же строкой, что в CI.
+- [x] T3: правка — `8bc4cfc`: `sample_block`, `said_count`, `step_env_init` и итог
+      `step_put_secret` в `scripts/deploy_live.py`; на его архиве 48 из 48.
+- [x] T4: сверка — обе стадии хуков, гейт, доктор, покрытие изменённых строк 27 из 27,
+      точечные порчи 8 из 8; `verify-report.md`. Скан A23 и выкладка — ведущей.
 
 ## Handoff
 - [ ] T5: фаза, метрики §9, наблюдение §13.1, уроки — в `archive/INDEX.md`; перенос в архив этим

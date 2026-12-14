@@ -9,7 +9,7 @@
 - **kind:** bugfix
 - **repro_test:** backend/tests/test_deploy_live.py::test_a182_live_env_init_counts_the_names_of_the_clone_sample
 - **diagnosis:** active/diagnosis.md
-- **phase:** implement
+- **phase:** verify
 - **builder:** agent:worker-queue-session
 - **verifier:** agent:lead-session
 - **human_ok_spec:** yes (by=agent:lead-session at=2026-12-14T10:23:49Z)

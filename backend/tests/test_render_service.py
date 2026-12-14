@@ -33,12 +33,12 @@ import subprocess
 import sys
 import tempfile
 import zlib
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Iterator
 from pathlib import Path
 
 import pytest
 from hang_guard import WATCH, no_hang
-from sandbox_flags import SANDBOX_OFF
+from sandbox_flags import SANDBOX_OFF, turned_off
 
 from ai_geo_audit.render import client, peer, protocol, service
 
@@ -399,6 +399,19 @@ def descendants(root: int) -> dict[int, str]:
     return found
 
 
+async def seen_during(work: Awaitable[object], root: int, before: set[int]) -> dict[int, str]:
+    """Потомки `root`, что жили хоть раз за время `work`, кроме `before`: рендерер страницы выходит
+    с закрытием её контекста, и снимок после отрисовки его может не застать (проба 2026-12-14)."""
+    seen: dict[int, str] = {}
+    task = asyncio.ensure_future(work)
+    while not task.done():
+        seen |= await asyncio.to_thread(descendants, root)
+        await asyncio.wait({task}, timeout=0.02)
+    await task
+    seen |= descendants(root)
+    return {pid: args for pid, args in seen.items() if pid not in before}
+
+
 def alive(pids: set[int]) -> set[int]:
     """Кто из `pids` ещё жив; зомби — не живые."""
     return {pid for pid, (_, stat, _) in processes().items() if pid in pids and stat[:1] != "Z"}
@@ -581,12 +594,22 @@ async def test_chromium_of_a_session_runs_headless_with_its_sandbox(sock: Path) 
     key = secrets.token_bytes(16)
     before = set(descendants(os.getpid()))
     async with running(sock, key=key), opened(sock, key) as session:
-        await session.render(url=ROOT, markup=MARKUP, view=SMALL)
-        raised = {pid: args for pid, args in descendants(os.getpid()).items() if pid not in before}
+        work = session.render(url=ROOT, markup=MARKUP, view=SMALL)
+        raised = await seen_during(work, os.getpid(), before)
     assert [args for args in raised.values() if "--type=renderer" in args] != []
     assert [args for args in raised.values() if "--headless" in args] != []
-    assert [args for args in raised.values() if any(flag in args for flag in SANDBOX_OFF)] == []
+    assert [args for args in raised.values() if turned_off(args)] == []
     assert await gone(set(raised)) == set()
+
+
+def test_sandbox_flags_are_matched_as_whole_words() -> None:
+    """Флаг песочницы — отдельным словом: `--no-zygote-sandbox` второго zygote Chromium — не
+    `--no-zygote`; сам флаг, со значением и в кавычках исходника — найден."""
+    zygote = "/usr/lib/chromium/chromium --type=zygote --no-zygote-sandbox --headless"
+    assert turned_off(zygote) == []
+    assert turned_off("chromium --no-zygote --headless") == ["--no-zygote"]
+    assert turned_off('args = ["--no-sandbox=1"]') == ["--no-sandbox"]
+    assert turned_off(" ".join(SANDBOX_OFF)) == list(SANDBOX_OFF)
 
 
 def test_nothing_in_the_service_turns_the_sandbox_off() -> None:
@@ -598,7 +621,7 @@ def test_nothing_in_the_service_turns_the_sandbox_off() -> None:
     package = Path(service.__file__).parent
     text = "\n".join(path.read_text(encoding="utf-8") for path in sorted(package.glob("*.py")))
     assert [name for name in config.env_names() if "SANDBOX" in name.upper()] == []
-    assert [flag for flag in SANDBOX_OFF if flag in text] == []
+    assert turned_off(text) == []
     assert re.findall(r"chromium_sandbox\s*=\s*([^,)\s]+)", text) == ["True"]
 
 

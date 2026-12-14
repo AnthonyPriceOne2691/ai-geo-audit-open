@@ -256,7 +256,8 @@ def test_a58_kinds_in_code_and_the_numbers_in_both_texts(limits: ModuleType) -> 
     нацело; «через минуту» — это `BUSY_RETRY_AFTER_SECONDS`, 60, он же в `retry-after` образца.
     Константа поменялась без правки текста — тест красный и печатает оба значения."""
     ids = {s["id"] for s in probes.SAMPLES["samples"]} - {"health-ok"}
-    assert (len(contract.KINDS), set(contract.KINDS)) == (10, ids)  # пара A58 «а», на подписи
+    # A58 Ч1.3б: видов восемь → десять (`permission`, `change-password`) — строка PR Ч1.9а
+    assert (len(contract.KINDS), set(contract.KINDS)) == (10, ids)
     megabytes, rest = divmod(limits.BODY_LIMIT_BYTES, 2**20)
     too_large = contract.KINDS["too-large"].detail
     assert (rest, f"не больше {megabytes} МБ" in too_large) == (0, True), (

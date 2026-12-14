@@ -21,6 +21,9 @@ WORDS = {
     JournalAction.password_reset: "сброс пароля",
     JournalAction.login: "вход",
     JournalAction.login_failed: "неудачный вход",
+    JournalAction.password_changed: "смена пароля",
+    JournalAction.password_change_failed: "неудачная смена пароля",
+    JournalAction.logout: "выход",
 }
 
 

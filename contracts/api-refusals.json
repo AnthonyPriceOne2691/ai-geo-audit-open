@@ -87,6 +87,29 @@
       "status": 503,
       "headers": {"content-type": "application/json", "retry-after": "60"},
       "body": {"detail": "Сервис занят — повторите через минуту", "kind": "busy", "retry": true}
+    },
+    {
+      "id": "permission",
+      "when": "вошедший Юзер на маршруте с правом «Ключи API», которого у роли нет",
+      "status": 403,
+      "headers": {"content-type": "application/json", "x-access-refusal": "permission"},
+      "detail_pattern": "^Действие «[^«»]+» не выдано этой учётке — права выдаёт Админ$",
+      "body": {
+        "detail": "Действие «Ключи API» не выдано этой учётке — права выдаёт Админ",
+        "kind": "permission",
+        "retry": false
+      }
+    },
+    {
+      "id": "change-password",
+      "when": "вошедший с временным паролем — на маршруте вне маршрутов входа",
+      "status": 403,
+      "headers": {"content-type": "application/json", "x-access-refusal": "change-password"},
+      "body": {
+        "detail": "Сначала смените временный пароль",
+        "kind": "change-password",
+        "retry": false
+      }
     }
   ],
   "proxy": [

@@ -218,10 +218,10 @@ async def test_a957_progress_from_steps(committed: AsyncEngine) -> None:
 
 
 SEED = """
-INSERT INTO audits (id, domain, language, country, mode, priority_pages, check_set_version_id,
-  reference_revision_id, status, created_at, started_at)
+INSERT INTO audits (id, domain, language, country, mode, page_limit, priority_pages,
+  check_set_version_id, reference_revision_id, status, created_at, started_at)
 SELECT n, 'a' || n || '.example.org', 'uk', 'UA',
-  (ARRAY['urgent', 'economy'])[n % 2 + 1], '{/}', 10, 10,
+  (ARRAY['urgent', 'economy'])[n % 2 + 1], 1, '{/}', 10, 10,
   (ARRAY['queued', 'running', 'paused', 'review', 'failed', 'done', 'cancelled'])[n % 7 + 1],
   timestamptz '2026-12-11 00:00Z' + (n * 37 % 101) * interval '1 minute',
   CASE WHEN n % 7 = 1 OR n % 3 = 0

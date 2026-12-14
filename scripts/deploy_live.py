@@ -78,11 +78,43 @@ def expect(ok: bool, why: str) -> None:
         raise LiveError(why)
 
 
+#: Блок «сервер» образца клона (A182): строка `## <пометка>` открывает его, `# ИМЯ=…` — имя под
+#: пометкой, строка без `#` закрывает. Разбор свой: шаг судит выкат, и его разбор не берёт.
+MARKS = ("создаёт скрипт", "задаёт владелец", "пишет выкат")
+NAME_RE = re.compile(r"# ([A-Z][A-Z0-9_]*)=.*")
+
+
+def sample_block(path: Path) -> dict[str, str]:
+    """Имена блока «сервер» образца с пометкой. Блока нет или он пуст — красное: сверка «0 из 0»
+    ничего не судит."""
+    block: dict[str, str] = {}
+    mark = None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("## ") and line[3:] in MARKS:
+            mark = line[3:]
+        elif mark and (found := NAME_RE.fullmatch(line)):
+            block[found[1]] = mark
+        elif not line.startswith("#"):
+            mark = None
+    expect(bool(block), "в образце нет блока «сервер»")
+    return block
+
+
+def said_count(word: str, out: str) -> str:
+    """Числа вывода выката после «слово: » — целыми, через запятую; нет ни одного — «—»."""
+    return ", ".join(re.findall(rf"{word}: (\d+)\b", out)) or "—"
+
+
 def step_env_init() -> str:
-    """A182: env-init на чистых корнях — код 0, файл 600 root, ключ 400 uid api, каталоги 700."""
+    """A182: env-init на чистых корнях — код 0, «создано» и имена файла сервера — по блоку «сервер»
+    образца клона, файл 600 root, ключ 400 uid api, каталоги 700."""
+    block = sample_block(SERVICE / ".env.example")
+    made = sum(mark == MARKS[0] for mark in block.values())
     done = deploy("env-init")
+    count = said_count("создано", done.stdout)
     expect(
-        done.returncode == 0 and "создано: 11" in done.stdout, f"env-init — код {done.returncode}"
+        done.returncode == 0 and count == str(made),
+        f"env-init — код {done.returncode}, создано {count}, в образце {made}",
     )
     env, key = SERVICE / ".env", ETC / "master.key"
     got = {
@@ -95,9 +127,15 @@ def step_env_init() -> str:
     expect(
         got == want, "права и владельцы не те: " + ", ".join(k for k in want if got[k] != want[k])
     )
-    count = len(names(env))
-    expect(count == 20, f"имён в файле сервера {count}, нужно 20")
-    return "код 0, имён 20, файл 600 root, ключ 400 uid 10001, каталоги 700"
+    written = names(env)
+    extra = ", ".join(sorted(set(written) - set(block))) or "—"
+    lost = ", ".join(sorted(set(block) - set(written))) or "—"
+    expect(
+        sorted(written) == sorted(block),
+        f"имён {len(written)}, в образце {len(block)}; лишние: {extra}; нет: {lost}",
+    )
+    sizes = f"имён {len(block)}, создано {made}"
+    return f"код 0, {sizes}, файл 600 root, ключ 400 uid {API_UID}, каталоги 700"
 
 
 def step_put_secret() -> str:
@@ -108,15 +146,16 @@ def step_put_secret() -> str:
     with os.fdopen(fd, "w", encoding="utf-8") as out:
         out.write("".join(f"{name}={value}\n" for name, value in OWNER.items()))
     done = deploy("put-secret", str(incoming))
+    count = said_count("внесено", done.stdout)
     expect(
-        done.returncode == 0 and f"внесено: {len(OWNER)}" in done.stdout,
-        f"put-secret — код {done.returncode}",
+        done.returncode == 0 and count == str(len(OWNER)),
+        f"put-secret — код {done.returncode}, внесено {count}, в файле владельца {len(OWNER)}",
     )
     expect(not incoming.exists(), "входящий файл не удалён")
     text = (SERVICE / ".env").read_text(encoding="utf-8")
     missing = [name for name, value in OWNER.items() if f"{name}={value}\n" not in text]
     expect(not missing, "не внесены: " + ", ".join(missing))
-    return "код 0, внесено 7, входящий удалён"
+    return f"код 0, внесено {len(OWNER)}, входящий удалён"
 
 
 def step_second_env_init() -> str:

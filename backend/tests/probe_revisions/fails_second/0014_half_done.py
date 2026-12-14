@@ -1,12 +1,12 @@
-"""Ревизия-проба: таблица уже создана, потом сбой — база должна остаться на прежней ревизии."""
+"""Ревизия-проба: вторая из двух, падает посередине — откатывается и первая."""
 
 from __future__ import annotations
 
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0012"
-down_revision: str | None = "0011"
+revision: str = "0014"
+down_revision: str | None = "0013"
 branch_labels: str | None = None
 depends_on: str | None = None
 

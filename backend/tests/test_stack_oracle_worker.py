@@ -357,6 +357,44 @@ def test_a513_registration_born_before_the_life_start_is_not_counted() -> None:
     assert worker.state_of([old, new], "h", None) == "живых регистраций 2"
 
 
+#: Реестр очереди для красного готовности A513: этой жизни копии `h` (`busy`), прежней жизни
+#: (рождена раньше старта), мёртвая, чужого hostname.
+REGISTRY = [
+    ["rq:worker:k1", "h", "idle", "-", stamp(2)],
+    ["rq:worker:k2", "h", "busy", "-", stamp(63)],
+    ["rq:worker:k0", "h", "idle", stamp(40), stamp(1)],
+    ["rq:worker:o1", "o", "idle", "-", stamp(5)],
+]
+LISTED = (
+    f"rq:worker:k1 h idle - {stamp(2)}; rq:worker:k2 h busy - {stamp(63)}; "
+    f"rq:worker:k0 h idle {stamp(40)} {stamp(1)}; rq:worker:o1 o idle - {stamp(5)}"
+)
+
+
+@pytest.mark.parametrize(
+    ("found", "told"),
+    [
+        (REGISTRY, f"busy; StartedAt {stamp(60)}; регистрации: {LISTED}"),
+        ([], f"живых регистраций 0; StartedAt {stamp(60)}; регистрации: нет"),
+    ],
+    ids=["registry", "empty"],
+)
+def test_a513_idle_red_names_the_life_start_and_every_registration(
+    monkeypatch: pytest.MonkeyPatch, found: list[list[str]], told: str
+) -> None:
+    """A513: регистрация копии не стала idle за срок — красное называет случай, итог правила жизни,
+    `StartedAt` копии, как его дал Docker, и каждую регистрацию последнего опроса реестра: ключ,
+    hostname, state, `death`, `birth` — этой и прежней жизни, мёртвую и чужого hostname; реестр
+    пуст — «нет». Одно число «живых регистраций N» не говорит, чья регистрация лишняя (запрос №1,
+    прогон 49276983714)."""
+    run = stack(monkeypatch)
+    monkeypatch.setattr(worker, "registrations", lambda _run: found)
+    item = {"Config": {"Hostname": "h"}, "State": {"StartedAt": stamp(60)}}
+    with pytest.raises(worker.StepError) as red:
+        worker.idle(run, "копия 1", item)
+    assert str(red.value) == f"копия 1: регистрация не idle за 30 с: {told}"
+
+
 def test_a512_wait_polls_until_done_and_names_the_case_at_the_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -448,8 +486,8 @@ def test_a512_find_takes_processes_by_argv_words(
 
 
 def test_a512_registrations_script_reads_the_audits_registry(redis_url: str) -> None:
-    """A512: сценарий Lua читает реестр очереди audits: ключ, hostname, state, `death` или «-»,
-    `birth`; поля нет — «-»; другой реестр не читается."""
+    """A512: сценарий Lua читает реестр очереди audits: ключ, hostname, state, время `death` или
+    «-», `birth`; поля нет — «-»; другой реестр не читается."""
     client = Redis.from_url(redis_url)
     try:
         client.sadd("rq:workers:audits", "rq:worker:a", "rq:worker:b", "rq:worker:gone")
@@ -461,7 +499,7 @@ def test_a512_registrations_script_reads_the_audits_registry(redis_url: str) -> 
         client.close()
     assert found == [
         "rq:worker:a h1 idle - b1",
-        "rq:worker:b h1 - death b2",
+        "rq:worker:b h1 - d b2",
         "rq:worker:gone - - - -",
     ]
     assert worker.CLI.endswith(' EVAL "$1" 1 rq:workers:audits')

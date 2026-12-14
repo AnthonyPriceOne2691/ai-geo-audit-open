@@ -1,13 +1,34 @@
 # Tasks — ch1-06c5-publish (Ч1.6в-5, класс L)
 
-Открытие 2026-12-14 от main `fc35984` открытого репозитория. Критерии и тесты — `spec.md`; тест
-сначала красный, потом код; коммиты по путям, `TZ=UTC`.
+Открытие 2026-12-14 от main `fc35984` открытого репозитория. Критерии и примеры — `spec.md`; тест
+сначала красный, потом код; коммиты по путям, `TZ=UTC`. Уроки по тронутым путям — `plan.md`.
+
+## Критерий → тесты
+
+| Пример | Критерий | Тесты |
+|---|---|---|
+| A180, первая | К1 | `backend/tests/test_ci_publish.py::test_a180_publish_workflow_keeps_the_contract`, `::test_a180_quality_never_publishes`, `::test_a180_publish_copies_are_red_and_named`, `::test_a180_script_tests_run_on_the_server_python_minor` |
+| A180, первая | К2 | `backend/tests/test_stack_oracle_publish.py::test_a180_green_run_pushes_exactly_the_checked_images`, `::test_a180_digests_go_to_job_summary_and_step_output`, `::test_a180_without_flag_nothing_is_pushed`, `::test_a180_red_step_means_no_push`, `::test_a180_only_push_to_main_on_ci_publishes`, `::test_a180_other_id_after_push_is_red`, `::test_a180_sha_of_copy_must_be_the_event_sha`, `::test_a180_no_registry_digest_is_red`, `::test_a180_push_failure_is_red_and_masked`, `::test_a180_bad_origin_is_red_before_push` |
+| A180, вторая | К3 | проба ведущей после первого слияния; в CI — сверка дайджеста скачанного образа: `backend/tests/test_deploy_rehearsal.py::test_registry_rehearsal_pulls_by_sha_label_and_skips_the_canary` |
+| A180, третья | К4 | `backend/tests/test_registry_rehearsal.py::test_k4_order_from_roots_to_repeat_and_cleanup`, `::test_k4_containers_checked_against_digest_image_ids`, `::test_k4_container_on_another_image_is_red_and_cleaned`, `::test_k4_first_up_without_a_line_is_red`, `::test_k4_failed_up_red_keeps_reason_and_names_cleanup_left`, `::test_k4_second_up_history_not_by_digest_is_red`, `::test_k4_up_ending_before_the_copy_line_is_red_without_kill`, `::test_k4_no_copy_line_in_time_kills_every_deploy_process`, `::test_k4_repeat_keeping_the_lock_is_red`, `::test_k4_leaked_value_is_red`, `::test_k4_images_left_are_named`, `::test_k4_only_on_push_to_main_on_ci`, `::test_k4_input_must_be_this_publication`; `backend/tests/test_deploy_rehearsal.py::test_rehearsal_with_one_digest_is_refused_before_any_command`, `::test_rehearsal_with_a_malformed_digest_is_refused_before_any_command`, `::test_registry_rehearsal_pulls_by_sha_label_and_skips_the_canary` |
+| план 6в, срез 5 | К5 | `backend/tests/test_deploy_memo.py::test_memo_deploy_steps_and_their_commands_parse`, `::test_a194_memo_password_block_swaps_the_pair_without_values`, `::test_a194_memo_password_block_refuses_and_keeps_file`, `::test_memo_restore_recipe_is_owner_word_copy_wipe_load`, `::test_memo_restore_recipe_refuses_unfilled_placeholder` |
+| A213; A195, вторая | К6 | `backend/tests/test_stack_oracle_observe.py::test_a213_memo_has_every_observation_in_order`, `::test_a213_no_observation_command_runs_psql`, `::test_a213_psql_in_observation_is_refused`, `::test_a213_observation_without_expected_output_is_refused`, `::test_a195_refusal_output_as_expected_is_green_with_noise`, `::test_a213_wrong_exit_code_is_red`, `::test_a213_expected_lines_apart_are_red`, `::test_a195_traceback_and_injected_value_are_red`, `::test_a213_injected_values_are_the_quoted_assignments`, `::test_a213_script_runs_command_after_compose_preamble` |
+| A213 | К7 | `backend/tests/test_stack_oracle_observe.py::test_k7_plant_puts_check_row_in_own_schema`, `::test_k7_restore_runs_memo_recipe_then_up_and_finds_row`, `::test_k7_restore_takes_commands_from_memo_not_a_copy`, `::test_k7_restore_red_on_failed_recipe_step_masks_output`, `::test_k7_restore_red_without_copy_in_history`, `::test_k7_restore_red_when_up_fails_or_row_lost`, `::test_k7_observe_runs_every_memo_observation_and_is_green`, `::test_k7_observe_red_names_each_failed_observation`, `::test_k7_observe_takes_commands_from_memo_not_a_copy`; живьём — шаг живого подъёма (T3) |
+| A23 | К8 | скан новых и изменённых файлов перед выкладкой — `eval-smoke.md` |
+
+Сверх спеки:
+
+- `backend/tests/test_registry_rehearsal.py::test_settle_waits_for_living_children_up_to_its_limit`
+- `backend/tests/test_registry_rehearsal.py::test_serve_answers_on_loopback`
+
+## Ход
 
 - [x] T0: открытие — спека критериями, короткие план и tasks, STATUS.
 - [x] T1: проба места проверочной строки вне схемы `alembic check` (расхождение 8) — схема
   `rehearsal`, рецепт восстановления — decisions.
 - [x] T2: памятка выката и блоки разовых наблюдений; разбор и суд команд (К5, К6) — тесты, код.
-- [ ] T3: шаг живого подъёма — команды памятки и восстановление по рецепту (К7).
+- [ ] T3: шаг живого подъёма — команды памятки и восстановление по рецепту (К7): после слияния
+  6в-4в и main в ветку.
 - [x] T4: `publish.yml` и публикация оракула (К1, К2) — тесты, код.
 - [x] T5: репетиция по реестру (К4) — тесты, код; `up --rehearsal` с обоими дайджестами —
   decisions.

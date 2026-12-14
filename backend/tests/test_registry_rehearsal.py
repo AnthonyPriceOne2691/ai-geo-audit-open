@@ -75,6 +75,7 @@ class Machine:
         self.finish_early, self.release = False, True
         self.process: Process | None = None
         self.started: list[tuple[str, ...]] = []
+        self.limits: list[float | None] = []
 
     def done(self, argv: tuple[str, ...], code: int, out: str) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(list(argv), code, out, "")
@@ -104,12 +105,13 @@ class Machine:
         return self.done(argv, 0, f"журнал x-up.log: строк 9\n{state}\n")
 
     def sudo(
-        self, *argv: str, env: dict[str, str] | None = None, data: str | None = None, **_kw: Any
+        self, *argv: str, env: dict[str, str] | None = None, data: str | None = None, **kw: Any
     ) -> subprocess.CompletedProcess[str]:
         self.calls.append(("sudo", *argv))
         if env:
             self.envs[argv[1]] = env
         if argv[:2] == (check.DEPLOY, "up"):
+            self.limits.append(kw.get("limit"))
             return self.up(argv)
         if argv[:2] == (check.DEPLOY, "last"):
             return self.last(argv)
@@ -257,6 +259,7 @@ def test_k4_order_from_roots_to_repeat_and_cleanup(machine: Machine, server: Ser
     ]
     ups = [call[3:] for call in machine.calls if call[:3] == deploy_up]
     assert ups == [ARGS] * 4
+    assert machine.limits == [up_mod.UP_LIMIT] * 4 == [1200] * 4
     assert machine.started == [ARGS]
     assert ("root", "kill", "-KILL", PID) in machine.calls
     assert machine.envs["roots"] == {"NB_DECLARED_PORT": str(NEIGHBOR)}
@@ -281,11 +284,23 @@ def test_k4_containers_checked_against_digest_image_ids(machine: Machine, server
     assert inspected == list(REFS.values())
 
 
-def test_k4_container_on_another_image_is_red_and_cleaned(machine: Machine, server: Server) -> None:
-    """Порча «api на образе не по дайджесту»: красное с именем контейнера; уборка прошла."""
+@pytest.mark.parametrize(
+    ("name", "role"),
+    [
+        ("ai-geo-audit-api-1", "BACKEND_IMAGE"),
+        (up_mod.WORKERS[-1], "BACKEND_IMAGE"),
+        ("ai-geo-audit-web-1", "WEB_IMAGE"),
+    ],
+)
+def test_k4_container_on_another_image_is_red_and_cleaned(
+    machine: Machine, server: Server, name: str, role: str
+) -> None:
+    """Порча «контейнер на образе не по дайджесту» — у api, у последней копии worker, у web:
+    красное с именем контейнера; уборка прошла."""
+    assert len(up_mod.WORKERS) > 1
     run = job()
-    run.docker.on["ai-geo-audit-api-1"] = "sha256:id-other"
-    wrong = "первый up: ai-geo-audit-api-1: образ — не BACKEND_IMAGE по дайджесту"
+    run.docker.on[name] = "sha256:id-other"
+    wrong = f"первый up: {name}: образ — не {role} по дайджесту"
     with pytest.raises(reh.StepError, match=wrong):
         rehearse(run)
     assert server.killed and run.docker.cleaned

@@ -409,10 +409,32 @@ def audit_step_problems(workflow: dict[Any, Any]) -> list[str]:
     return problems
 
 
+#: A936, A938: команда шага стража корня целиком; основа — `BASE` шага «Diff base».
+ROOT_GUARD = 'python3 -I scripts/root_guard.py --base "$BASE"'
+
+
+def root_guard_problems(workflow: dict[Any, Any]) -> list[str]:
+    """A936, A938: «Страж корня» — один шаг `gates`, сразу после «Diff base», без условия и без
+    `continue-on-error`; команда — `ROOT_GUARD` целиком: `|| true` и другая основа — красное."""
+    found = workflow["jobs"].get("gates", {}).get("steps", [])
+    names = [str(step.get("name", "")) for step in found]
+    at = [n for n, name in enumerate(names) if name == "Страж корня"]
+    if len(at) != 1:
+        return [f"страж корня: шагов «Страж корня» в gates {len(at)}, ждём 1"]
+    step = found[at[0]]
+    checks = [
+        (at[0] > 0 and names[at[0] - 1].startswith("Diff base"), "не сразу после «Diff base»"),
+        (str(step.get("run", "")).strip() == ROOT_GUARD, f"команда не `{ROOT_GUARD}`"),
+        ("if" not in step and "continue-on-error" not in step, "условие или continue-on-error"),
+    ]
+    return [f"страж корня: {message}" for ok, message in checks if not ok]
+
+
 def quality_check(text: str) -> list[str]:
     workflow = yaml.safe_load(text)
     return [
         *audit_step_problems(workflow),
+        *root_guard_problems(workflow),
         *frontend_problems(workflow),
         *declared_problems(workflow),
         *uses_problems(text, workflow),
@@ -584,13 +606,13 @@ QUALITY_COPIES = [
         "A100-secret-after-hash-in-run-block",
         r"run: bash scripts/lint/check_gate_coverage.sh",
         "run: |\n          bash scripts/lint/check_gate_coverage.sh # ${{ secrets.X }}",
-        "секреты: jobs/gates/steps/9/run",
+        "секреты: jobs/gates/steps/10/run",
     ),
     (
         "A100-secrets-whole-context",
         r"run: bash scripts/lint/check_gate_coverage.sh",
         "run: echo '${{ toJSON(secrets) }}'",
-        "секреты: jobs/gates/steps/9/run",
+        "секреты: jobs/gates/steps/10/run",
     ),
     (
         "A100-head-ref-upper-case",
@@ -614,7 +636,7 @@ QUALITY_COPIES = [
         "A103-strict-off-after-quoted-hash",
         r"run: bash scripts/lint/check_gate_coverage.sh",
         "run: |\n          echo ' #'; STRICT=0 bash scripts/lint/check_gate_coverage.sh",
-        "STRICT: jobs/gates/steps/9/run",
+        "STRICT: jobs/gates/steps/10/run",
     ),
     (
         "A103-job-without-timeout",
@@ -638,7 +660,37 @@ QUALITY_COPIES = [
         "A123-uv-sync-without-frozen",
         r"uv sync --frozen",
         "uv sync",
-        "установка: jobs/gates/steps/4/run — `cd backend && uv sync`",
+        "установка: jobs/gates/steps/5/run — `cd backend && uv sync`",
+    ),
+    (
+        "root-guard-dropped",
+        r"\n      - name: Страж корня\n        run: [^\n]*\n",
+        "\n",
+        "страж корня: шагов «Страж корня» в gates 0, ждём 1",
+    ),
+    (
+        "root-guard-not-right-after-diff-base",
+        r"\n      - name: Страж корня\n",
+        '\n      - run: "true"\n      - name: Страж корня\n',
+        "страж корня: не сразу после «Diff base»",
+    ),
+    (
+        "root-guard-swallows-red",
+        r'scripts/root_guard\.py --base "\$BASE"',
+        'scripts/root_guard.py --base "$BASE" || true',
+        "страж корня: команда не",
+    ),
+    (
+        "root-guard-only-on-request",
+        r"\n      - name: Страж корня\n",
+        "\n      - name: Страж корня\n        if: github.event_name == 'pull_request'\n",
+        "страж корня: условие или continue-on-error",
+    ),
+    (
+        "root-guard-continue-on-error",
+        r"\n      - name: Страж корня\n",
+        "\n      - name: Страж корня\n        continue-on-error: true\n",
+        "страж корня: условие или continue-on-error",
     ),
 ]
 
@@ -730,7 +782,7 @@ def test_a99_copy_install_in_run_is_red_and_named(command: str) -> None:
     text = QUALITY.read_text(encoding="utf-8")
     spoiled = text.replace(f"run: {COVERAGE}", f"run: {command} && {COVERAGE}", 1)
     assert spoiled != text, f"в quality.yml нет места порчи `run: {COVERAGE}`"
-    named = f"установка: jobs/gates/steps/9/run — `{command} && {COVERAGE}`"
+    named = f"установка: jobs/gates/steps/10/run — `{command} && {COVERAGE}`"
     assert named in "\n".join(quality_check(spoiled))
 
 

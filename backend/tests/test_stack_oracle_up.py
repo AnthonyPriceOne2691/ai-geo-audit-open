@@ -1,9 +1,12 @@
 """Шаг оракула «живой подъём» (6в-2б, срез 3; A401; A188; A194; A190) и живая сверка (6в-3б):
 `scripts/stack_oracle_up.py` без root и без Docker. Вывод четырёх `deploy.py up --rehearsal` —
 настоящий: ядро на подставной машине тестов выката, его история и копии — на временных корнях,
-ответ `read` — настоящего помощника по ним; вывод пяти `verify` и `check` — настоящий, ядро на
-подставной машине тестов сверки; ответы docker, базы и журнала — записями проб (Б и В). Тесты
-третьего `up` — смены пароля роли сервиса — в `test_stack_oracle_up_password.py`. Прогон — в CI."""
+ответ `read` — настоящего помощника по ним; вывод семи `verify` и `check` — настоящий, ядро на
+подставных машинах тестов сверки и журналов; ответы docker, базы и журнала — записями проб (Б и
+В). Вызов модуля 6в-4 (канарейка на заглушку, `--logs`, пересоздание api, `--journal`; L279) —
+здесь, заглушка — подставная, `curl` трёх `up` ядра отвечает, как она; сам модуль — в
+`test_stack_oracle_logs.py`. Тесты третьего `up` — смены пароля роли сервиса — в
+`test_stack_oracle_up_password.py`. Прогон — в CI."""
 
 from __future__ import annotations
 
@@ -22,10 +25,13 @@ import dbtools
 import deploy_records as rec
 import params_sample
 import pytest
+import test_deploy_canary as canary
 import test_deploy_check_live as live_check
+import test_deploy_logs as journal
 import test_deploy_verify as sure
-from deploy_fakes import compose_file, inspected, make_ctx, tool
+from deploy_fakes import CURL_OK, compose_file, inspected, make_ctx, tool
 from test_deploy_check_live import load_helper
+from test_deploy_history import deployed, refused, seed
 from test_deploy_raise import stack_ctx
 from test_deploy_up import TAGGED
 
@@ -34,6 +40,15 @@ compose_mod = importlib.import_module("stack_oracle_compose")
 #: Модуль шага — грузится в фикстуре: до кода тесты краснеют на утверждении, а не на импорте
 #: при сборе (L199).
 STEP = dbtools.ROOT / "scripts" / "stack_oracle_up.py"
+#: Ответы `curl` ядра трём `up` — как заглушки шага (A550): `"ok": true`; 401 с токеном в
+#: описании; заглушка снята — код 7.
+UNAUTHORIZED = '{"ok":false,"error_code":401,"description":"bot 123:a550"}\n401'
+CURLS = [(0, CURL_OK), (0, UNAUTHORIZED), (7, "")]
+#: Id api, пересозданного шагом после третьего `up` (A196).
+RENEWED = "c" * 64
+#: Строки `verify --logs` и `--journal` ответов машины (A195, A196): журналы после выката —
+#: journald 7 строк и журнал `up` 3; у api два Id.
+SCANNED, TWO_IDS = journal.CLEAN.format(n=10), journal.TWO_IDS.format(n=2)
 #: Копии worker репетиции — условное число файла сервера шага (`COPIES` сценария, A514 (7)): шаг
 #: судит их, как прочие; равенство числу сценария — тест ниже.
 COPIES = 2
@@ -92,18 +107,27 @@ DOWN = (
     "-v",
     "--remove-orphans",
 )
+#: Пересоздание api шагом (A196): тот же проект и файлы, что уборка; без сборки, с ожиданием.
+RECREATE = "--force-recreate"
+RENEW = (*DOWN[:-3], "up", "-d", "--no-build", "--wait", RECREATE, "api")
 LINE = (
-    "четыре up и пять verify репетиции: первый — копии нет, стек на наложении, api здоров, "
-    f"{VERIFIED}, verify — ок, дошли до api 3, снимок соседа с выката — пропало 0, новых 0; "
+    "четыре up и семь verify репетиции: первый — копии нет, стек на наложении, api здоров, "
+    f"{VERIFIED}, канарейка — доставлено, verify — ок, дошли до api 3, снимок соседа с выката — "
+    "пропало 0, новых 0, канарейка по записи — доставлено; "
     f"второй — Id {4 + COPIES} прежние, ревизия прежняя и в строке «выкат», копия 600 и PGDMP, "
-    "verify — ок; "
-    "третий — смена пароля роли сервиса: verify до up — красное окружение у api, db и копий "
-    "worker, check — пары сходятся, отказ только у меток образов репетиции, Id db, api и копий "
-    "worker новые, Id redis, web и migrate прежние, прежним адресом — 28P01, verify — ок; "
-    "четвёртый — разовый migrate: код 255, Id api прежний, ревизия ffffffffffff, копий 3, строка "
-    "«отказ», журнал migrate — строка ошибки, verify — красная ревизия; значений файла сервера, "
-    "прежней пары и имени соседа в выводе, истории и .deploy — 0"
+    "канарейка — токен не принят, verify — ок; заглушка: "
+    "запросов 2 того вида, снята; третий — смена пароля роли сервиса: verify до up — красное "
+    "окружение у api, db и копий worker, check — пары сходятся, отказ только у меток образов "
+    "репетиции, Id db, api и копий worker новые, Id redis, web и migrate прежние, прежним адресом "
+    f"— 28P01, канарейка — нет связи, verify — ок; verify --logs — {SCANNED}; api пересоздан, "
+    f"verify --journal — {TWO_IDS}; четвёртый — разовый migrate: код 255, Id api прежний, ревизия "
+    "ffffffffffff, копий 3, строка «отказ», журнал migrate — строка ошибки, verify — красная "
+    "ревизия, канарейка — запись прежнего выката; хранилище journald: постоянное — у всех 10 "
+    "сверок; значений файла сервера, прежней пары и имени соседа в выводе, истории и .deploy — 0"
 )
+#: Окружение трёх `up` — адрес подставной заглушки шага (A550); строки канарейки второго и третьего.
+STUBBED = {canary.STUB_ENV: canary.STUB}
+NO_TOKEN, NO_LINK = f"{canary.NOT_DELIVERED}токен не принят", f"{canary.NOT_DELIVERED}нет связи"
 
 
 def state(
@@ -112,16 +136,17 @@ def state(
     moved: tuple[str, ...] = (),
     missing: tuple[str, ...] = (),
     bare: tuple[str, ...] = (),
+    renewed: tuple[str, ...] = (),
 ) -> list[dict[str, Any]]:
     """Контейнеры стека после `up` — карты, как их видит `docker inspect`: имя, Id, состояние,
-    метки; `moved` — с новым Id, `missing` — контейнеров нет, у `bare` в метке файлов нет
-    наложения. migrate вышел с кодом 0, проверки здоровья у него нет — нет и ключа `Health`
-    (проба 6в-3б 2026-12-07T11:27:43Z)."""
+    метки; `moved` — с новым Id, `renewed` — с Id пересоздания шагом, `missing` — контейнеров нет,
+    у `bare` в метке файлов нет наложения. migrate вышел с кодом 0, проверки здоровья у него нет —
+    нет и ключа `Health` (проба 6в-3б 2026-12-07T11:27:43Z)."""
     found = []
     for name in (name for name in ALL if name not in missing):
         health = {"Health": {"Status": api if name == API else "healthy"}}
         status = {"Status": "running", **health} if name != MIGRATE else {"Status": "exited"}
-        ident = NEW if name in moved else IDS[name]
+        ident = RENEWED if name in renewed else NEW if name in moved else IDS[name]
         mark = files.split(",", maxsplit=1)[0] if name in bare else files
         labels = {"com.docker.compose.project": "ai-geo-audit", LABEL: mark}
         found.append(
@@ -134,10 +159,12 @@ def real_ups(tmp_path: Path) -> tuple[list[tuple[int, str]], list[str]]:
     """Четыре настоящих `up --rehearsal` ядра на подставной машине CI: первый — на чистой, второй и
     третий — на стеке первого (смена пароля для ядра — тот же повтор), четвёртый — на ревизии,
     которой нет в образе (запись пробы Б); после первого, второго и четвёртого — ответ `read`
-    настоящего помощника по корню копий ядра: после смены пароля шаг историю не читает."""
+    настоящего помощника по корню копий ядра: после смены пароля шаг историю не читает. Адрес
+    заглушки — в окружении, `curl` трёх `up` отвечает, как заглушка шага (A550)."""
     ups, reads = [], []
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("GITHUB_ACTIONS", "true")
+        patch.setenv(canary.STUB_ENV, canary.STUB)
         ctx = stack_ctx(tmp_path, patch)
         for label in TAGGED.values():
             ctx.runner.images[label] = (0, rec.repo_digests())
@@ -152,6 +179,8 @@ def real_ups(tmp_path: Path) -> tuple[list[tuple[int, str]], list[str]]:
             if at == 3:
                 failed = (255, rec.RUN_MIGRATE_UNKNOWN_OUT, rec.RUN_MIGRATE_UNKNOWN)
                 ctx.runner.answers["run migrate"] = failed
+            if at < len(CURLS):  # у четвёртого `up` канарейки нет: migrate отказал (A187)
+                ctx.runner.answers["curl"] = CURLS[at]
             ctx.out = io.StringIO()
             ups.append((tool.main(["up", rec.SHA, "--rehearsal"], ctx), ctx.out.getvalue()))
             with contextlib.redirect_stdout(io.StringIO()) as said:
@@ -163,11 +192,13 @@ def real_ups(tmp_path: Path) -> tuple[list[tuple[int, str]], list[str]]:
 
 @pytest.fixture(scope="module")
 def answers(tmp_path_factory: pytest.TempPathFactory) -> dict[str, tuple[int, str]]:
-    """Настоящие ответы ядра на подставной машине тестов сверки: `verify` после удачного выката;
-    пара роли сервиса правлена, контейнеры прежние — красное окружение у api, db и каждой копии
-    worker; голова образа другая — красная ревизия; `check` чистыми значениями после
-    `up --rehearsal` — пары сходятся, код 1 — отказ «образы»: в строках образов метки (прогон CI
-    закрытого репозитория 2026-12-07 — «check — код 1»)."""
+    """Настоящие ответы ядра на подставной машине тестов сверки: `verify` после удачного выката,
+    запись канарейки — «доставлено» (A549); пара роли сервиса правлена, контейнеры прежние —
+    красное окружение у api, db и каждой копии worker; голова образа другая, последняя строка
+    истории — «отказ» того же SHA — красная ревизия и «запись прежнего выката»; `--logs` и
+    `--journal` — журналы после выката, у api два Id (тесты журналов ядра); `check` чистыми
+    значениями после `up --rehearsal` — пары сходятся, код 1 — отказ «образы»: в строках образов
+    метки (прогон CI закрытого репозитория 2026-12-07 — «check — код 1»)."""
     found = {}
     with pytest.MonkeyPatch.context() as patch:
         for key in ("ок", "окружение", "ревизия"):
@@ -177,19 +208,50 @@ def answers(tmp_path_factory: pytest.TempPathFactory) -> dict[str, tuple[int, st
                 sure.edit_live(ctx, "db", "POSTGRES_APP_PASSWORD", "stale")
                 for copy in range(1, params_sample.ONE.parallel_default + 1):
                     sure.edit_live(ctx, "worker", "DATABASE_URL", "stale", copy=copy)
-            elif key == "ревизия":
+            else:
+                canary.put(ctx, canary.sent())
+            if key == "ревизия":
                 sure.other_head(ctx)
+                seed(ctx, deployed(rec.SHA), refused(rec.SHA))
             ctx.out = io.StringIO()
             found[key] = (tool.main(["verify"], ctx), ctx.out.getvalue())
+        for flag in ("--logs", "--journal"):
+            ctx = journal.after_up(tmp_path_factory.mktemp("logs"), patch)
+            ctx.runner.journal.append(journal.said("api", journal.good(), generation=1))
+            ctx.out = io.StringIO()
+            found[flag] = (tool.main(["verify", flag], ctx), ctx.out.getvalue())
     clean = (live_check.CLEAN_PORT, live_check.CLEAN_SUBNET)
     found["check"] = live_check.real_check(tmp_path_factory.mktemp("check"), *clean, images=LABELS)
     return found
 
 
+class FakeStub:
+    """Подставная заглушка канарейки шага (A550): адрес — `canary.STUB`; запросы — как у живой
+    после двух `up`; ответы снятия — по очереди из `lefts`, дальше — пусто. Подъём и снятия — в
+    `calls` машины."""
+
+    def __init__(self, calls: list[tuple[str, ...]]) -> None:
+        self.calls, self.given = calls, tuple[str, ...]()
+        self.asked: list[list[str]] = [[], []]
+        self.lefts: list[list[str]] = []
+
+    def made(self, *given: str) -> FakeStub:
+        self.given = given
+        return self
+
+    def start(self) -> dict[str, str]:
+        self.calls.append(("stub", "start"))
+        return dict(STUBBED)
+
+    def close(self) -> list[str]:
+        self.calls.append(("stub", "close"))
+        return self.lefts.pop(0) if self.lefts else []
+
+
 class Machine:
-    """Подставные `docker` прогона и `sudo` шага: ответы — по ходу четырёх `up` и пяти `verify`;
-    команды — в `calls`, команды от root с окружением — в `rooted`, окружение `docker exec` — в
-    `exec_env`."""
+    """Подставные `docker` прогона, `sudo` шага и заглушка канарейки: ответы — по ходу четырёх
+    `up` и семи `verify`; команды — в `calls`, команды от root с окружением — в `rooted`, окружение
+    `docker exec` — в `exec_env`."""
 
     def __init__(
         self, ups: list[tuple[int, str]], reads: list[str], answers: dict[str, tuple[int, str]]
@@ -203,14 +265,23 @@ class Machine:
         self.ups, self.reads, self.served = list(ups), list(reads), list[tuple[int, str, str]]()
         #: stderr каждого `up` по порядку: у путей ядра без строки «итог» он не пуст.
         self.errs = ["", "", "", ""]
-        self.states = [state(), state(), state(), state(moved=MOVED), state(moved=(API,))]
+        self.states = [state(), state(), state(), state(moved=MOVED), state(renewed=(API,))]
+        #: Контейнеры после пересоздания api шагом — у `inspect` его Id (A196).
+        self.recreated = state(moved=MOVED, renewed=(API,))
         self.queries = ["0003", "0003", "UPDATE 1", FAKE]
         sure_ok = answers["ок"]
         self.verifies = [sure_ok, sure_ok, answers["окружение"], sure_ok, answers["ревизия"]]
+        #: `verify --logs` и `verify --journal` после третьего `up` (6в-4).
+        self.flagged = {flag: answers[flag] for flag in ("--logs", "--journal")}
         self.login = f"{INVALID}\n"
-        #: `volume ls -q`: в начале шага, после `down -v` — остался безымянный том, после снятия.
-        self.volumes = [[ORACLE_VOLUME], [ORACLE_VOLUME, LEFT], [ORACLE_VOLUME]]
-        self.answers = dict.fromkeys(("roots", "owner", "clean", "down"), (0, ""))
+        #: Тома машины (проба В): том стека прогона — до шага; `up` заводит безымянный том redis без
+        #: метки проекта — `down -v` его не снимает; `volume rm` снимает названный, кроме `stuck`;
+        #: пересоздание api добавляет `fresh`. `network ls -q` — пусто.
+        self.volumes, self.stuck, self.fresh = {ORACLE_VOLUME}, set[str](), set[str]()
+        #: Коды `volume ls` по очереди — до шага, два у пересоздания api, два у уборки; дальше 0.
+        self.listings: list[int] = []
+        self.stub = FakeStub(self.calls)
+        self.answers = dict.fromkeys(("roots", "owner", "clean", "down", "recreate"), (0, ""))
         self.answers |= {"env-init": (0, "создано: 11\n"), "put-secret": (0, "внесено: 7\n")}
         self.answers |= {"leaks": (0, "0\n"), "journalctl": (0, rec.JOURNAL_MIGRATE)}
         self.answers |= {"mask": (0, ""), "check": answers["check"], "pair": (0, json.dumps(PRIOR))}
@@ -218,7 +289,8 @@ class Machine:
     def __call__(self, *args: str, limit: str, check: bool = True, **kw: Any) -> str:
         self.calls.append(("docker", *args))
         if args[0] == "inspect":  # как docker: строки названных, что есть и прошли шаблон шага
-            items = {item["Name"][1:]: item for item in self.states.pop(0)}
+            found = self.recreated if args[2] == "{{.Id}}" else self.states.pop(0)
+            items = {item["Name"][1:]: item for item in found}
             rows = {name: inspected(args[2], items[name]) for name in args[3:] if name in items}
             lost = [name for name in args[3:] if rows.get(name) is None]
             if check and lost:  # обёртка docker оракула: код не 0 — красное хвостом stderr
@@ -231,7 +303,12 @@ class Machine:
         if args[0] == "exec":
             return self.queries.pop(0) + "\n"
         if args[:2] == ("volume", "ls"):
-            return "".join(f"{name}\n" for name in (self.volumes.pop(0) if self.volumes else []))
+            code = self.listings.pop(0) if self.listings else 0
+            if code and check:  # как обёртка docker оракула: код не 0 — красное хвостом stderr
+                raise compose_mod.StepError(f"docker volume — код {code}: x")
+            return "" if code else "".join(f"{name}\n" for name in sorted(self.volumes))
+        if args[:2] == ("volume", "rm"):
+            self.volumes -= set(args[2:]) - self.stuck
         return ""
 
     def sudo(
@@ -251,12 +328,14 @@ class Machine:
                 shown = shown.replace(value, "<значение>")
             return subprocess.CompletedProcess(list(argv), code, shown, "")
         if argv[1] == "up":
+            self.volumes.add(LEFT)
             code, out = self.ups.pop(0)
             err = self.errs.pop(0)
             self.served.append((code, out, err))
             return subprocess.CompletedProcess(list(argv), code, out, err)
         if argv[1] == "verify":
-            code, out = self.verifies.pop(0)
+            flag = argv[2]
+            code, out = self.flagged[flag] if flag in self.flagged else self.verifies.pop(0)
             self.served.append((code, out, ""))
             return subprocess.CompletedProcess(list(argv), code, out, "")
         if argv[1] == "read" and "read" not in self.answers:
@@ -267,11 +346,21 @@ class Machine:
     def root(self, *argv: str, env: dict[str, str] | None = None, **_kw: Any) -> Any:
         self.calls.append(("root", *argv))
         self.rooted.append((argv, dict(env or {})))
-        code, out = self.answers["journalctl" if argv[0] == "journalctl" else "down"]
+        key = "recreate" if RECREATE in argv else "down"
+        self.volumes |= self.fresh if key == "recreate" else set()
+        code, out = self.answers["journalctl" if argv[0] == "journalctl" else key]
         return subprocess.CompletedProcess(list(argv), code, out, "")
 
     def modes(self) -> list[str]:
         return [call[2] for call in self.calls if call[0] == "sudo"]
+
+    def order(self) -> list[str]:
+        """Режимы `sudo`, подъём и снятия заглушки и пересоздание api — по порядку."""
+        kept = [call for call in self.calls if call[0] in ("sudo", "stub") or RECREATE in call]
+        return [
+            call[2] if call[0] == "sudo" else call[1] if call[0] == "stub" else "recreate"
+            for call in kept
+        ]
 
 
 def sudos(machine: Machine) -> list[tuple[str, ...]]:
@@ -309,28 +398,36 @@ def machine(tmp_path: Path, answers: dict[str, tuple[int, str]]) -> Machine:
 
 
 def live(step: ModuleType | None, monkeypatch: pytest.MonkeyPatch, machine: Machine) -> str:
+    """Шаг на подставной машине: `sudo` и `root` шага и модуля 6в-4, его заглушка канарейки."""
     assert step is not None, STEP
     monkeypatch.setattr(step, "sudo", machine.sudo)
     monkeypatch.setattr(step, "root", machine.root)
+    monkeypatch.setattr(step, "Stub", machine.stub.made, raising=False)  # до кода 6в-4 — нет
+    if (logs := sys.modules.get("stack_oracle_logs")) is not None:
+        monkeypatch.setattr(logs, "root", machine.root)
     run = SimpleNamespace(name=NAME, image=f"{NAME}-backend:oracle", docker=machine)
     run.facts = {"slot": (PORT, SUBNET)}
     result: str = step.step_live_up(run, tool)
     return result
 
 
-def test_a401_a188_a194_a190_four_rehearsals_and_five_verifies_in_order(
+def test_a401_a188_a194_a190_a550_four_rehearsals_and_seven_verifies_in_order(
     step: ModuleType | None, monkeypatch: pytest.MonkeyPatch, machine: Machine
 ) -> None:
-    """A401, A188, A194, A190: метки образов прогона, корни, `env-init`, файл владельца; `up` и
-    `verify` — первый и второй с чтением истории; правка пары, `verify` до третьего `up`, `check`,
-    третий `up`, вход прежним адресом, `verify`; ревизия ставится до четвёртого, чтение и `verify`
-    после него; поиск значений — по выводу всех команд, и в stderr `up`; уборка — `down -v` на
-    обоих файлах. Значения — окружением, в аргументах — режимы, пути, имена и метки (A183)."""
+    """A401, A188, A194, A190, A550: метки образов прогона, корни, `env-init`, файл владельца;
+    заглушка канарейки — до первого `up`, снята после второго, её адрес — окружением трёх `up`,
+    токен и чат — те, что в файле владельца; `up` и `verify` — первый и второй с чтением истории;
+    правка пары, `verify` до третьего `up`, `check`, третий `up`, вход прежним адресом, `verify`;
+    `verify --logs`, пересоздание api, `verify --journal`; ревизия ставится до четвёртого, чтение и
+    `verify` после него; поиск значений — по выводу всех команд, и в stderr `up`; снятие заглушки и
+    уборка — `down -v` на обоих файлах; строка о хранилище journald — у всех десяти сверок (A548).
+    Значения — окружением, в аргументах — режимы, пути, имена и метки (A183)."""
     machine.errs[1] = f"{SUDO_WARNING}\n"
     assert live(step, monkeypatch, machine) == LINE
     first, password = ["up", "read", "verify"], ["pair", "verify", "check", "up", "verify"]
-    ups = [*first, *first, *password, *first]
-    assert machine.modes() == ["roots", "env-init", "owner", "put-secret", *ups, "leaks", "clean"]
+    middle = [*first, *first, "close", *password, "verify", "recreate", "verify", *first]
+    head = ["roots", "env-init", "owner", "put-secret", "start"]
+    assert machine.order() == [*head, *middle, "leaks", "close", "clean"]
     tags = [call[3:] for call in machine.calls if call[1:3] == ("image", "tag")]
     sources = (f"{NAME}-backend:oracle", f"{NAME}-web:oracle")
     assert tags == list(zip(sources, TAGGED.values(), strict=True))
@@ -338,20 +435,26 @@ def test_a401_a188_a194_a190_four_rehearsals_and_five_verifies_in_order(
     queries = [call[-1] for call in machine.calls if call[1:3] == ("exec", "ai-geo-audit-db-1")]
     assert [query.rsplit('"', 2)[1] for query in queries][2] == PLANT
     values = [str(CLEAN_PORT), CLEAN_SUBNET, f"http://127.0.0.1:{PORT}/", "example.test"]
-    values += PRIOR.values()
+    values += [*PRIOR.values(), canary.STUB]
     assert not [arg for call in machine.calls for arg in call if any(v in arg for v in values)]
     owner = next(env for argv, env in machine.rooted if argv[1:2] == ("owner",))
     assert (owner["WEB_PORT"], owner["NEIGHBOR_HEALTH_URLS"]) == (str(CLEAN_PORT), values[2])
+    bot = (owner["ALERT_TELEGRAM_BOT_TOKEN"], owner["ALERT_TELEGRAM_CHAT_ID"], rec.SHA)
+    assert machine.stub.given == bot
+    images = {"BACKEND_IMAGE": TAGGED["backend"], "WEB_IMAGE": TAGGED["web"]}
+    renew = next((argv, env) for argv, env in machine.rooted if RECREATE in argv)
     down = next((argv, env) for argv, env in machine.rooted if "down" in argv)
-    assert down == (DOWN, {"BACKEND_IMAGE": TAGGED["backend"], "WEB_IMAGE": TAGGED["web"]})
+    assert (renew, down) == ((RENEW, images), (DOWN, images))
     removed = [call for call in machine.calls if call[1:3] == ("volume", "rm")]
     assert removed == [("docker", "volume", "rm", LEFT)]
     given = list(zip(sudos(machine), machine.given, strict=True))
     ups = [(call[2:], limit) for call, (limit, _data) in given if call[2] == "up"]
     assert ups == [(("up", "--rehearsal", rec.SHA), 1200)] * 4
-    assert [call[2:] for call, _given in given if call[2] == "verify"] == [
-        ("verify", "--rehearsal")
-    ] * 5
+    assert [env for argv, env in machine.rooted if argv[1:2] == ("up",)] == [STUBBED] * 3 + [{}]
+    plain = ("verify", "--rehearsal")
+    flagged = [("verify", flag, "--rehearsal") for flag in ("--logs", "--journal")]
+    verifies = [call[2:] for call, _given in given if call[2] == "verify"]
+    assert verifies == [plain] * 4 + flagged + [plain]
     data = machine.given[machine.modes().index("leaks")][1] or ""
     assert all(out + err in data for _code, out, err in real_outs(machine))
     assert SUDO_WARNING in data and machine.answers["check"][1] in data
@@ -397,13 +500,17 @@ def put(field: str, at: int, value: Any) -> Callable[[Machine], None]:
     return lambda machine: getattr(machine, field).__setitem__(at, value)
 
 
-def spoil_verify(at: int, old: str, new: str, code: int | None = None) -> Callable[[Machine], None]:
-    """Вывод `verify` с номером `at` — с заменой строки и, если задан, с другим кодом."""
+def spoil_verify(
+    at: int | str, old: str, new: str, code: int | None = None
+) -> Callable[[Machine], None]:
+    """Вывод `verify` с номером `at` или с флагом `at` (`--logs`, `--journal`) — с заменой строки
+    и, если задан, с другим кодом."""
 
     def change(machine: Machine) -> None:
-        was, out = machine.verifies[at]
+        outs: Any = machine.flagged if isinstance(at, str) else machine.verifies
+        was, out = outs[at]
         assert old in out
-        machine.verifies[at] = (was if code is None else code, out.replace(old, new))
+        outs[at] = (was if code is None else code, out.replace(old, new))
 
     return change
 
@@ -420,6 +527,14 @@ def revise(at: int, row: int, value: str) -> Callable[[Machine], None]:
 
 SNAP = f"снимок соседа с выката: {sure.SAME}"
 NO_SNAP = "первый up: verify: нет «снимок соседа с выката: … пропало 0, новых 0»"
+#: Строки о хранилище journald нет или она не того вида — у одной из сверок шага (A548).
+NOT_STORED = "хранилище journald: без строки того вида — 1"
+
+
+def first_unlike(machine: Machine) -> None:
+    """Запрос 1 к заглушке не того вида: она отвечает 400, первый `up` красный раньше `removed`."""
+    machine.stub.asked = [["text"]]
+    spoil_text(0, canary.DELIVERED, f"{canary.NOT_DELIVERED}ответ 400 без ok")(machine)
 
 
 REDS = [
@@ -427,6 +542,8 @@ REDS = [
     (spoil_text(0, FIRST, "копия базы: x"), f"первый up: нет «{FIRST}»"),
     (spoil_text(0, VERIFIED, "сверено строк: 8, красных: 0"), f"первый up: нет «{VERIFIED}»"),
     (spoil_text(1, VERIFIED, "сверено строк: 9, красных: 1"), f"второй up: нет «{VERIFIED}»"),
+    (spoil_text(0, canary.DELIVERED, canary.SKIP), f"первый up: нет «{canary.DELIVERED}»"),
+    (spoil_text(1, NO_TOKEN, canary.DELIVERED), f"второй up: нет «{NO_TOKEN}»"),
     (
         put("states", 0, state(files=FILES.split(",", maxsplit=1)[0])),
         "первый up: " + "; ".join(f"{name}: не на наложении" for name in NAMES),
@@ -471,6 +588,46 @@ REDS = [
     (spoil_verify(0, SNAP, SNAP.replace("перезапусков 0", "перезапусков 2")), NO_SNAP),
     (spoil_verify(0, SNAP, SNAP.replace(f"общих {sure.SHARED}", "общих 0")), NO_SNAP),
     (
+        spoil_verify(0, canary.CURRENT, canary.NO_RECORD),
+        f"первый up: verify: нет «канарейка: доставлено — выкат {rec.SHA[:12]}, …»",
+    ),
+    (
+        lambda machine: setattr(machine.stub, "asked", [["text"], []]),
+        "заглушка канарейки: запрос 1 — не тот: text",
+    ),
+    (
+        lambda machine: machine.stub.lefts.append(["порт принимает"]),
+        "заглушка канарейки: порт принимает",
+    ),
+    (
+        first_unlike,
+        f"первый up: нет «{canary.DELIVERED}»; заглушка канарейки: запрос 1 — не тот: text",
+    ),
+    (
+        spoil_verify("--logs", SCANNED, journal.CLEAN.format(n=0)),
+        "verify --logs: нет «журналы: строк просмотрено N, совпадений 0» с N > 0",
+    ),
+    (
+        spoil_verify("--logs", SCANNED, f"{SCANNED}\nT {journal.NOT_READ.format(k=1)}"),
+        "verify --logs: есть «строк журнала не прочитано»",
+    ),
+    (
+        lambda machine: machine.answers.__setitem__("recreate", (1, "")),
+        "пересоздание api: код 1",
+    ),
+    (lambda machine: machine.fresh.add(f"{NAME}_extra"), "пересоздание api: новых томов 1"),
+    (
+        lambda machine: setattr(machine, "recreated", state(moved=MOVED)),
+        "пересоздание api: Id api прежний",
+    ),
+    (
+        spoil_verify("--journal", TWO_IDS, journal.ONE_ID),
+        "verify --journal: нет «журнал api: Id прежний и новый — N» с N от 2",
+    ),
+    (spoil_text(0, journal.PERSISTENT, "хранилище journald: x"), NOT_STORED),
+    (spoil_verify("--journal", journal.PERSISTENT, ""), NOT_STORED),
+    (spoil_verify(4, "красных: 1", "x"), "хранилище journald: сверок 9, а не 10"),
+    (
         put("states", 1, state(missing=(DB,))),
         "второй up: ai-geo-audit-db-1: нет контейнера",
     ),
@@ -510,7 +667,7 @@ REDS = [
         "четвёртый up: ai-geo-audit-api-1: нет контейнера",
     ),
     (put("states", 4, state()), "четвёртый up: Id api сменился"),
-    (put("states", 4, state(api="unhealthy", moved=(API,))), "четвёртый up: api не здоров"),
+    (put("states", 4, state(api="unhealthy", renewed=(API,))), "четвёртый up: api не здоров"),
     (put("queries", 3, "0003"), "четвёртый up: ревизия — не выдуманная"),
     (
         spoil_read(2, lambda found: found["copies"].pop()),
@@ -538,7 +695,12 @@ REDS = [
     ),
     (
         lambda machine: machine.verifies.__setitem__(4, machine.verifies[3]),
-        "четвёртый up: verify — код 0, не красная ревизия; итог: ок",
+        "четвёртый up: verify — код 0, не красная ревизия; итог: ок; нет «канарейка: запись "
+        f"прежнего выката {rec.SHA[:12]}, …»",
+    ),
+    (
+        spoil_verify(4, canary.PRIOR, canary.CURRENT),
+        f"четвёртый up: нет «канарейка: запись прежнего выката {rec.SHA[:12]}, …»",
     ),
     (
         spoil_verify(4, "красная: ревизия", "красная: окружение"),
@@ -565,24 +727,28 @@ def test_a401_a188_a194_a190_red_on_each_judged_line_and_teardown_runs(
     spoil: Callable[[Machine], None],
     why: str,
 ) -> None:
-    """План, «шаг красный, если»: каждое расхождение — красное словами, без значений; уборка —
-    и на красном."""
+    """План, «шаг красный, если»: каждое расхождение — красное словами, без значений; снятие
+    заглушки и уборка — и на красном."""
     assert step is not None, STEP
     spoil(machine)
     with pytest.raises(compose_mod.StepError) as red:
         live(step, monkeypatch, machine)
     assert str(red.value) == why
-    assert machine.modes()[-1] == "clean"
+    assert (machine.modes()[-1], ("stub", "close") in machine.calls) == ("clean", True)
 
 
 @pytest.mark.parametrize(
     ("spoil", "why"),
     [
-        (put("volumes", 2, [ORACLE_VOLUME, LEFT]), "уборка: не снято — тома"),
+        (lambda machine: machine.stuck.add(LEFT), "уборка: не снято — тома"),
         (lambda machine: machine.answers.__setitem__("down", (1, "")), "уборка: не снято — стек"),
         (lambda machine: machine.answers.__setitem__("clean", (2, "")), "уборка: не снято — корни"),
+        (
+            lambda machine: machine.stub.lefts.extend([[], ["поток жив"]]),
+            "уборка: не снято — заглушка — поток жив",
+        ),
     ],
-    ids=["тома", "стек", "корни"],
+    ids=["тома", "стек", "корни", "заглушка"],
 )
 def test_a401_teardown_left_behind_is_red(
     step: ModuleType | None,

@@ -242,14 +242,24 @@ async def test_a1059_non_ascii_key_named_without_its_signs(google: Google) -> No
     ids=["tail-cr", "tail-lf", "tail-tab", "lead-space", "tail-space", "nul-inside", "tail-del"],
 )
 async def test_a1059_key_with_space_or_control_sign_refused(google: Google, key: str) -> None:
-    """A1059: ключ с пробелом или управляющим знаком — отказ словами до запроса: заголовок такой
-    ключ отверг бы текстом со значением, где маска ключа его уже не узнаёт."""
+    """A1059: ключ с пробелом или управляющим знаком — отказ словами до запроса, без знаков ключа:
+    отказ заголовка нёс бы значение в записи, которую маска журнала не узнаёт (вывод по исходникам
+    h11)."""
     with pytest.raises(ValueError) as caught:
         await measured(key=key)
     why = "ключ PageSpeed с пробелом или управляющим знаком — заголовок его не примет"
     assert str(caught.value) == why
     assert "test-label" not in str(caught.value)
     assert google.requests == []
+
+
+async def test_key_with_edge_visible_signs_goes_as_header(google: Google) -> None:
+    """Без номера: крайние видимые знаки ASCII — «!» и «~» — ключ не портят: запрос один, ключ —
+    заголовком как есть."""
+    key = "!" + K + "~"
+    await measured(key=key)
+    (request,) = google.requests
+    assert request.headers["X-Goog-Api-Key"] == key
 
 
 async def test_undecodable_body_is_other_without_retry(google: Google) -> None:

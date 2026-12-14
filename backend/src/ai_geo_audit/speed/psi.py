@@ -85,8 +85,9 @@ def _too_big() -> str:
 
 def _check(url: str, key: str, strategy: str) -> None:
     """Вход замера: абсолютный `http` или `https` без имени и пароля, до `MAX_URL_BYTES` байт,
-    без NUL; стратегия — из `STRATEGIES`; ключ — непустой, только ASCII: иное заголовок не
-    примет. Знаков ключа в тексте отказа нет."""
+    без NUL; стратегия — из `STRATEGIES`; ключ — непустой, только видимые знаки ASCII, без
+    пробелов: иное заголовок не примет (вывод по исходникам h11: его отказ несёт значение в записи,
+    где маска ключа его не узнаёт). Знаков ключа в тексте отказа нет."""
     if why := _url_problem(url):
         raise ValueError(why)
     if strategy not in STRATEGIES:
@@ -95,6 +96,10 @@ def _check(url: str, key: str, strategy: str) -> None:
         raise ValueError("ключ PageSpeed пустой — без ключа замера нет")
     if not key.isascii():
         raise ValueError("ключ PageSpeed со знаком вне ASCII — заголовок его не примет")
+    if not all("!" <= sign <= "~" for sign in key):
+        raise ValueError(
+            "ключ PageSpeed с пробелом или управляющим знаком — заголовок его не примет"
+        )
 
 
 def _url_problem(url: str) -> str:

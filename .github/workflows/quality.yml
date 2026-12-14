@@ -393,7 +393,7 @@ jobs:
   mutation-shard:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 50            # бюджет 2400 с, самопроверка 240 с и установка окружения
+    timeout-minutes: 40
     strategy:
       fail-fast: false            # упавшая доля не снимает соседей: сумма назовёт её сама
       matrix:
@@ -447,11 +447,7 @@ jobs:
           LINT_PY_SRC: backend/src
           MUTATION_SHARD: ${{ matrix.shard }}/4
           MUTATION_WORKERS: "4"
-          BUDGET_SEC: "2400"
-          # Самопроверка доли — свой предел, как у TS-половины: доля 2 запроса №7 (audit_params и
-          # frontier, 621 мутант) уложила мутантов, а самопроверка не уложилась в 120 с умолчания
-          # канона; перезапуск исчерпал 1800 с (прогон 49306972059, решение ведущей 2026-12-14).
-          MUTATION_RECHECK_SEC: "240"
+          BUDGET_SEC: "1800"
         run: bash scripts/lint/check_mutation_gate.sh
 
       # Только на зелёном шаге доли: доля, не давшая счёта, артефакта не оставляет — сумма её назовёт.

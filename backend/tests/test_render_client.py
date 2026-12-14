@@ -28,8 +28,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
-from ai_geo_audit.render import client, peer, protocol
 from hang_guard import WATCH, no_hang
+
+from ai_geo_audit.render import client, peer, protocol
 
 LIMITS = protocol.Limits(first=256, frame=64 * 1024, messages=8)
 UID = os.getuid()

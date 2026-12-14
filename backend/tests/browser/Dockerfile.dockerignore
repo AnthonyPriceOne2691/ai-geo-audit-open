@@ -1,0 +1,9 @@
+# Белый список контекста образа тестов chromium: замок, три файла тестов и стражи прогона.
+*
+!backend/pyproject.toml
+!backend/uv.lock
+!backend/tests/test_render_service.py
+!backend/tests/hang_guard.py
+!backend/tests/sandbox_flags.py
+!scripts/lint/run_sentinels.py
+!scripts/lint/sentinels_taps.py

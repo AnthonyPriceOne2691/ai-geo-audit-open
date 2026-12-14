@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from ai_geo_audit.config._base import Settings
-from ai_geo_audit.config.audit_params import AuditSettings, NotSetError, need
+from ai_geo_audit.config.audit_params import AuditSettings, NotSetError, need, protocol_limits
 from ai_geo_audit.config.domains import (
     AccessSettings,
     AlertSettings,
@@ -18,6 +18,7 @@ from ai_geo_audit.config.domains import (
     StorageSettings,
     WorkerSettings,
 )
+from ai_geo_audit.config.render_limits import RenderSettings
 
 app = AppSettings()
 storage = StorageSettings()
@@ -29,6 +30,7 @@ alerts = AlertSettings()
 crawl = CrawlSettings()
 worker = WorkerSettings()
 audit = AuditSettings()
+render = RenderSettings()
 
 DOMAINS: tuple[type[Settings], ...] = (
     AppSettings,
@@ -41,6 +43,7 @@ DOMAINS: tuple[type[Settings], ...] = (
     CrawlSettings,
     WorkerSettings,
     AuditSettings,
+    RenderSettings,
 )
 
 
@@ -60,6 +63,7 @@ __all__ = [
     "KeySettings",
     "LogSettings",
     "NotSetError",
+    "RenderSettings",
     "Settings",
     "StorageSettings",
     "WorkerSettings",
@@ -73,6 +77,8 @@ __all__ = [
     "keys",
     "logs",
     "need",
+    "protocol_limits",
+    "render",
     "storage",
     "worker",
 ]

@@ -1,0 +1,11 @@
+# Белый список контекста образа browser: закрыто всё, открыты замок, код службы и профиль seccomp.
+*
+!backend/pyproject.toml
+!backend/uv.lock
+!backend/src/ai_geo_audit/__init__.py
+!backend/src/ai_geo_audit/render/
+!deploy/browser/seccomp.json
+# После открытия — снова закрыто на любой глубине: окружение и кэш Python.
+**/.env*
+**/__pycache__
+**/*.py[cod]

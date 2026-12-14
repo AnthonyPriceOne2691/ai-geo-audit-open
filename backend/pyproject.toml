@@ -39,6 +39,17 @@ dev = [
     "types-pyyaml==6.0.12.20261103",
     "vulture==2.16",
 ]
+# Служба browser (Ч4.7а): Playwright для Python — слово владельца 2026-12-14, путь (А);
+# Chromium — пакет Debian, не сборка Playwright. В образ backend группа не едет.
+browser = [
+    "playwright==1.65.2",
+]
+# Тесты `chromium` в контейнере образа browser (Ч4.7а1, `deploy/browser/Dockerfile.test`): pytest
+# и pytest-asyncio — те же пакеты и версии замка, что в группе dev.
+browser-test = [
+    "pytest>=8.3,<10",
+    "pytest-asyncio>=1,<2",
+]
 
 [tool.uv]
 # Правило 14 суток — нижняя граница возраста пакета: отсечка — момент обновления uv.lock минус
@@ -280,6 +291,10 @@ follow_imports = "silent"
 # каталога именно поэтому (§3.7). Свой пакет подставь вместо `app`.
 [tool.mutmut]
 source_paths = ["src"]
+# Порчи судит набор без метки `chromium`, как джоба `tests`: тесты с настоящим Chromium идут
+# джобой `browser` в образе службы, а на машине порч Playwright нет — они падали бы словами, и
+# сбор статистики mutmut не прошёл бы. Аргументы mutmut 3.8 добавляет к каждому своему pytest.
+pytest_add_cli_args = ["-m", "not chromium"]
 
 # --- coverage: покрытие src и миграций, ревизии — подпроцессом alembic ------------
 # Своё, не фрагмент канона (A107, A108): подпроцесс меряет `patch`, ветки под `run_sync`

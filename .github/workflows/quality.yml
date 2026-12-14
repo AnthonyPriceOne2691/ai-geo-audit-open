@@ -364,10 +364,11 @@ jobs:
 
       # Набор — один раз: покрытие src и migrations снимается здесь же, отчёт привязан к коммиту.
       # Итог «собрано N, прошло N, пропущено 0» печатает conftest; пропуск — красное (A106, A107).
+      # Метку `chromium` набор снимает явно: эти тесты идут джобой `browser` в образе службы.
       - name: Тесты с покрытием
         working-directory: backend
         run: |
-          uv run --no-sync pytest --cov --cov-report=json:coverage.json
+          uv run --no-sync pytest -m "not chromium" --cov --cov-report=json:coverage.json
           git rev-parse HEAD > coverage.json.head
 
       # Сквозные проверки §6.1: S3 — миграции с нуля, S1 — сервер на этой базе. S2 — сам шаг выше:
@@ -515,10 +516,38 @@ jobs:
           persist-credentials: false  # токен не остаётся в .git/config (A100)
       - name: Trivy 0.76.2 файлом выпуска (A124)
         run: python3 scripts/image_scan.py install --dir "$RUNNER_TEMP/trivy"
+      # Профиль seccomp службы browser — до сборки образов: без него образ browser не собирается.
+      - name: Профиль seccomp службы browser (К6)
+        run: bash deploy/browser/seccomp.sh "$RUNNER_TEMP/seccomp-source.json"
       - name: Канарейка и скан образов (A125, A126, A128)
         run: python3 scripts/image_scan.py run --work "$RUNNER_TEMP/scan" --trivy "$RUNNER_TEMP/trivy/trivy"
       - name: Опись CycloneDX (A127)
         run: python3 scripts/image_scan.py sbom --work "$RUNNER_TEMP/scan" --trivy "$RUNNER_TEMP/trivy/trivy"
+
+  # Тесты `chromium` (Ч4.7а1) — в контейнере образа службы browser: chromium Debian и Playwright
+  # замка, профиль seccomp службы, без прав, `--network none`, без базы (`--noconftest`) — так, как
+  # служба живёт в бою. Своей джобой параллельно `tests`: длину цикла держит самая долгая джоба.
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false  # токен не остаётся в .git/config (A100)
+      - name: Профиль seccomp службы browser (К6)
+        run: bash deploy/browser/seccomp.sh "$RUNNER_TEMP/seccomp-source.json"
+      - name: Образ службы и образ тестов
+        run: |
+          docker build -t ai-geo-audit-browser:ci -f deploy/browser/Dockerfile .
+          docker build -t ai-geo-audit-browser-test:ci --build-arg BROWSER_IMAGE=ai-geo-audit-browser:ci \
+            -f backend/tests/browser/Dockerfile .
+      - name: Тесты chromium (A1434, A1435)
+        run: |
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
+            --security-opt seccomp=deploy/browser/seccomp.json --read-only \
+            --tmpfs /tmp:rw,size=512m --shm-size 512m --pids-limit 512 --init \
+            ai-geo-audit-browser-test:ci python -m pytest -p no:cacheprovider --noconftest -m chromium \
+            tests/test_render_service.py
 
   # Цепочка фронта — своей джобой вместо шагов §8.3 в gates (адаптация, scripts/lint/adapted.json):
   # идёт параллельно, обязательная проверка `frontend` отвечает на каждом запросе (В1б, A381).

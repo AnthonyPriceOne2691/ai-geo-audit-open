@@ -19,6 +19,7 @@ from pydantic_settings import SettingsConfigDict
 
 from ai_geo_audit.config._base import Settings
 from ai_geo_audit.config.domains import CrawlSettings
+from ai_geo_audit.config.render_limits import RenderSettings
 
 #: Целое больше нуля — только ASCII-цифры: `int()` взял бы и знак, и подчёркивание, и цифры других
 #: письменностей.
@@ -121,6 +122,8 @@ _READ: dict[str, Callable[[str], int | tuple[int, ...]]] = {
     "parallel_max": number,
     "parallel_default": number,
 }
+#: Пределы протокола службы браузера (`RenderSettings`) — целые как есть.
+RenderField = Literal["first_frame_max_bytes", "frame_max_bytes", "messages_max"]
 NumberField = Literal[
     "page_limit_default",
     "priority_pages_max",
@@ -136,6 +139,8 @@ def need(settings: AuditSettings, field: Literal["page_limits"]) -> tuple[int, .
 def need(settings: AuditSettings, field: NumberField) -> int: ...
 @overload
 def need(settings: CrawlSettings, field: Literal["economy_pause_seconds"]) -> float: ...
+@overload
+def need(settings: RenderSettings, field: RenderField) -> int: ...
 def need(settings: Settings, field: str) -> object:
     """Значение ключа в момент вызова, разобранное; не задан — `NotSetError` «не задан `<ключ>`».
     Читатель зовёт `need` там, где значение нужно: модульных копий значений нет."""
@@ -145,3 +150,22 @@ def need(settings: Settings, field: str) -> object:
     if isinstance(settings, AuditSettings):
         return _READ[field](value)
     return value
+
+
+#: Поля пределов протокола службы браузера по порядку `render.protocol.Limits`.
+RENDER_FIELDS: tuple[RenderField, RenderField, RenderField] = (
+    "first_frame_max_bytes",
+    "frame_max_bytes",
+    "messages_max",
+)
+
+
+def protocol_limits(settings: RenderSettings) -> tuple[int, int, int]:
+    """Пределы протокола службы браузера — первый кадр, кадр, сообщений на отрисовку — атрибутами
+    настроек; незаданный — отказ `need` «не задан `<ключ>`» с именем ключа."""
+    values = (settings.first_frame_max_bytes, settings.frame_max_bytes, settings.messages_max)
+    first, frame, messages = (
+        need(settings, field) if value is None else value
+        for field, value in zip(RENDER_FIELDS, values, strict=True)
+    )
+    return first, frame, messages

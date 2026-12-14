@@ -52,11 +52,14 @@
 - `test_seccomp_browser.py::test_the_repo_pins_the_list_the_docker_tag_and_both_digests`
 - `test_seccomp_browser.py::test_the_list_holds_no_forbidden_call`
 - `test_seccomp_browser.py::test_the_apparmor_profile_is_the_default_plus_one_rule`
-- `test_ci_contract.py::test_the_tests_job_deselects_the_chromium_mark`
-- `test_ci_contract.py::test_the_chromium_mark_runs_in_its_own_step`
-- `test_ci_contract.py::test_the_chromium_mark_is_registered`
-- `test_ci_contract.py::test_marks_sound_forms_have_no_problems`
-- `test_ci_contract.py::test_marks_copies_are_red_and_named`
+- `test_ci_marks.py::test_the_tests_job_deselects_the_chromium_mark`
+- `test_ci_marks.py::test_the_chromium_mark_runs_in_its_own_step`
+- `test_ci_marks.py::test_the_chromium_mark_is_registered`
+- `test_ci_marks.py::test_marks_sound_forms_have_no_problems`
+- `test_ci_marks.py::test_marks_copies_are_red_and_named`
+- `test_ci_marks.py::test_mutation_runs_deselect_the_chromium_mark`
+  <!-- Контракт меток вынесен из `test_ci_contract.py` в свой файл: предел длины тестов 1000
+       строк (хук `file-length`); правила и копии — без правки. -->
 
 ## Смежное
 

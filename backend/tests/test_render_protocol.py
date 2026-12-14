@@ -24,10 +24,10 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 
 import pytest
-from ai_geo_audit.render import protocol
 from hang_guard import WATCH, no_hang
 
 from ai_geo_audit import config
+from ai_geo_audit.render import protocol
 
 #: Пределы теста: тело первого кадра — до 256 байт, прочих — до 4 КиБ, сообщений на отрисовку — 8.
 LIMITS = protocol.Limits(first=256, frame=4096, messages=8)

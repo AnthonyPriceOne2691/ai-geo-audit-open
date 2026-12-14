@@ -37,9 +37,10 @@ from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
 import pytest
-from ai_geo_audit.render import client, peer, protocol, service
 from hang_guard import WATCH, no_hang
 from sandbox_flags import SANDBOX_OFF
+
+from ai_geo_audit.render import client, peer, protocol, service
 
 LIMITS = protocol.Limits(first=512, frame=8 * 1024 * 1024, messages=64)
 UID = os.getuid()

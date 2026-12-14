@@ -631,6 +631,30 @@ def test_the_service_takes_the_key_from_one_name() -> None:
     assert service.KEY_ENV == "RENDER_GENERATION_KEY"
 
 
+def test_the_volume_is_swept_at_start_and_a_folder_stays(
+    sock: Path, rundir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Том сокета на старте службы: прежний файл и ссылка на файл вне тома сняты, цель ссылки
+    цела; каталог в томе остаётся, его имя — в журнале; служба слушает. Каталог в томе старт не
+    роняет: иначе пересозданная служба падала бы так же до ручной чистки тома."""
+    outside = rundir / "outside"
+    outside.write_bytes(b"keep")
+    volume = sock.parent
+    (volume / "stale").write_bytes(b"old")
+    (volume / "link").symlink_to(outside)
+    (volume / "kept").mkdir()
+    caplog.set_level(logging.WARNING, logger=service.log.name)
+    listener = service._listening(str(sock))
+    try:
+        assert kind_of(sock) == "сокет"
+    finally:
+        listener.close()
+    assert sorted(entry.name for entry in volume.iterdir()) == ["kept", sock.name]
+    assert outside.read_bytes() == b"keep"
+    said = [r for r in caplog.records if r.getMessage() == service.VOLUME_FOLDER]
+    assert [getattr(record, "folder", None) for record in said] == ["kept"]
+
+
 async def test_a_dropped_session_ends_the_service(sock: Path) -> None:
     """Worker вошёл, открыл сессию и оборвал соединение без «конца сессии» — служба кончается
     сама: сессия потрачена, браузер сессии закрыт."""

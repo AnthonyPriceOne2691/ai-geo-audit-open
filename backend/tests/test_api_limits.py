@@ -250,13 +250,13 @@ async def test_a54_every_outcome_frees_its_place(
     assert (entered, differs(third, "busy")) == (3, {})
 
 
-def test_a58_eight_kinds_and_the_numbers_in_both_texts(limits: ModuleType) -> None:
-    """A58: видов в коде — восемь, набор равен `id` раздела `samples` без `health-ok` (сверка A43
+def test_a58_kinds_in_code_and_the_numbers_in_both_texts(limits: ModuleType) -> None:
+    """A58: видов в коде — десять, набор равен `id` раздела `samples` без `health-ok` (сверка A43
     в обе стороны; другие разделы файла не читаются). «1 МБ» — это `BODY_LIMIT_BYTES / 2**20`,
     нацело; «через минуту» — это `BUSY_RETRY_AFTER_SECONDS`, 60, он же в `retry-after` образца.
     Константа поменялась без правки текста — тест красный и печатает оба значения."""
     ids = {s["id"] for s in probes.SAMPLES["samples"]} - {"health-ok"}
-    assert (len(contract.KINDS), set(contract.KINDS)) == (8, ids)
+    assert (len(contract.KINDS), set(contract.KINDS)) == (10, ids)  # пара A58 «а», на подписи
     megabytes, rest = divmod(limits.BODY_LIMIT_BYTES, 2**20)
     too_large = contract.KINDS["too-large"].detail
     assert (rest, f"не больше {megabytes} МБ" in too_large) == (0, True), (

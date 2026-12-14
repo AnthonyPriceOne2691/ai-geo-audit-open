@@ -3,6 +3,7 @@
 // запроса; отказы по коду и по признаку; обрыв, молчание и отмена; ответ не сервиса; ряд 3xx.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { reply, sample as named } from '../test/contract';
 import { answer, json, requests } from '../test/server';
 import { words } from '../words';
 
@@ -117,7 +118,6 @@ describe('F22, F23: пароль прокси, «входа нет» и отка
 
   it.each([
     ['signed-out с другим текстом', 'signed-out', 'Сессия закончилась', 'signed-out'],
-    ['permission', 'permission', 'Нет права на это действие', 'refused'],
     ['без признака', null, 'Нет доступа', 'refused'],
     ['незнакомый признак', 'quota', 'Предел исчерпан', 'refused'],
     [
@@ -137,6 +137,23 @@ describe('F22, F23: пароль прокси, «входа нет» и отка
       403,
     ]);
   });
+});
+
+describe('F23 [договор]: отказы доступа из файла образцов', () => {
+  it.each(['permission', 'change-password'])(
+    'F23: образец %s — «отказ» с текстом сервера и признаком в поле ошибки',
+    async (id) => {
+      const sample = named(id);
+      answer('GET', '/api/health', reply(sample));
+      const error = await failure(getHealth());
+      expect([error.kind, error.message, error.refusal, error.status]).toEqual([
+        'refused',
+        sample.body.detail,
+        id,
+        403,
+      ]);
+    },
+  );
 });
 
 const PAGE = '<html><body><h1>Bad Gateway</h1><hr>nginx/1.24.0 на host-7</body></html>';

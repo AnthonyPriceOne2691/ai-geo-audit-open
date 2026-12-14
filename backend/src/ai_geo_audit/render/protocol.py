@@ -99,7 +99,6 @@ NO_PROOF: Final = "ответа на вызов нет"
 TOO_MANY: Final = "сообщений на отрисовку больше предела"
 CUT_SHORT: Final = "поток кончился посреди кадра"
 _REPEATED: Final = "поле объекта JSON повторяется"
-_CONSTANT: Final = "NaN и бесконечность — не числа JSON"
 
 
 class Side(Enum):
@@ -155,7 +154,8 @@ def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 
 def _constant(_name: str) -> NoReturn:
-    raise ValueError(_CONSTANT)
+    """NaN и бесконечность — не числа JSON: тело кадра — не JSON."""
+    raise ValueError
 
 
 def _object(body: bytes) -> dict[str, object]:

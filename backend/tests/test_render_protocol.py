@@ -209,6 +209,20 @@ BROKEN = {
 }
 
 
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_nan_and_infinity_in_a_body_are_not_json(constant: str) -> None:
+    """NaN и бесконечность — не числа JSON: тело с ними — обрыв «не JSON», а не разбор поля."""
+    decoder = protocol.Decoder(SERVICE, LIMITS)
+    body = f'{{"type": "session", "audit_id": {constant}}}'.encode()
+    opening = hello()
+    decoder.feed(protocol.encode(opening) + frame(body))
+    assert decoder.take() == opening
+    with pytest.raises(protocol.ProtocolError) as ended:
+        decoder.take()
+    assert str(ended.value).startswith(protocol.OFF_SCHEMA)
+    assert "не JSON в UTF-8" in str(ended.value)
+
+
 @pytest.mark.parametrize("case", list(BROKEN))
 def test_a1432_a_broken_frame_ends_the_session(case: str) -> None:
     """A1432: кадр больше предела; JSON не по схеме — лишнее поле, адрес не строкой, не JSON,

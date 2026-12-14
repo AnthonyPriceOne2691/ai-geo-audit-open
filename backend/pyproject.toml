@@ -292,7 +292,7 @@ follow_imports = "silent"
 [tool.mutmut]
 source_paths = ["src"]
 # Порчи судит набор без метки `chromium`, как джоба `tests`: тесты с настоящим Chromium идут
-# джобой `browser` в образе службы, а на машине порч Playwright нет — они падали бы словами, и
+# шагом джобы `tests` в образе службы, а на машине порч Playwright нет — они падали бы словами, и
 # сбор статистики mutmut не прошёл бы. Аргументы mutmut 3.8 добавляет к каждому своему pytest.
 pytest_add_cli_args = ["-m", "not chromium"]
 

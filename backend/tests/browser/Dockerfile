@@ -1,6 +1,6 @@
 # Тесты `chromium` (Ч4.7а1) — в контейнере поверх образа службы browser: тот же chromium Debian и
 # Playwright замка, плюс pytest группы `browser-test` и сами тесты. Прогон — `--network none` и без
-# базы (`--noconftest`), профиль seccomp службы, без прав — джоба `browser` CI. В выкат образ не
+# базы (`--noconftest`), профиль seccomp службы, без прав — шаг джобы `tests` CI. В выкат образ не
 # идёт, потому и лежит не в `deploy/`: страж скана (A126) судит образы выката.
 ARG BROWSER_IMAGE=ai-geo-audit-browser:ci
 

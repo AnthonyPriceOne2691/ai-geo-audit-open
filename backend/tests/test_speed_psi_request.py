@@ -253,6 +253,16 @@ async def test_a1059_key_with_space_or_control_sign_refused(google: Google, key:
     assert google.requests == []
 
 
+async def test_key_with_space_inside_refused(google: Google) -> None:
+    """Без номера: пробел внутри ключа — тот же отказ до запроса, без знаков ключа."""
+    with pytest.raises(ValueError) as caught:
+        await measured(key=K[:10] + " " + K[10:])
+    why = "ключ PageSpeed с пробелом или управляющим знаком — заголовок его не примет"
+    assert str(caught.value) == why
+    assert "test-label" not in str(caught.value)
+    assert google.requests == []
+
+
 async def test_key_with_edge_visible_signs_goes_as_header(google: Google) -> None:
     """Без номера: крайние видимые знаки ASCII — «!» и «~» — ключ не портят: запрос один, ключ —
     заголовком как есть."""

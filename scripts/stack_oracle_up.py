@@ -1,6 +1,7 @@
 """Шаг оракула «живой подъём» (6в-2б, срез 3; A401; A188; A194; A190) и живая сверка (6в-3б;
-A191, A541, A545): четыре настоящих `deploy.py up --rehearsal` и пять `verify --rehearsal` от root
-на машине джобы `stack`, пока образы прогона живы, — только на запросе на слияние (decisions).
+A191, A541, A545): четыре настоящих `deploy.py up --rehearsal` и семь `verify --rehearsal` от root
+на машине джобы `stack`, пока образы прогона живы, — только на запросе на слияние (decisions);
+канарейка, журналы и пересоздание api (6в-4) — модулем `stack_oracle_logs.py`.
 Корни сервера, файл владельца, чтение файлов root, правку пары и уборку корней ведёт помощник
 `deploy_check_live.py`; образы прогона — под метками `docker tag` `<путь>:<SHA>` (расхождение 10):
 путь — ядром выката от `origin` клона джобы. Первый `up` — первый выкат на чистой машине, второй —
@@ -22,6 +23,18 @@ from typing import TYPE_CHECKING, Any
 
 from stack_oracle_check import COPIES, DEPLOY, HELPER, INCOMING, OWNER, free_slot, must, root, sudo
 from stack_oracle_compose import StepError, slot, tag, web_address
+from stack_oracle_logs import (
+    CANARY,
+    Stub,
+    clean_line,
+    ids_line,
+    listed,
+    mismatched,
+    record,
+    recreate,
+    removed,
+    stored,
+)
 
 if TYPE_CHECKING:
     from stack_oracle import Run
@@ -29,6 +42,9 @@ if TYPE_CHECKING:
 #: Клон джобы: в копии прогона `.git` — канарейка (A61), в копии от root `git` откажет.
 CLONE = Path(__file__).resolve().parents[1]
 PROJECT, SERVICE = "ai-geo-audit", "/srv/ai-geo-audit"
+#: `docker compose` стека шага от root: проект и оба файла корня сервиса — уборка, пересоздание api.
+COMPOSE: tuple[str, ...] = ("docker", "compose", "--project-name", PROJECT)
+COMPOSE += tuple(a for k in ("", ".prod") for a in ("--file", f"{SERVICE}/docker-compose{k}.yml"))
 #: Копии worker — по ключу копий файла сервера репетиции (`COPIES`, наложение выката): «на
 #: наложении» и «Id прежние» судят и их (A514 (7)).
 WORKERS = tuple(f"{PROJECT}-worker-{copy}" for copy in range(1, COPIES + 1))
@@ -54,6 +70,8 @@ UP_LIMIT = 1200
 FIRST = "копия базы: базы нет — копии нет: первый выкат"
 #: Итог сверки `up` (6в-3): девять строк, красных нет; живьём — в строке шага (verify-report, L34).
 VERIFIED = "сверено строк: 9, красных: 0"
+#: Сверок у шага (A548): у трёх `up` — четвёртый отказывает до неё — и у семи `verify`.
+CHECKS = 3 + 7
 DONE = ("разовый migrate: код 0", VERIFIED, "стек поднят, сверка — ок", "итог: ок")
 #: Смена пароля роли сервиса (A194, вторая строка, с правкой п. 4): db, api и копии worker
 #: пересоздаются (проба Ч3.2б 2026-12-08T10:36:30Z), у migrate стека своя роль — его Id прежний;
@@ -165,19 +183,24 @@ def files() -> tuple[list[dict[str, Any]], list[list[Any]]]:
     return [json.loads(row) for row in found["history"]], found["copies"]
 
 
-def deploy(said: list[str], *argv: str, limit: float = 300) -> tuple[int, list[str], str]:
+def deploy(
+    said: list[str], *argv: str, limit: float = 300, env: dict[str, str] | None = None
+) -> tuple[int, list[str], str]:
     """Команда скрипта выката от root: код, строки без времени и строка итога (нет её — последняя
-    строка stderr); вывод — в `said`."""
-    done = sudo(DEPLOY, *argv, limit=limit)
+    строка stderr); вывод — в `said`; `env` — окружением команды."""
+    done = sudo(DEPLOY, *argv, limit=limit, env=env)
     said.append(done.stdout + done.stderr)
     rows = [line.split(" ", 1)[-1] for line in done.stdout.splitlines()]
     last = next((row for row in reversed(rows) if row.startswith("итог: ")), "")
     return done.returncode, rows, last or (done.stderr.strip().splitlines() or ["вывода нет"])[-1]
 
 
-def up(sha: str, said: list[str]) -> tuple[int, list[str], str]:
-    """`deploy.py up --rehearsal` того же SHA — под пределом одного `up`."""
-    return deploy(said, "up", "--rehearsal", sha, limit=UP_LIMIT)
+def up(
+    sha: str, said: list[str], canary: dict[str, str] | None = None
+) -> tuple[int, list[str], str]:
+    """`deploy.py up --rehearsal` того же SHA — под пределом одного `up`; `canary` — адрес
+    заглушки канарейки окружением процесса (A550)."""
+    return deploy(said, "up", "--rehearsal", sha, limit=UP_LIMIT, env=canary)
 
 
 def shown(line: str, env: dict[str, str] | None = None) -> str:
@@ -217,12 +240,16 @@ def refusals(rows: list[str]) -> list[str]:
 
 
 def green(
-    label: str, said: list[str], *needed: str, env: dict[str, str] | None = None
+    label: str,
+    said: list[str],
+    *needed: str,
+    env: dict[str, str] | None = None,
+    flags: tuple[str, ...] = (),
 ) -> list[str]:
     """`verify --rehearsal` после удачного `up` — «ок» (A190, первая строка; A193, первая; A183,
     вторая; A186, первая — девять строк сверки): код 0, «сверено строк: 9, красных: 0» и строки
-    `needed`; возвращает строки — для своих проверок шага."""
-    code, rows, last = deploy(said, "verify", "--rehearsal")
+    `needed`; `flags` — `--logs` или `--journal` (6в-4); возвращает строки — для своих проверок."""
+    code, rows, last = deploy(said, "verify", *flags, "--rehearsal")
     if code:
         raise StepError(f"{label}: verify — код {code}; {shown(last, env)}")
     verdict(
@@ -231,14 +258,17 @@ def green(
     return rows
 
 
-def first_up(run: Run, sha: str, images: dict[str, str], said: list[str]) -> dict[str, Any]:
+def first_up(
+    run: Run, sha: str, images: dict[str, str], said: list[str], canary: dict[str, str]
+) -> dict[str, Any]:
     """A401; A188, вторая строка: первый выкат — копии нет, стек на боевом наложении, api
     здоров (вход ролью сервиса по паролям `env-init`), migrate — код 0; одна строка «выкат» с
-    ревизией базы (A541). `verify` — «ок», значения владельца дошли до api (A191, вторая строка —
-    живьём), снимок выката чужих стеков — те же стеки (A545)."""
-    code, rows, last = up(sha, said)
+    ревизией базы (A541); канарейка на заглушку — «доставлено» (A550). `verify` — «ок», значения
+    владельца дошли до api (A191, вторая строка — живьём), снимок выката чужих стеков — те же
+    стеки (A545), строка по записи канарейки — «доставлено — выкат …» (A549)."""
+    code, rows, last = up(sha, said, canary)
     ran("первый up", code, last)
-    wrong = [f"нет «{text}»" for text in (FIRST, *DONE) if text not in rows]
+    wrong = [f"нет «{text}»" for text in (FIRST, *DONE, CANARY[0]) if text not in rows]
     state = stack(run)
     wrong += gone(state)
     wrong += [f"{n}: не на наложении" for n in NAMES if n in state and OVERLAY not in state[n][2]]
@@ -254,16 +284,19 @@ def first_up(run: Run, sha: str, images: dict[str, str], said: list[str]) -> dic
     rows = green("первый up", said, *REACHED)
     if not any(SNAPSHOT.fullmatch(row) for row in rows):
         verdict("первый up: verify", ["нет «снимок соседа с выката: … пропало 0, новых 0»"])
+    verdict("первый up: verify", record(rows, sha))
     return {"state": state, "revision": revision}
 
 
-def second_up(run: Run, sha: str, before: dict[str, Any], said: list[str]) -> None:
+def second_up(
+    run: Run, sha: str, before: dict[str, Any], said: list[str], canary: dict[str, str]
+) -> None:
     """A194, первая строка; A188, первая: повтор того же SHA — Id прежние, ревизия прежняя,
     копия новая, 600 и начало `PGDMP`; вторая строка «выкат» — с её каталогом и той же ревизией
-    (A541); `verify` — «ок»."""
-    code, rows, last = up(sha, said)
+    (A541); канарейка — «не доставлено — токен не принят» (A550); `verify` — «ок»."""
+    code, rows, last = up(sha, said, canary)
     ran("второй up", code, last)
-    wrong = [f"нет «{text}»" for text in DONE if text not in rows]
+    wrong = [f"нет «{text}»" for text in (*DONE, CANARY[1]) if text not in rows]
     state, ids = stack(run), before["state"]
     wrong += gone(state)
     wrong += [f"{n}: Id сменился" for n in NAMES if n in state and state[n][0] != ids[n][0]]
@@ -280,15 +313,15 @@ def second_up(run: Run, sha: str, before: dict[str, Any], said: list[str]) -> No
 
 
 def password_up(
-    run: Run, core: ModuleType, sha: str, said: list[str]
+    run: Run, core: ModuleType, sha: str, said: list[str], canary: dict[str, str]
 ) -> tuple[dict[str, str], dict[str, tuple[str, str, str]]]:
     """A194, вторая строка (с правкой п. 4 «Решает владелец»); A191, первая — живьём: помощник
     правит пароль роли сервиса и адреса api и worker; `verify` до `up` — красное окружение у api,
     db и каждой копии worker с именами файла сервера, у migrate — нет; `check` — пары сходятся,
     отказ — только у меток образов репетиции, иной — красное строками отказа под маской; `up` того
     же SHA — Id db, api и копий worker новые, Id redis, web и migrate стека прежние, api здоров;
-    прежний адрес движком сервиса из api — `28P01`; `verify` — «ок». Прежняя пара — шагу в память,
-    дальше — только окружением."""
+    прежний адрес движком сервиса из api — `28P01`; канарейка — «не доставлено — нет связи»:
+    заглушка снята (A550); `verify` — «ок». Прежняя пара — шагу в память, дальше — окружением."""
     done = sudo(HELPER, "pair")
     must(done, "правка пары роли сервиса")
     prior = {f"PRIOR_{name}": value for name, value in json.loads(done.stdout).items()}
@@ -308,9 +341,9 @@ def password_up(
     wrong += [] if PAIRS in rows else [f"check — нет «{PAIRS}»"]
     verdict("третий up", wrong)
     start = stack(run, ALL)
-    code, rows, last = up(sha, said)
+    code, rows, last = up(sha, said, canary)
     ran("третий up", code, last, prior)
-    wrong = [f"нет «{text}»" for text in DONE if text not in rows]
+    wrong = [f"нет «{text}»" for text in (*DONE, CANARY[2]) if text not in rows]
     state = stack(run, ALL)
     wrong += gone(state, ALL)
     for name in (name for name in ALL if name in state):
@@ -358,44 +391,46 @@ def fourth_up(run: Run, sha: str, api_id: str, said: list[str], prior: dict[str,
     journal = root(*tail)
     if FAILED not in journal.stdout:
         wrong.append(f"journalctl: код {journal.returncode}, строки ошибки migrate нет")
-    code, _rows, last = deploy(said, "verify", "--rehearsal")
+    code, rows, last = deploy(said, "verify", "--rehearsal")
     if code != 1 or last != NEED_UP.format("ревизия"):
         wrong.append(f"verify — код {code}, не красная ревизия; {shown(last, prior)}")
-    verdict("четвёртый up", wrong)
+    verdict("четвёртый up", wrong + record(rows, sha, prior=True))
     return refusal.removeprefix("итог: отказ — ").split(" — ", 1)[0]
-
-
-def volumes(run: Run) -> set[str]:
-    return set(run.docker("volume", "ls", "-q", limit="docker", check=False).split())
 
 
 def teardown(run: Run, images: dict[str, str], start: set[str]) -> list[str]:
     """Уборка и на красном: стек — `down -v` от root с образами окружением (после упавшего
     первого `up` файл сервера их не знает); тома — по разнице с началом шага: безымянный том
-    redis после пересоздания — без метки проекта, `down -v` его не снимает (проба В); корни —
-    помощником; чего не снято — имена."""
-    named = [a for kind in ("", ".prod") for a in ("--file", f"{SERVICE}/docker-compose{kind}.yml")]
-    head = ("docker", "compose", "--project-name", PROJECT, *named)
-    left = ["стек"] if root(*head, "down", "-v", "--remove-orphans", env=images).returncode else []
-    for volume in sorted(volumes(run) - start):
-        run.docker("volume", "rm", volume, limit="docker", check=False)
-    left += ["тома"] if volumes(run) - start else []
+    redis после пересоздания — без метки проекта, `down -v` его не снимает (проба В); список томов
+    не прочитан — словами; корни — помощником; чего не снято — имена."""
+    down = root(*COMPOSE, "down", "-v", "--remove-orphans", env=images)
+    left = ["стек"] if down.returncode else []
+    try:
+        for volume in sorted(listed(run, "volume", "тома") - start):
+            run.docker("volume", "rm", volume, limit="docker", check=False)
+        left += ["тома"] if listed(run, "volume", "тома") - start else []
+    except StepError as failure:
+        left.append(str(failure))
     return left + (["корни"] if sudo(HELPER, "clean").returncode else [])
 
 
 def step_live_up(run: Run, core: ModuleType) -> str:
-    """Живой подъём: корни, `env-init`, файл владельца, четыре `up` и пять `verify` репетиции,
-    поиск значений — и обеих пар роли сервиса, и имени чужого стека (A183, A545), уборка — и на
-    красном; причина красного до уборки не теряется."""
+    """Живой подъём: корни, `env-init`, файл владельца, четыре `up` и семь `verify` репетиции:
+    канарейка трёх `up` — на заглушку на петле, она снята до третьего; после третьего —
+    `verify --logs`, пересоздание api и `verify --journal`; строка о хранилище journald — у всех
+    сверок (6в-4, `stack_oracle_logs.py`); поиск значений — и обеих пар роли сервиса, и имени
+    чужого стека (A183, A545); снятие заглушки и уборка — и на красном; причина красного
+    до уборки не теряется, запросы к заглушке не того вида до `removed` — тоже."""
     if os.environ.get("GITHUB_ACTIONS") != "true":
         return "пропуск: не машина CI — шаг пишет в /srv и /etc от root"
     if os.environ.get("GITHUB_EVENT_NAME") != "pull_request":
         return "пропуск: не запрос на слияние — живой подъём только на запросе (decisions)"
     neighbor, (port, subnet) = slot(run)[0], free_slot(run, "up")
     sha, images = run_labels(run, core)
-    start = volumes(run)  # машина джобы — одноразовая: новые тома за шаг — его (проба В)
+    start = listed(run, "volume", "тома до шага")  # машина джобы — одноразовая: новые тома — его
     must(sudo(HELPER, "roots", env={"NB_DECLARED_PORT": str(neighbor)}), "корни сервера")
-    red, said = "", list[str]()
+    red, said, told = "", list[str](), False
+    stub = Stub(OWNER["ALERT_TELEGRAM_BOT_TOKEN"], OWNER["ALERT_TELEGRAM_CHAT_ID"], sha)
     try:
         must(sudo(DEPLOY, "env-init"), "env-init")
         values = OWNER | {"WEB_PORT": str(port), "FRONT_SUBNET": subnet}
@@ -403,10 +438,17 @@ def step_live_up(run: Run, core: ModuleType) -> str:
         values |= {"NEIGHBOR_HEALTH_URLS": f"http://127.0.0.1:{neighbor}/"}
         must(sudo(HELPER, "owner", env=values), "файл владельца")
         must(sudo(DEPLOY, "put-secret", INCOMING), "put-secret")
-        before = first_up(run, sha, images, said)
-        second_up(run, sha, before, said)
-        prior, after = password_up(run, core, sha, said)
-        refusal = fourth_up(run, sha, after[NAMES[0]][0], said, prior)
+        canary = stub.start()
+        before = first_up(run, sha, images, said, canary)
+        second_up(run, sha, before, said, canary)
+        told = True  # запросы не того вида дальше называет `removed`
+        verdict("заглушка канарейки", removed(stub))
+        prior, after = password_up(run, core, sha, said, canary)
+        clean = clean_line(green("verify --logs", said, env=prior, flags=("--logs",)))
+        api = recreate(run, COMPOSE, images, (NAMES[0], after[NAMES[0]][0]))
+        ids = ids_line(green("verify --journal", said, env=prior, flags=("--journal",)))
+        refusal = fourth_up(run, sha, api, said, prior)
+        storage = stored(said, CHECKS)
         searched = prior | {"NEIGHBOR_NAME": run.name}
         leaks = sudo(HELPER, "leaks", data="\n".join(said), env=searched)
         must(leaks, "поиск значений")
@@ -416,17 +458,23 @@ def step_live_up(run: Run, core: ModuleType) -> str:
         red = f"{failure}; "
         raise
     finally:
-        if left := teardown(run, images, start):
-            raise StepError(f"{red}уборка: не снято — {', '.join(left)}")
+        left = [f"заглушка — {what}" for what in stub.close()] + teardown(run, images, start)
+        unlike = [] if told else [f"заглушка канарейки: {what}" for what in mismatched(stub)]
+        tail = unlike + ([f"уборка: не снято — {', '.join(left)}"] if left else [])
+        if tail:
+            raise StepError(red + "; ".join(tail))
     return (
-        "четыре up и пять verify репетиции: первый — копии нет, стек на наложении, api здоров, "
-        f"{VERIFIED}, verify — ок, дошли до api {len(REACHED)}, снимок соседа с выката — "
-        f"пропало 0, новых 0; второй — Id {len(NAMES)} прежние, ревизия прежняя и в строке "
-        "«выкат», копия 600 и PGDMP, verify — ок; третий — смена пароля роли сервиса: verify до "
-        "up — красное окружение у api, db и копий worker, check — пары сходятся, отказ только у "
-        "меток образов репетиции, Id db, api и копий worker новые, Id redis, "
-        f"web и migrate прежние, прежним адресом — {INVALID}, verify — ок; четвёртый — {refusal}, "
-        f"Id api прежний, ревизия {FAKE}, копий 3, строка «отказ», журнал migrate — строка "
-        "ошибки, verify — красная ревизия; значений файла сервера, прежней пары и имени соседа в "
-        "выводе, истории и .deploy — 0"
+        "четыре up и семь verify репетиции: первый — копии нет, стек на наложении, api здоров, "
+        f"{VERIFIED}, канарейка — доставлено, verify — ок, дошли до api {len(REACHED)}, снимок "
+        "соседа с выката — пропало 0, новых 0, канарейка по записи — доставлено; второй — Id "
+        f"{len(NAMES)} прежние, ревизия прежняя и в строке «выкат», копия 600 и PGDMP, канарейка — "
+        "токен не принят, verify — ок; заглушка: запросов 2 того вида, снята; третий — смена "
+        "пароля роли сервиса: verify до up — красное окружение у api, db и копий worker, check — "
+        "пары сходятся, отказ только у меток образов репетиции, Id db, api и копий worker новые, "
+        f"Id redis, web и migrate прежние, прежним адресом — {INVALID}, канарейка — нет связи, "
+        f"verify — ок; verify --logs — {clean}; api пересоздан, verify --journal — {ids}; "
+        f"четвёртый — {refusal}, Id api прежний, ревизия {FAKE}, копий 3, строка «отказ», журнал "
+        "migrate — строка ошибки, verify — красная ревизия, канарейка — запись прежнего выката; "
+        f"{storage} — у всех {CHECKS} сверок; значений файла сервера, прежней пары и имени соседа "
+        "в выводе, истории и .deploy — 0"
     )

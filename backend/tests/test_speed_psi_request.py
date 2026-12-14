@@ -236,6 +236,22 @@ async def test_a1059_non_ascii_key_named_without_its_signs(google: Google) -> No
     assert google.requests == []
 
 
+@pytest.mark.parametrize(
+    "key",
+    [K + "\r", K + "\n", K + "\t", " " + K, K + " ", K[:10] + "\x00" + K[10:], K + "\x7f"],
+    ids=["tail-cr", "tail-lf", "tail-tab", "lead-space", "tail-space", "nul-inside", "tail-del"],
+)
+async def test_a1059_key_with_space_or_control_sign_refused(google: Google, key: str) -> None:
+    """A1059: ключ с пробелом или управляющим знаком — отказ словами до запроса: заголовок такой
+    ключ отверг бы текстом со значением, где маска ключа его уже не узнаёт."""
+    with pytest.raises(ValueError) as caught:
+        await measured(key=key)
+    why = "ключ PageSpeed с пробелом или управляющим знаком — заголовок его не примет"
+    assert str(caught.value) == why
+    assert "test-label" not in str(caught.value)
+    assert google.requests == []
+
+
 async def test_undecodable_body_is_other_without_retry(google: Google) -> None:
     """Без номера: тело, которое транспорт не распаковал, — «иное», `api`, без повтора."""
     google.serve(UnboundedEncodingError("сжатие br — распаковать с пределом нечем"))

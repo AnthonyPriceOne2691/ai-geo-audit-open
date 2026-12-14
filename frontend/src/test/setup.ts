@@ -5,6 +5,7 @@ import { focusManager, onlineManager } from '@tanstack/react-query';
 import { cleanup, configure } from '@testing-library/react';
 import { afterEach, beforeEach } from 'vitest';
 
+import { PASS_KEY } from '../api/pass';
 import { SCHEME_KEY } from '../theme/scheme';
 
 import { checkMisses, installServer } from './server';
@@ -50,9 +51,13 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  // Менеджер схемы стоит в общих провайдерах: выбор одного теста иначе достался бы следующему.
-  // Тесты в среде node окна не имеют.
-  if (typeof window !== 'undefined') window.localStorage.removeItem(SCHEME_KEY);
+  // Менеджер схемы стоит в общих провайдерах: выбор одного теста иначе достался бы следующему;
+  // пропуск — так же: ворота сеанса читают его при запуске (Ч1.10а). Уборка ключа пропуска — только
+  // здесь (L167). Тесты в среде node окна не имеют.
+  if (typeof window !== 'undefined') {
+    window.localStorage.removeItem(SCHEME_KEY);
+    window.localStorage.removeItem(PASS_KEY);
+  }
   // Сеть и фокус у библиотеки кэша — одни на модуль: `offline` одного теста иначе достался бы
   // следующему (F35).
   onlineManager.setOnline(true);

@@ -16,13 +16,16 @@ COPY backend/pyproject.toml backend/uv.lock ./
 RUN --mount=from=uv,source=/uv,target=/usr/local/bin/uv \
     uv sync --locked --no-dev --only-group browser --no-install-project
 
-# Итог: chromium — пакет Debian trixie-security путём к исполняемому файлу, не сборка Playwright
-# (слово владельца 2026-12-14; версия и дата — строкой в PR); шрифты кириллицы и латиницы. Процессы
-# — от uid 10002 (не uid worker), группа 10001 — общая с worker: сокет службы 0660.
+# Итог: chromium — пакет Debian trixie-security путём к исполняемому файлу, не сборка Playwright,
+# текущей версии при сборке (слово владельца 2026-12-14): в индексе trixie-security одна версия, и
+# закреп ломал бы сборку с каждым выпуском Debian. Поставленную версию сборка печатает в журнал —
+# строка PR оттуда. Шрифты кириллицы и латиницы — с версиями. Процессы — от uid 10002 (не uid
+# worker), группа 10001 — общая с worker: сокет службы 0660.
 FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b AS browser
 RUN apt-get update \
-    && apt-get install --yes --no-install-recommends chromium=156.0.8078.149-1~deb13u1 \
+    && apt-get install --yes --no-install-recommends chromium \
         fonts-dejavu-core=2.37-8 fonts-liberation=1:2.1.5-3 \
+    && dpkg-query -W chromium \
     && rm -rf /var/lib/apt/lists/*
 RUN groupadd --gid 10001 app \
     && useradd --uid 10002 --gid 10001 --no-create-home --home-dir /nonexistent \

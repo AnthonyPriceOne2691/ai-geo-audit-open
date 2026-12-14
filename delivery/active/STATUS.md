@@ -50,9 +50,9 @@
 - **observe_signal:** первый прогон CI на main после слияния Ч4.7а1 (`quality`): основной pytest без метки `chromium`, шаг Chromium зелёный; образ `browser` собран и прошёл скан
 - **observe_until:** неделя после слияния — дату ставит сдача
 - **new_dependency:** playwright reason=управление Chromium службы browser: только группа `browser` в образе службы, chromium — пакет Debian по пути к файлу, без `playwright install`; рассмотрены браузер в worker и клиент с `connect` к серверу Playwright (spec.md, «Отклонённые подходы», 1–2), Chromium с CDN Playwright (decisions.md) by=human:owner (по слову владельца 2026-12-14)
-  <!-- chromium и шрифты — пакеты Debian образа службы с версией в `Dockerfile` (по слову
-       владельца 2026-12-14); pytest и pytest-asyncio группы `browser-test` — уже в замке,
-       версии те же. -->
+  <!-- chromium — пакет Debian trixie-security текущей версии при сборке, версия — в журнале
+       сборки; шрифты — пакеты Debian с версией в `Dockerfile` (по слову владельца
+       2026-12-14); pytest и pytest-asyncio группы `browser-test` — уже в замке, версии те же. -->
 - **circuit_breakers:** max_loc_diff=6000 max_files_touched=60 max_runtime_paths=3 reason=новый режим: поставка — функция by=human:owner (подпись 14.12)
   <!-- Пределы — по слову владельца 2026-12-14 (новый режим). Мера — `net_loc` гейта против базы
        ветки; прогноз спеки на всю Ч4.7а — около 4166 в центре и 5237 сверху, мера красного

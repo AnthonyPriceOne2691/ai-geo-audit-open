@@ -208,6 +208,10 @@ SERVICE_SOURCES = (
     "backend/src/ai_geo_audit/__init__.py",
     "backend/src/ai_geo_audit/render",
 )
+#: Пакеты ОС образа browser без версии в файле: chromium — текущей версии Debian trixie-security
+#: при сборке, версия — в журнале сборки (слово владельца 2026-12-14). Закреп ломал бы сборку: в
+#: индексе trixie-security одна версия chromium, новая выходит примерно раз в неделю.
+CURRENT_AT_BUILD = frozenset({"chromium"})
 #: Корни, которые в образ browser не едут ни сами, ни каталогом, что их содержит.
 CLOSED_ROOTS = ("backend", "deploy/db")
 #: Флаги `uv sync`, которые берут группы и extras сверх основных зависимостей.
@@ -245,9 +249,10 @@ def main_closure(lock: Path = LOCK) -> set[str]:
     return {name for name, _ in seen}
 
 
-def unpinned_problems(path: Path) -> list[str]:
-    """Пакет ОС — только с версией: у `apt-get install` каждое имя — `имя=версия`; зависимости
-    Playwright его командой (`install-deps`, `--with-deps`) ставятся без версий."""
+def unpinned_problems(path: Path, current: frozenset[str] = frozenset()) -> list[str]:
+    """Пакет ОС — только с версией: у `apt-get install` каждое имя — `имя=версия`, кроме имён
+    `current` — их версия текущая при сборке; зависимости Playwright его командой (`install-deps`,
+    `--with-deps`) ставятся без версий."""
     problems = []
     for number, word, args in instructions(path):
         if word != "RUN":
@@ -259,7 +264,7 @@ def unpinned_problems(path: Path) -> list[str]:
             if not {"apt-get", "apt"} & set(words) or "install" not in words:
                 continue
             names = [w for w in words[words.index("install") + 1 :] if not w.startswith("-")]
-            bare = [name for name in names if "=" not in name]
+            bare = [name for name in names if "=" not in name and name not in current]
             problems += [f"{path.name}:{number}: пакет без версии — {name}" for name in bare]
     return problems
 
@@ -359,12 +364,12 @@ def copy_problems(path: Path) -> list[str]:
 
 def browser_problems(path: Path = BROWSER_IMAGE, lock: Path = LOCK) -> list[str]:
     """A1431: правила образа browser — базы по дайджесту с линий образа сервиса, пакеты Python —
-    `uv sync` по замку, пакеты ОС — с версиями, не root и не UID worker, Playwright замка, Chromium
-    не с CDN Playwright, только код службы."""
+    `uv sync` по замку, пакеты ОС — с версиями, кроме chromium (`CURRENT_AT_BUILD`), не root и не
+    UID worker, Playwright замка, Chromium не с CDN Playwright, только код службы."""
     return [
         *from_problems(path, BROWSER_LINES),
         *install_problems(path, "uv sync"),
-        *unpinned_problems(path),
+        *unpinned_problems(path, CURRENT_AT_BUILD),
         *user_problems(path),
         *uid_problems(path),
         *playwright_problems(path, lock),
@@ -441,11 +446,15 @@ def test_a1431_each_spoiled_browser_dockerfile_is_red(
 
 def test_a1431_a_sound_browser_dockerfile_is_green() -> None:
     """A1431, годный файл: базы — по дайджесту с линий образа сервиса, пакеты Python — `uv sync`
-    по замку, пакеты ОС — с версиями, последний `USER` — не root, Playwright — версии замка, из
+    по замку, пакеты ОС — с версиями, кроме chromium: он текущий при сборке, и сборка печатает его
+    версию; последний `USER` — не root, Playwright — версии замка, из
     исходников — только код службы и замок. Образ — в списке скана CI рядом с backend и web (порог
     — общий для образов стека). Playwright и Node в образе backend нет."""
     assert browser_problems() == []
-    assert any(word == "RUN" and "uv sync" in args for _, word, args in instructions(BROWSER_IMAGE))
+    found = instructions(BROWSER_IMAGE)
+    assert any(word == "RUN" and "uv sync" in args for _, word, args in found)
+    # chromium без версии в файле — сборка печатает поставленную версию в журнал (строка PR).
+    assert any(word == "RUN" and "dpkg-query -W chromium" in args for _, word, args in found)
     assert backend_problems() == []
     images = {(i.dockerfile, i.target, i.os, i.python) for i in scan.IMAGES}
     assert ("deploy/browser/Dockerfile", "browser", "debian", True) in images

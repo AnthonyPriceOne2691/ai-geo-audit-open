@@ -261,6 +261,18 @@ def test_a1502_a_foreign_source_digest_builds_nothing(
     assert "отпечаток" in capsys.readouterr().err
 
 
+def test_the_built_profile_replaces_a_planted_link_and_spares_its_target(tmp_path: Path) -> None:
+    """Собранный профиль пишется новым файлом: ссылка на его месте заменяется файлом, а файл, на
+    который она вела, не тронут (запись по имени шла бы сквозь ссылку)."""
+    seccomp = builder()
+    victim, out = tmp_path / "victim.json", tmp_path / "seccomp.json"
+    victim.write_bytes(b"chuzhoe")
+    out.symlink_to(victim)
+    seccomp.write_new(out, b"{}")
+    assert (out.is_symlink(), out.read_bytes(), victim.read_bytes()) == (False, b"{}", b"chuzhoe")
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["seccomp.json", "victim.json"]
+
+
 def add_keyctl(profile: dict[str, Any]) -> None:
     """Сборка добавила вызов сверх списка."""
     profile["syscalls"].append({"names": ["keyctl"], "action": "SCMP_ACT_ALLOW"})

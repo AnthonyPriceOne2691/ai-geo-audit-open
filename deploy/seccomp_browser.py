@@ -17,6 +17,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import re
 import sys
 from collections import Counter
@@ -149,6 +150,20 @@ def apparmor_profile(default: str) -> str:
     return "".join(lines)
 
 
+def write_new(out: Path, data: bytes) -> None:
+    """Пишет `out` новым файлом: временный того же каталога с `O_CREAT|O_EXCL|O_NOFOLLOW`, затем
+    `os.replace` — подложенная на месте `out` ссылка заменяется файлом, её цель не тронута."""
+    tmp = out.with_name(f".{out.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+        os.replace(tmp, out)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def produce(source: Path, out: Path) -> str:
     """Собирает файл `out` из файла `source` и отдаёт отпечаток собранного; пишет, только если
     сошлись оба отпечатка. Отказ — `BuildError`."""
@@ -165,7 +180,7 @@ def produce(source: Path, out: Path) -> str:
             "профиля нет; список CALLS сменился без BUILT_SHA256?"
         )
     try:
-        out.write_bytes(built)
+        write_new(out, built)
     except OSError as error:
         raise BuildError(f"собранный профиль не записан: {out} — {error.strerror}") from error
     return got

@@ -1,5 +1,6 @@
 """Контракт джобы `tests` (A106–A110): служба базы, покрытие с привязкой, игнор; мутации — доли
-`mutation-shard` и джоба суммы `mutation` (A289).
+`mutation-shard` и джоба суммы `mutation` (A289), порчи TS — записями `ts` тех же долей и своей
+суммой в той же джобе (A386, A890).
 
 Файл — метка `until` у объявлений гейтов покрытия изменённого и мутаций: с его появлением оба
 гейта обязаны стоять в джобе (`scripts/lint/not-applicable.json`, решение 2026-11-19).
@@ -36,6 +37,12 @@ def stack_redis_image() -> str:
 def step(job: dict[str, Any], name: str) -> dict[str, Any]:
     found = [s for s in job.get("steps", []) if str(s.get("name", "")).startswith(name)]
     return found[0] if found else {}
+
+
+def uses(job: dict[str, Any], action: str, index: int = 0) -> dict[str, Any]:
+    """Шаг действия `action` по порядку в джобе: 0 — Python, 1 — TS."""
+    found = [s for s in job.get("steps", []) if action in str(s.get("uses"))]
+    return found[index] if len(found) > index else {}
 
 
 def job_contract_problems(workflow: dict[Any, Any]) -> list[str]:
@@ -88,7 +95,12 @@ def job_contract_problems(workflow: dict[Any, Any]) -> list[str]:
         (diff.get("MIN_PCT") == "70", f"покрытие изменённого: цель {diff.get('MIN_PCT')!r}"),
         (not step(job, "Mutation testing"), "мутации: шаг остался в tests, а не в долях (A289)"),
     ]
-    return [message for ok, message in checks if not ok] + mutation_jobs_problems(workflow)
+    return (
+        [message for ok, message in checks if not ok]
+        + mutation_jobs_problems(workflow)
+        + ts_shard_problems(workflow)
+        + ts_sum_problems(workflow)
+    )
 
 
 #: Обязательные проверки main после хода 3 — слово владельца 2026-11-23T11:29Z (A116, A289) —
@@ -111,23 +123,20 @@ def mutation_jobs_problems(workflow: dict[Any, Any]) -> list[str]:
     jobs = workflow.get("jobs", {})
     shard, total = jobs.get("mutation-shard", {}), jobs.get("mutation", {})
     gate = step(shard, "Mutation testing (доля)").get("env", {})
-    summed = step(total, "Mutation testing (сумма").get("env", {})
-    upload = next(
-        (s for s in shard.get("steps", []) if "upload-artifact" in str(s.get("uses"))), {}
-    )
-    download = next(
-        (s for s in total.get("steps", []) if "download-artifact" in str(s.get("uses"))), {}
-    )
+    # Полное имя: префикс «(сумма» нашёл бы и сумму TS.
+    summed = step(total, "Mutation testing (сумма долей)").get("env", {})
+    upload, download = uses(shard, "upload-artifact"), uses(total, "download-artifact")
     checks = [
         (set(jobs) == JOBS, f"джобы {sorted(jobs)}, ждём {sorted(JOBS)}"),
         (shard.get("if") == "github.event_name == 'pull_request'", "доли: не только на запросе"),
         (shard.get("strategy", {}).get("matrix", {}).get("shard") == [1, 2, 3, 4], "долей не 4"),
         (shard.get("strategy", {}).get("fail-fast") is False, "доли: fail-fast снимет соседей"),
         (gate.get("MUTATION_SHARD") == "${{ matrix.shard }}/4", "доли: MUTATION_SHARD не k/4"),
-        (gate.get("BUDGET_SEC") == "1800", "доли: бюджет не 1800 с"),
+        (gate.get("BUDGET_SEC") == "3000", "доли: бюджет не 3000 с"),
+        (gate.get("MUTATION_RECHECK_SEC") == "240", "доли: самопроверка не 240 с"),
         (
-            shard.get("timeout-minutes") == 40,
-            f"доли: таймаут {shard.get('timeout-minutes')!r}, ждём 40",
+            shard.get("timeout-minutes") == 60,
+            f"доли: таймаут {shard.get('timeout-minutes')!r}, ждём 60",
         ),
         ("MIN_KILLED" not in gate, "доли: порог у доли — доля только считает, судит сумма"),
         (gate.get("MUTATION_WORKERS") == "4", "доли: воркеров не 4"),
@@ -159,10 +168,94 @@ def mutation_jobs_problems(workflow: dict[Any, Any]) -> list[str]:
     return [message for ok, message in checks if not ok]
 
 
+#: Имя записи долей: у Python — прежнее (по нему искали записи замеров), у TS — своё.
+SHARD_NAME = (
+    "${{ matrix.kind == 'ts' && format('mutation-ts-shard ({0})', matrix.shard)"
+    " || format('mutation-shard ({0})', matrix.shard) }}"
+)
+PY, TS = "matrix.kind == 'py'", "matrix.kind == 'ts'"
+TS_DIR = "reports/mutation/ts-shards"
+#: env доли TS ключ в ключ: TS-половина гейта (A386), доля k/4, своя самопроверка и счёт (A890).
+TS_SHARD_ENV = {
+    "BASE": "origin/${{ github.base_ref }}",
+    "LINT_PY_SRC": "нет-такого-каталога",
+    "MUTATION_SHARD": "${{ matrix.shard }}/4",
+    "MUTATION_WORKERS": "4",
+    "BUDGET_SEC": "1800",
+    "MUTATION_RECHECK_SEC": "240",
+    "MUTATION_COUNTS_DIR": TS_DIR,
+}
+
+
+def ts_shard_problems(workflow: dict[Any, Any]) -> list[str]:
+    """A386, A890: порчи TS — четыре записи `ts` матрицы долей рядом с Python; шаги — по виду
+    записи; доля TS считает в своём каталоге и не судит."""
+    shard = workflow.get("jobs", {}).get("mutation-shard", {})
+    matrix = shard.get("strategy", {}).get("matrix", {})
+    gate = step(shard, "Mutation testing (доля TS)")
+    env, upload = gate.get("env", {}), uses(shard, "upload-artifact", 1).get("with", {})
+    kinds = [s.get("if") for s in shard.get("steps", [])[1:]]
+    checks = [
+        (matrix.get("kind") == ["py"], "доли TS: вид не у основы — include дописался бы к Python"),
+        (
+            matrix.get("include") == [{"kind": "ts", "shard": k} for k in (1, 2, 3, 4)],
+            "доли TS: записей не 4",
+        ),
+        (shard.get("name") == SHARD_NAME, "доли: имя доли Python не прежнее или у TS не своё"),
+        (gate.get("if") == TS, "доли TS: шаг порч не по виду"),
+        (kinds == [PY] * 4 + [TS] * 4, f"доли: условия вида у шагов {kinds}"),
+        ("MIN_KILLED" not in env, "доли TS: порог у доли — доля только считает, судит сумма TS"),
+        (env.get("BUDGET_SEC") == "1800", "доли TS: бюджет не 1800 с"),
+        (not (ROOT / str(env.get("LINT_PY_SRC"))).exists(), "доли TS: судят Python"),
+        (env.get("MUTATION_COUNTS_DIR") == TS_DIR, "доли TS: счёт в каталоге Python"),
+        (env.get("MUTATION_RECHECK_SEC") == "240", "доли TS: самопроверка не 240 с"),
+        (env == TS_SHARD_ENV, f"доли TS: env {sorted(env)}"),
+        (upload.get("name") == "mutation-ts-shard-${{ matrix.shard }}", "доли TS: имя счёта"),
+        (upload.get("path") == f"{TS_DIR}/", "доли TS: путь счёта"),
+    ]
+    return [message for ok, message in checks if not ok]
+
+
+def ts_sum_problems(workflow: dict[Any, Any]) -> list[str]:
+    """A890: сумма TS — шаги джобы `mutation` после суммы Python, при любом исходе, кроме отмены;
+    порог 60 % — по счёту четырёх долей TS; во `frontend` шага порч нет."""
+    jobs = workflow.get("jobs", {})
+    total = jobs.get("mutation", {})
+    fetch = uses(total, "download-artifact", 1)
+    summed = step(total, "Mutation testing (сумма долей TS)")
+    env, got = summed.get("env", {}), fetch.get("with", {})
+    front = [
+        s
+        for s in jobs.get("frontend", {}).get("steps", [])
+        if "check_mutation_gate.sh" in str(s.get("run"))
+    ]
+    checks = [
+        (got.get("pattern") == "mutation-ts-shard-*", "сумма TS: не все счета долей TS"),
+        (got.get("path") == f"{TS_DIR}/", "сумма TS: счета не в каталоге TS"),
+        (got.get("merge-multiple") is True, "сумма TS: счета не в одном каталоге"),
+        (fetch.get("continue-on-error") is True, "сумма TS: скачивание без continue-on-error"),
+        (fetch.get("if") == "${{ !cancelled() }}", "сумма TS: скачивание без `!cancelled()`"),
+        (
+            summed.get("if") == "${{ !cancelled() }}",
+            "сумма TS: без `!cancelled()` — красная сумма Python её снимет",
+        ),
+        (env.get("MUTATION_SUM") == "4", "сумма TS: не 4"),
+        (env.get("MIN_KILLED") == "60", "сумма TS: порог не 60 %"),
+        (env.get("MUTATION_COUNTS_DIR") == TS_DIR, "сумма TS: каталог не TS"),
+        (
+            set(env) == {"MUTATION_SUM", "MIN_KILLED", "MUTATION_COUNTS_DIR"},
+            f"сумма TS: лишнее в env {sorted(env)}",
+        ),
+        (front == [], "frontend: шаг порч остался — порчи TS судят доли"),
+    ]
+    return [message for ok, message in checks if not ok]
+
+
 def test_a106_a107_a108_a109_tests_job_keeps_the_contract() -> None:
     """A99, A106–A109: таймаут по спеке, свежесть замка, службы базы и Redis по дайджесту, набор с
     покрытием и привязкой, покрытие изменённого по отчёту джобы; мутации — 4 доли только на запросе
-    в бюджете и сумма при любом исходе долей (A289)."""
+    в бюджете и сумма при любом исходе долей (A289); порчи TS — записями долей с суммой TS, не во
+    `frontend` (A386, A890)."""
     assert job_contract_problems(yaml.safe_load(QUALITY.read_text(encoding="utf-8"))) == []
 
 
@@ -194,8 +287,13 @@ COPIES = [
     ),
     ("A108-diff-area", r"LINT_PY_SRC: backend\n", "LINT_PY_SRC: backend/src\n", "LINT_PY_SRC"),
     ("A99-timeout-40", r"timeout-minutes: 30\n", "timeout-minutes: 40\n", "ждём 30"),
-    ("A289-shard-timeout-30", r"timeout-minutes: 40\n", "timeout-minutes: 30\n", "ждём 40"),
-    ("A289-budget-1200", r'BUDGET_SEC: "1800"', 'BUDGET_SEC: "1200"', "бюджет не 1800 с"),
+    ("A289-shard-timeout-30", r"timeout-minutes: 60\n", "timeout-minutes: 30\n", "ждём 60"),
+    (
+        "A289-budget-1200",
+        r'BUDGET_SEC: "3000"(?=\n {8}run:)',
+        'BUDGET_SEC: "1200"',
+        "бюджет не 3000 с",
+    ),
     ("lock-not-checked", r"run: uv lock --check\n", "run: uv lock\n", "замок"),
     ("A281-workers-1", r'MUTATION_WORKERS: "4"', 'MUTATION_WORKERS: "1"', "воркеров не 4"),
     ("A289-sum-not-always", r"if: always\(\) && ", "if: ", "без `if: always()`"),
@@ -207,7 +305,7 @@ COPIES = [
     ("A289-sum-threshold-50", r'MIN_KILLED: "60"', 'MIN_KILLED: "50"', "сумма: порог не 60 %"),
     (
         "A289-threshold-on-shard",
-        r'(?=          BUDGET_SEC: "1800")',
+        r'(?=          BUDGET_SEC: "3000"\n {8}run:)',
         '          MIN_KILLED: "60"\n',
         "порог у доли",
     ),
@@ -257,13 +355,113 @@ COPIES = [
         "postgres:16-alpine",
         "образ",
     ),
+    # Порчи TS (A386, A890): якорь — строка, единственная в тексте, или две строки целиком (L198).
+    ("A890-kind-not-on-base", r"\n {8}kind: \[py\]", "", "доли TS: вид не у основы"),
+    ("A890-three-ts", r"\n {10}- kind: ts\n {12}shard: 4", "", "доли TS: записей не 4"),
+    (
+        "A890-ts-gate-skipped",
+        r"- name: Mutation testing \(доля TS\)\n {8}if: matrix\.kind == 'ts'",
+        "- name: Mutation testing (доля TS)\n        if: matrix.kind == 'tss'",
+        "доли TS: шаг порч не по виду",
+    ),
+    (
+        "A890-ts-count-name",
+        r"name: mutation-ts-shard-\$\{\{ matrix\.shard \}\}",
+        "name: mutation-shard-${{ matrix.shard }}",
+        "доли TS: имя счёта",
+    ),
+    (
+        "A890-threshold-on-ts",
+        r'(?=          BUDGET_SEC: "1800"\n {10}# Самопроверка)',
+        '          MIN_KILLED: "60"\n',
+        "доли TS: порог у доли",
+    ),
+    (
+        "A386-ts-budget",
+        r'BUDGET_SEC: "1800"(?=\n {10}# Самопроверка)',
+        'BUDGET_SEC: "300"',
+        "доли TS: бюджет не 1800 с",
+    ),
+    (
+        "A386-ts-judges-python",
+        r"LINT_PY_SRC: нет-такого-каталога",
+        "LINT_PY_SRC: backend/src",
+        "доли TS: судят Python",
+    ),
+    (
+        "A890-ts-counts-in-python",
+        r'MUTATION_RECHECK_SEC: "240"\n {10}MUTATION_COUNTS_DIR: reports/mutation/ts-shards',
+        'MUTATION_RECHECK_SEC: "240"\n          MUTATION_COUNTS_DIR: reports/mutation/shards',
+        "доли TS: счёт в каталоге Python",
+    ),
+    (
+        "A890-ts-one-count",
+        r"pattern: mutation-ts-shard-\*",
+        "pattern: mutation-ts-shard-1",
+        "сумма TS: не все счета",
+    ),
+    (
+        "A890-ts-sum-after-green",
+        r"- name: Mutation testing \(сумма долей TS\)\n {8}if: \$\{\{ !cancelled\(\) \}\}",
+        "- name: Mutation testing (сумма долей TS)",
+        "сумма TS: без `!cancelled()`",
+    ),
+    (
+        "A890-ts-fetch-after-green",
+        r"\n {8}if: \$\{\{ !cancelled\(\) \}\}\n {8}continue-on-error: true",
+        "\n        continue-on-error: true",
+        "сумма TS: скачивание без `!cancelled()`",
+    ),
+    (
+        "A890-ts-sum-threshold",
+        r'MIN_KILLED: "60"\n {10}MUTATION_COUNTS_DIR: reports/mutation/ts-shards',
+        'MIN_KILLED: "50"\n          MUTATION_COUNTS_DIR: reports/mutation/ts-shards',
+        "сумма TS: порог не 60 %",
+    ),
+    (
+        "A890-ts-back-in-frontend",
+        r"run: npm run check\n",
+        "run: npm run check\n      - name: Mutation testing (TS)\n"
+        "        run: bash scripts/lint/check_mutation_gate.sh\n",
+        "frontend: шаг порч остался",
+    ),
+    (
+        "A890-python-name",
+        r"'mutation-shard \(\{0\}\)'",
+        "'mutation-shard (py, {0})'",
+        "имя доли Python",
+    ),
+    (
+        "A890-ts-sum-reads-python",
+        r'MIN_KILLED: "60"\n {10}MUTATION_COUNTS_DIR: reports/mutation/ts-shards',
+        'MIN_KILLED: "60"',
+        "сумма TS: каталог не TS",
+    ),
+    (
+        "A890-ts-sum-python-dir",
+        r'MIN_KILLED: "60"\n {10}MUTATION_COUNTS_DIR: reports/mutation/ts-shards',
+        'MIN_KILLED: "60"\n          MUTATION_COUNTS_DIR: reports/mutation/shards',
+        "сумма TS: каталог не TS",
+    ),
+    (
+        "A890-ts-recheck-120",
+        r'MUTATION_RECHECK_SEC: "240"(?=\n {10}MUTATION_COUNTS_DIR: reports/mutation/ts-shards)',
+        'MUTATION_RECHECK_SEC: "120"',
+        "доли TS: самопроверка не 240 с",
+    ),
+    (
+        "A289-recheck-120",
+        r'MUTATION_RECHECK_SEC: "240"(?=\n {10}BUDGET_SEC: "3000")',
+        'MUTATION_RECHECK_SEC: "120"',
+        "доли: самопроверка не 240 с",
+    ),
 ]
 
 
 @pytest.mark.parametrize(("case", "old", "new", "named"), COPIES, ids=[c[0] for c in COPIES])
 def test_tests_job_copies_are_red_and_named(case: str, old: str, new: str, named: str) -> None:
-    """A100, A108, A109, A281, A289, копии: порча джобы tests, долей или суммы — красный, названо
-    правило."""
+    """A100, A108, A109, A281, A289, A386, A890, копии: порча джобы tests, долей или суммы, Python
+    или TS — красный, названо правило."""
     text = QUALITY.read_text(encoding="utf-8")
     spoiled, count = re.subn(old, lambda _: new, text, count=1)
     assert count == 1, f"{case}: в quality.yml нет места порчи {old!r}"

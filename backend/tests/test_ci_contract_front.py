@@ -1,4 +1,4 @@
-"""Контракт CI фронта (В1б: A381, A382, A386, A390, A393): хуки TS, объявления n/a, джоба фронта.
+"""Контракт CI фронта (В1б: A381, A382, A390, A393): хуки TS, объявления n/a, джоба фронта.
 
 Правила `quality.yml` судит `quality_check` из `test_ci_contract.py` — там же `frontend_problems`;
 здесь — проверки и копии, что пришли с В1б.
@@ -106,10 +106,10 @@ def test_a393_copy_with_b1b_declaration_is_red_and_named() -> None:
     assert b1b_declarations(declared) == ["check_dead_code.py:ts"]
 
 
-def test_a381_a382_a386_frontend_job_keeps_the_contract() -> None:
-    """A381, A382, A386: `gates` ставит фронт до pre-commit; джоба `frontend` — Node из
-    `frontend/.nvmrc`, `npm ci` и `npm run check` целиком, порчи TS только на запросе, отдельно от
-    Python, бюджет 300 с, порог 60 %."""
+def test_a381_a382_frontend_job_keeps_the_contract() -> None:
+    """A381, A382: `gates` ставит фронт до pre-commit; джоба `frontend` и доли порч TS — Node из
+    `frontend/.nvmrc` и `npm ci` во `frontend/`, у `frontend` ещё `npm run check` целиком; правила
+    порч TS судит `test_tests_job.py` (A386, A890)."""
     assert frontend_problems(load(QUALITY)) == []
 
 
@@ -147,39 +147,18 @@ FRONT_COPIES = [
         "\n",
         "gates: фронт не стоит до pre-commit",
     ),
-    (
-        "A386-mutation-on-push",
-        r"\n        if: github\.event_name == 'pull_request'\n"
-        r"(        env:\n          LINT_PY_SRC: нет)",
-        "\n\\g<1>",
-        "порчи TS не только на запросе",
-    ),
-    (
-        "A386-judges-python",
-        r"LINT_PY_SRC: нет-такого-каталога",
-        'LINT_PY_SRC: "backend/src"',
-        "судят Python",
-    ),
-    ("A386-budget", r'BUDGET_SEC: "300"', 'BUDGET_SEC: "1200"', "бюджет порч TS не 300 с"),
-    (
-        "A386-threshold",
-        r'BUDGET_SEC: "300"\n          MIN_KILLED: "60"',
-        'BUDGET_SEC: "300"\n          MIN_KILLED: "50"',
-        "порог порч TS не 60 %",
-    ),
 ]
 
 
 @pytest.mark.parametrize(
     ("case", "old", "new", "named"), FRONT_COPIES, ids=[c[0] for c in FRONT_COPIES]
 )
-def test_a381_a382_a386_frontend_copies_are_red_and_named(
+def test_a381_a382_frontend_copies_are_red_and_named(
     case: str, old: str, new: str, named: str
 ) -> None:
-    """A381, A382, A386, копии: цепочка с `|| true` и с `continue-on-error`; Node «22»; действие по
-    тегу; права
-    записи; `npm install`; фронт после pre-commit; порчи TS на push, по Python, с бюджетом 1200 с и
-    порогом 50 % — красный, названо правило."""
+    """A381, A382, копии: цепочка с `|| true` и с `continue-on-error`; Node «22»; действие по тегу;
+    права записи; `npm install`; фронт после pre-commit — красный, названо правило. Копии порч TS —
+    в `test_tests_job.py` (A386, A890)."""
     text = QUALITY.read_text(encoding="utf-8")
     spoiled, count = re.subn(old, new, text, count=1)
     assert count == 1, f"{case}: в quality.yml нет места порчи {old!r}"

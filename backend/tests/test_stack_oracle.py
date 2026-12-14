@@ -19,6 +19,7 @@ from types import SimpleNamespace
 import dbtools
 import pytest
 
+from ai_geo_audit.accounts.__main__ import parser as accounts_parser
 from ai_geo_audit.config import master_key
 from ai_geo_audit.config import startup_checks as sc
 
@@ -196,6 +197,7 @@ STEP_EXAMPLES |= {"A186", "A189"}
 STEP_EXAMPLES |= {"A185", "A183"}
 STEP_EXAMPLES |= {"A401", "A188", "A194", "A190"}
 STEP_EXAMPLES |= {"A512", "A513"}
+STEP_EXAMPLES |= {"A615"}
 
 
 def steps_problems(steps: list[tuple[str, str, object, bool]]) -> list[str]:
@@ -212,7 +214,8 @@ def test_a76_steps_table_has_exactly_the_oracle_examples() -> None:
     номеров — ровно A60, A61, A62, A63, A64, A65, A66, A67, A69 и A73, с Ч1.5б — A77, A78, A79,
     A80, A81, A82, A83, A84, A86 и A87, с Ч1.5в — A88 и A89, с «Учётками-1» — A85, A170 и
     A172, с «Учётками-2» — A171, A173 и A380, с 6а-2 — A186 и A189, с 6а-3 — A185 и A183, с
-    6в-2б — A401, A188, A194 и A190 (живой подъём, L212), с Ч3.2б — A512 и A513."""
+    6в-2б — A401, A188, A194 и A190 (живой подъём, L212), с Ч3.2б — A512 и A513, с Ч1.8а —
+    A615."""
     assert steps_problems(oracle.STEPS) == []
 
 
@@ -282,6 +285,144 @@ def test_a69_health_step_takes_the_network_answer_from_net_health(
         return
     with pytest.raises(compose.StepError, match=why):
         compose.step_health(SimpleNamespace())
+
+
+#: Роли в справке команды учёток — описание верхнего разбора: значение и слово (A615, срез 2).
+ROLES = ("admin — Админ", "manager — Руководитель", "user — Юзер")
+#: Вызов справки команды учёток в контейнере api.
+HELP_CALL = ("exec", "-T", "api", "python", "-m", "ai_geo_audit.accounts", "--help")
+
+
+def accounts_help(code: int = 0, cut: str = "") -> SimpleNamespace:
+    """Ответ `compose exec` настоящей справкой команды учёток — её разбор, как в контейнере (L344);
+    `cut` — вырезанная из справки строка роли, `code` — код ответа."""
+    shown = accounts_parser().format_help()
+    if cut:
+        shown = " ".join(shown.split()).replace(cut, "")
+    return SimpleNamespace(returncode=code, stdout=shown.encode(), stderr=b"")
+
+
+def test_a615_accounts_step_finds_the_three_roles_in_the_help(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A615, оракул: шаг зовёт в контейнере api справку команды учёток — код 0, описание называет
+    три роли значением и словом; ответ — настоящая справка команды (L344). До кода шага нет —
+    красное на утверждении (L199)."""
+    step = getattr(compose, "step_accounts", None)
+    assert step is not None, "шага step_accounts нет"
+    sent: list[tuple[str, ...]] = []
+
+    def result(run: object, *args: str, **kw: object) -> SimpleNamespace:
+        sent.append(args)
+        return accounts_help()
+
+    monkeypatch.setattr(compose, "compose_result", result)
+    line = step(SimpleNamespace())
+    assert (sent, line) == ([HELP_CALL], "справка команды учёток в api — код 0, роли названы: 3")
+
+
+@pytest.mark.parametrize(
+    ("code", "cut", "why"),
+    [
+        (1, "", "справка команды учёток в api — код 1"),
+        (0, ROLES[1], f"справка команды учёток в api — не названа роль «{ROLES[1]}»"),
+    ],
+    ids=["код", "роль"],
+)
+def test_a615_accounts_step_is_red_without_code_0_or_a_role(
+    monkeypatch: pytest.MonkeyPatch, code: int, cut: str, why: str
+) -> None:
+    """A615, оракул: справка с кодом не 0 или без одной из ролей — красное словами: код и роль, что
+    не названа; у каждого отказа — свой случай (L340)."""
+    step = getattr(compose, "step_accounts", None)
+    assert step is not None, "шага step_accounts нет"
+    monkeypatch.setattr(compose, "compose_result", lambda *args, **kw: accounts_help(code, cut))
+    with pytest.raises(compose.StepError) as red:
+        step(SimpleNamespace())
+    assert str(red.value) == why
+
+
+#: Ответ настоящего docker на `compose exec` в api, что не запущен (L314): Docker 29.9.3, Compose
+#: v5.7.1, запись 2026-12-10 — код 1, вывода нет, причина — в stderr.
+API_NOT_RUNNING = (1, b"", b'service "api" is not running\n')
+
+
+@pytest.mark.parametrize(
+    ("said", "why"),
+    [
+        (API_NOT_RUNNING, 'справка команды учёток в api — код 1: service "api" is not running'),
+        (
+            (1, b"", b"first\nsecond\n" + b"x" * 300 + b"\n"),
+            "справка команды учёток в api — код 1: second | " + "x" * 191,
+        ),
+    ],
+    ids=["api не запущен", "хвост — две строки и 200 знаков"],
+)
+def test_a615_accounts_step_names_the_docker_refusal_not_the_roles(
+    monkeypatch: pytest.MonkeyPatch, said: tuple[int, bytes, bytes], why: str
+) -> None:
+    """A615, оракул: код не 0 — справки не было (api не запущен — запись настоящего docker, L314):
+    красное называет код и хвост stderr — не больше двух последних строк и 200 знаков, — а не
+    роли, которых и не могло быть (L88)."""
+    step = getattr(compose, "step_accounts", None)
+    assert step is not None, "шага step_accounts нет"
+    code, out, err = said
+    answer = SimpleNamespace(returncode=code, stdout=out, stderr=err)
+    monkeypatch.setattr(compose, "compose_result", lambda *args, **kw: answer)
+    with pytest.raises(compose.StepError) as red:
+        step(SimpleNamespace())
+    assert str(red.value) == why
+
+
+def test_a615_accounts_step_judges_the_roles_by_stdout_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A615, оракул (L184): справка с кодом 0, но только в stderr — роли не названы: вердикт шага
+    — по stdout, строки stderr (у `run` там строки compose) его не меняют."""
+    step = getattr(compose, "step_accounts", None)
+    assert step is not None, "шага step_accounts нет"
+    shown = accounts_parser().format_help().encode()
+    answer = SimpleNamespace(returncode=0, stdout=b"", stderr=shown)
+    monkeypatch.setattr(compose, "compose_result", lambda *args, **kw: answer)
+    with pytest.raises(compose.StepError) as red:
+        step(SimpleNamespace())
+    assert str(red.value) == (
+        "справка команды учёток в api — не названа роль «admin — Админ»; не названа роль"
+        " «manager — Руководитель»; не названа роль «user — Юзер»"
+    )
+
+
+def test_a615_accounts_step_runs_through_its_stack_steps_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A615, оракул (L278): шаг стоит строкой `STACK_STEPS` в списке оракула — пример, название и
+    «не нужен следующим»; прогон шагов этой строкой пишет «ок» с итогом справки, а код не 0 —
+    «КРАСНОЕ» в счёте: шаг проверен тем путём, каким его зовёт оракул, а не только прямым
+    вызовом."""
+    rows = [row for row in oracle.STEPS if row[0] == "A615"]
+    assert [(examples, title, needed) for examples, title, _, needed in rows] == [
+        ("A615", "справка команды учёток в контейнере api", False)
+    ]
+    assert rows[0] in compose.STACK_STEPS
+    said: list[str] = []
+    monkeypatch.setattr(oracle, "say", said.append)
+    answers = iter([accounts_help(), accounts_help(1)])
+    monkeypatch.setattr(compose, "compose_result", lambda *args, **kw: next(answers))
+    run = oracle.Run(Clean(), tmp_path / "copy", "ai-geo-audit-oracle-test", LABEL, {})
+    assert [oracle.run_steps(run, rows), oracle.run_steps(run, rows)] == [0, 1]
+    title = "A615 справка команды учёток в контейнере api"
+    assert said == [
+        f"{title} — ок: справка команды учёток в api — код 0, роли названы: 3",
+        f"{title} — КРАСНОЕ: справка команды учёток в api — код 1",
+    ]
+
+
+def test_a615_accounts_step_stands_right_after_the_health_step() -> None:
+    """A615 (L163): шаг справки команды учёток — сразу после шага здоровья api: стек поднят, api
+    healthy, а шаги, что ломают стек, ещё впереди; место сверяется по шагу перед ним, а не по
+    концу списка."""
+    names = [step.__name__ for _, _, step, _ in oracle.STEPS]
+    assert names[names.index("step_health") + 1] == "step_accounts"
 
 
 @pytest.mark.parametrize(

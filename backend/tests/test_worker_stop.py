@@ -164,13 +164,27 @@ def ready(client: Redis, process: subprocess.Popen[bytes], logs: Path) -> None:
 def listening(
     client: Redis, process: subprocess.Popen[bytes], logs: Path, limit: float = 10
 ) -> None:
-    """Воркер ждёт задачу не позже `limit` с — `state=idle` в регистрации, иначе отказ теста с его
-    выводом. rq ставит `idle` в `dequeue_job_and_maintain_ttl` (`rq/worker/base.py:1103`), после
-    своих обработчиков сигналов (`:613`). Одной регистрации мало: её rq пишет в `bootstrap()`
-    (`:958`), до обработчиков, и SIGTERM в этом окне — действие по умолчанию, код -15."""
+    """Воркер ждёт задачу на пустой очереди не позже `limit` с, иначе отказ теста с его выводом:
+    `state=idle` в регистрации, пусто в очереди, промежуточном списке и реестре начатых — и снова
+    `idle`. rq ставит `idle` перед забором (`rq/worker/base.py:1103`), после своих обработчиков
+    сигналов (`:613`), и после задачи (`rq/worker/worker_classes.py:157`); номер задачи идёт из
+    очереди в промежуточный список (`rq/queue.py:1558`) и в реестр начатых (`rq/executions.py:82`).
+    Порядок чтений закрывает окна с двух сторон. Первое `idle`: регистрация есть — звонок на старте
+    копии уже в очереди (Р10: звонок до `work()`), а списки до `idle` прочли бы пустую очередь до
+    звонка. Списки читаются по ходу номера и ловят его, пока задача идёт. Последнее `idle`: запись
+    начатых снимает сам процесс задачи (`rq/executions.py:95`), а главный обнуляет его номер позже
+    (`worker_classes.py:117`, до `idle` на `:157`) — без второго `idle` SIGTERM в этом окне ушёл бы
+    задаче. Одной регистрации мало: её rq пишет в `bootstrap()` (`base.py:958`), до обработчиков,
+    и SIGTERM тогда — действие по умолчанию, код -15."""
+    queue = audit_queue(client)
+    lists, started = (queue.key, queue.intermediate_queue_key), queue.started_job_registry.key
+
+    def idle() -> bool:
+        return [r.get(b"state") for r in workertools.registrations(client)] == [b"idle"]
+
     end = time.monotonic() + limit
     while time.monotonic() < end and process.poll() is None:
-        if [r.get(b"state") for r in workertools.registrations(client)] == [b"idle"]:
+        if idle() and not any(map(client.llen, lists)) and not client.zcard(started) and idle():
             return
         time.sleep(0.05)
     raise AssertionError(workertools.output(logs)[-1500:])

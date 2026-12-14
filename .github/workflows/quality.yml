@@ -2,7 +2,7 @@ name: quality
 
 # Шаблон канона cqg@3.30 с адаптациями — scripts/lint/adapted.json, запись `.github/workflows/quality.yml`.
 # Правила этого файла держит тест контракта backend/tests/test_ci_contract.py (A99–A101, A103, A123;
-# фронт — A381, A382, A386, A389).
+# фронт — A381, A382, A389); порчи Python и TS — backend/tests/test_tests_job.py (A289, A386, A890).
 on:
   pull_request:
   push:
@@ -386,18 +386,35 @@ jobs:
   # Ход 3 «Скорости CI» (A289): порчи — на 4 машинах параллельно с `tests`. Доля берёт каждую 4-ю
   # группу файлов диффа — изменённый `__init__.py` идёт с файлами своего пакета (`MUTATION_SHARD`,
   # адаптация гейта — scripts/lint/adapted.json) и только считает;
-  # счёт — артефактом, порог 60 % судит джоба суммы `mutation`. Бюджет 1800 с на долю (слово
-  # владельца 2026-12-09T09:22:42Z; прежде 1200 с — слово 2026-11-20T10:59Z): доля 1 у Ч4.3а
-  # шла 1142 с из 1200. 40 мин: установка ~1 мин, 1800 с порч и 120 с самопроверки — гейт
-  # успевает сказать «бюджет исчерпан» раньше таймаута.
+  # счёт — артефактом, порог 60 % судит джоба суммы `mutation`. Бюджет 3000 с на долю и
+  # самопроверка 240 с (слово владельца 2026-12-14T18:53Z; прежде 1800 с — слово 2026-12-09T09:22:42Z,
+  # 1200 с — слово 2026-11-20T10:59Z): доля 2 запроса №7 уложилась в 1501 с, затем дважды исчерпала
+  # 1800 с — бюджет делят сбор статистики mutmut по всему набору тестов и порчи доли. 60 мин:
+  # установка ~1 мин, 3000 с порч и 240 с самопроверки — гейт успевает сказать «бюджет исчерпан»
+  # раньше таймаута; таймаут общий с записями `ts`. Записи `ts` той же матрицы — порчи TS (A890):
+  # TS-половина гейта, 1800 с на долю (слово владельца 2026-12-11; по A890 — 300 с) и самопроверка
+  # 240 с (A386), счёт — в своём каталоге, сумма TS — в `mutation`. Имя — прежнее у Python, своё
+  # у TS.
   mutation-shard:
+    name: ${{ matrix.kind == 'ts' && format('mutation-ts-shard ({0})', matrix.shard) || format('mutation-shard ({0})', matrix.shard) }}
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     strategy:
       fail-fast: false            # упавшая доля не снимает соседей: сумма назовёт её сама
+      # Вид — у основы: без него запись `include` дописалась бы к записям Python, а не встала своей.
       matrix:
+        kind: [py]
         shard: [1, 2, 3, 4]
+        include:
+          - kind: ts
+            shard: 1
+          - kind: ts
+            shard: 2
+          - kind: ts
+            shard: 3
+          - kind: ts
+            shard: 4
     services:
       # Как служба джобы `tests`, строка в строку; совпадение держит тест контракта (A289).
       postgres:
@@ -433,34 +450,74 @@ jobs:
           persist-credentials: false  # токен не остаётся в .git/config (A100)
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        if: matrix.kind == 'py'
         with:
           python-version: "3.12"
 
       - name: Инструменты из замка
+        if: matrix.kind == 'py'
         run: |
           python -m pip install uv==0.11.26
           cd backend && uv sync --frozen
 
       - name: Mutation testing (доля)
+        if: matrix.kind == 'py'
         env:
           BASE: origin/${{ github.base_ref }}
           LINT_PY_SRC: backend/src
           MUTATION_SHARD: ${{ matrix.shard }}/4
           MUTATION_WORKERS: "4"
-          BUDGET_SEC: "1800"
+          MUTATION_RECHECK_SEC: "240"
+          BUDGET_SEC: "3000"
         run: bash scripts/lint/check_mutation_gate.sh
 
       # Только на зелёном шаге доли: доля, не давшая счёта, артефакта не оставляет — сумма её назовёт.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: matrix.kind == 'py'
         with:
           name: mutation-shard-${{ matrix.shard }}
           path: reports/mutation/shards/
           if-no-files-found: error
           retention-days: 1
 
+      # Node — из frontend/.nvmrc: у фронта engine-strict, на другой версии `npm ci` отказывает (A382).
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        if: matrix.kind == 'ts'
+        with:
+          node-version-file: frontend/.nvmrc
+      # Установка — `npm ci` по замку; скрипты установки выключает frontend/.npmrc (A382, F17).
+      - name: Фронт из замка
+        if: matrix.kind == 'ts'
+        working-directory: frontend
+        run: npm ci
+      # Порчи TS — TS-половиной гейта: при существующем LINT_PY_SRC гейт судит только Python
+      # (mutation_py.sh:13–22). Без правки frontend/src доля говорит «судить нечего» словами (A386).
+      - name: Mutation testing (доля TS)
+        if: matrix.kind == 'ts'
+        env:
+          BASE: origin/${{ github.base_ref }}
+          LINT_PY_SRC: нет-такого-каталога
+          MUTATION_SHARD: ${{ matrix.shard }}/4
+          MUTATION_WORKERS: "4"
+          BUDGET_SEC: "1800"
+          # Самопроверка — свой предел сверх BUDGET_SEC: на медленной машине CI она шла 84 из 120 с
+          # умолчания канона; правка конфига Stryker и Vitest запаса не дала (решение ведущей
+          # 2026-11-30, «Клиент API»).
+          MUTATION_RECHECK_SEC: "240"
+          MUTATION_COUNTS_DIR: reports/mutation/ts-shards
+        run: bash scripts/lint/check_mutation_gate.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: matrix.kind == 'ts'
+        with:
+          name: mutation-ts-shard-${{ matrix.shard }}
+          path: reports/mutation/ts-shards/
+          if-no-files-found: error
+          retention-days: 1
+
   # Сумма долей (A289): порог 60 % — по сумме счёта всех четырёх. `if: always()` — упавшая, отменённая
   # или пропущенная доля не пропускает сумму: доля без счёта — красная сумма с номером доли, а
-  # пропущенную обязательную проверку GitHub счёл бы пройденной.
+  # пропущенную обязательную проверку GitHub счёл бы пройденной. Сумма TS (A890) — своими шагами по
+  # каталогу TS, при любом исходе, кроме отмены: красная сумма Python её не снимает.
   mutation:
     needs: mutation-shard
     if: always() && github.event_name == 'pull_request'
@@ -483,6 +540,22 @@ jobs:
         env:
           MUTATION_SUM: "4"
           MIN_KILLED: "60"            # порог судит сумма, доля только считает (A109, A289)
+        run: bash scripts/lint/check_mutation_gate.sh
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        with:
+          pattern: mutation-ts-shard-*
+          path: reports/mutation/ts-shards/
+          merge-multiple: true
+
+      - name: Mutation testing (сумма долей TS)
+        if: ${{ !cancelled() }}
+        env:
+          MUTATION_SUM: "4"
+          MIN_KILLED: "60"
+          MUTATION_COUNTS_DIR: reports/mutation/ts-shards
         run: bash scripts/lint/check_mutation_gate.sh
 
   # «Оракул стека в CI» (A76): собранный образ делает продукт. Оракул Ч1.5а строит стек из чистой
@@ -522,39 +595,14 @@ jobs:
 
   # Цепочка фронта — своей джобой вместо шагов §8.3 в gates (адаптация, scripts/lint/adapted.json):
   # идёт параллельно, обязательная проверка `frontend` отвечает на каждом запросе (В1б, A381).
+  # Порчи TS — не здесь: записи `ts` долей `mutation-shard` и сумма TS в `mutation` (A890).
   frontend:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          fetch-depth: 0              # база диффа порч TS
           persist-credentials: false  # токен не остаётся в .git/config (A100)
-      - name: Diff base (одна на джобу, отказ — вслух)
-        run: |
-          set -euo pipefail
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            base="origin/${{ github.base_ref }}"
-          else
-            before="${{ github.event.before }}"
-            zero="0000000000000000000000000000000000000000"
-            if [ -n "$before" ] && [ "$before" != "$zero" ] \
-               && git cat-file -e "${before}^{commit}" 2>/dev/null; then
-              base="$before"
-            else
-              default="${{ github.event.repository.default_branch }}"
-              base="$(git merge-base "origin/$default" HEAD 2>/dev/null || true)"
-              if [ -z "$base" ] || [ "$base" = "$(git rev-parse HEAD)" ]; then
-                echo "::error::база диффа не определима (before=$before, default=$default):"\
-                     "первый push репозитория или переписанная история." \
-                     "Открой PR или сделай второй коммит — гейт не имеет права судить пустоту."
-                exit 1
-              fi
-            fi
-          fi
-          echo "BASE=$base" >> "$GITHUB_ENV"
-          echo "база диффа: $base"
-
       # Node — из frontend/.nvmrc: у фронта engine-strict, на другой версии `npm ci` отказывает (A382).
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         with:
@@ -567,18 +615,3 @@ jobs:
       - name: Цепочка фронта (npm run check)
         working-directory: frontend
         run: npm run check
-      # Порчи TS — только на запросе, отдельным прогоном TS-половины: при существующем LINT_PY_SRC
-      # гейт судит только Python (mutation_py.sh:13–22). Без правки frontend/src гейт говорит «судить
-      # нечего» словами (A386).
-      - name: Mutation testing (TS)
-        if: github.event_name == 'pull_request'
-        env:
-          LINT_PY_SRC: нет-такого-каталога
-          MUTATION_WORKERS: "4"
-          BUDGET_SEC: "300"
-          MIN_KILLED: "60"
-          # Самопроверка — свой предел сверх BUDGET_SEC: на медленной машине CI она шла 84 из 120 с
-          # умолчания канона; правка конфига Stryker и Vitest запаса не дала (решение ведущей
-          # 2026-11-30, «Клиент API»).
-          MUTATION_RECHECK_SEC: "240"
-        run: bash scripts/lint/check_mutation_gate.sh

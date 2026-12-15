@@ -2,8 +2,9 @@
 
 Судятся `scripts/mutation_stats.py` и гейт, который его зовёт.
 
-Слияние и отказы — на подставных частях; сбор частей и гейт с готовой статистикой — настоящим
-mutmut на игрушечном проекте из двух модулей. Базы нет: у игрушечного проекта своя папка тестов.
+Слияние и отказы — на подставных частях; сбор частей и гейт с готовой статистикой
+(`scripts/mutation_run.py`) — настоящим mutmut на игрушечном проекте из двух модулей. Базы нет: у
+игрушечного проекта своя папка тестов.
 """
 
 from __future__ import annotations
@@ -375,9 +376,49 @@ def test_empty_list_of_tests_is_refused(tmp_path: Path) -> None:
     assert (done.returncode, "список тестов пуст" in done.stderr) == (1, True), done.stderr
 
 
+#: Журнал тестов игрушечного проекта по фазам mutmut и сбои по слову из `TOY_STATE/mode`: `fail` и
+#: `skip` — «служба умерла»: без порчи тест не проходит, если файл `dead` уже есть, а кладёт его
+#: первая же порча; `crash` — сессия порчи падает до первого теста; `exit` — процесс порчи выходит
+#: посреди теста, как у сторожа зависаний.
+CONFTEST = """import os
+from pathlib import Path
+
+import pytest
+
+PHASE = "MUTANT_UNDER_TEST"
+
+
+def mode():
+    said = Path(os.environ.get("TOY_STATE", "/нет")) / "mode"
+    return said.read_text() if said.exists() else ""
+
+
+def pytest_collection_modifyitems():
+    if mode() == "crash" and "__mutmut_" in os.environ.get(PHASE, ""):
+        raise RuntimeError("сессия порчи не началась")
+
+
+@pytest.fixture(autouse=True)
+def journal(request):
+    if "TOY_STATE" not in os.environ:
+        return
+    state, phase = Path(os.environ["TOY_STATE"]), os.environ.get(PHASE, "-")
+    with (state / "journal").open("a") as out:
+        out.write(f"{phase}|{request.node.name}\\n")
+    if mode() == "exit" and "__mutmut_" in phase:
+        os._exit(1)
+    if mode() in ("fail", "skip"):
+        if phase == "" and (state / "dead").exists():
+            getattr(pytest, mode())("служба не отвечает")
+        if "__mutmut_" in phase:
+            (state / "dead").touch()
+"""
+
+
 @pytest.fixture(scope="module")
 def toy(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """Игрушечный проект: `a` тест проверяет, `b` — только зовёт; две настоящие части статистики."""
+    """Игрушечный проект: `a` проверяют быстрый тест и медленный, `b` тест только зовёт; две
+    настоящие части статистики."""
     root = tmp_path_factory.mktemp("toy")
     backend = root / "backend"
     (backend / "tests").mkdir(parents=True)
@@ -387,11 +428,14 @@ def toy(tmp_path_factory: pytest.TempPathFactory) -> Path:
         encoding="utf-8",
     )
     for name, line in (("a", "assert a.f(1) == 2"), ("b", "b.f(1)")):
-        text = f"from pkg import {name}\n\n\ndef test_{name}():\n    {line}\n"
+        text = f"import time\n\nfrom pkg import {name}\n\n\ndef test_{name}():\n    {line}\n"
         (backend / "tests" / f"test_{name}.py").write_text(text, encoding="utf-8")
+    with (backend / "tests" / "test_a.py").open("a", encoding="utf-8") as out:
+        out.write("\n\ndef test_a_slow():\n    time.sleep(0.1)\n    assert a.f(1) == 2\n")
+    (backend / "tests" / "conftest.py").write_text(CONFTEST, encoding="utf-8")
     (root / ".gitignore").write_text("mutants/\n.venv\nparts/\n*.args\n", encoding="utf-8")
     make_repo(root, ("pkg/a.py", "pkg/b.py"))
-    for name in (SCRIPT.name, "mutation_recheck.py"):
+    for name in (SCRIPT.name, "mutation_recheck.py", "mutation_run.py"):
         shutil.copy(SCRIPT.with_name(name), root / "scripts" / name)
     (backend / ".venv").symlink_to(sys.prefix)
     for number, name in ((1, "a"), (2, "b")):
@@ -423,15 +467,70 @@ def test_a1924_gate_with_ready_stats_judges_the_same_without_the_suite(toy: Path
     stale.write_text("{}", encoding="utf-8")
     ready, codes = judge(toy, MUTATION_STATS=str(toy / "parts"))
     merged = json.loads(stale.read_text(encoding="utf-8"))
-    said = "готовая статистика — тестов 2, функций с тестами 2"
+    said = "готовая статистика — тестов 3, функций с тестами 2"
     assert (own.returncode, said in own.stdout) == (0, False), own.stdout + own.stderr
     assert (ready.returncode, said in ready.stdout) == (0, True), ready.stdout + ready.stderr
     assert codes == expected
     assert sorted(set(codes.values())) == [0, 1]
     assert sorted(merged["duration_by_test"]) == [
         "tests/test_a.py::test_a",
+        "tests/test_a.py::test_a_slow",
         "tests/test_b.py::test_b",
     ]
+
+
+def clean(state: Path) -> list[str]:
+    """Тесты, что шли без порчи, по порядку: чистый прогон и проверка убивших."""
+    rows = (state / "journal").read_text(encoding="utf-8").splitlines()
+    return [row.removeprefix("|") for row in rows if row.startswith("|")]
+
+
+def test_a1924_clean_run_is_short_and_the_killers_pass_after(toy: Path, tmp_path: Path) -> None:
+    """A1924: своя статистика — чистым прогоном идут все тесты порч; готовая — по быстрому тесту на
+    функцию, а после порч — убившие тесты, каждый раз."""
+    own, ready = tmp_path / "own", tmp_path / "ready"
+    own.mkdir()
+    ready.mkdir()
+    judge(toy, TOY_STATE=str(own))
+    done, _ = judge(toy, MUTATION_STATS=str(toy / "parts"), TOY_STATE=str(ready))
+    assert sorted(clean(own)) == ["test_a", "test_a_slow", "test_b"]
+    assert (done.returncode, clean(ready)) == (0, ["test_a", "test_b", "test_a"]), done.stdout
+    said = "до порч быстрых тестов 2 вместо 3"
+    assert (said in done.stdout, "убивших тестов 1 у порч 2" in done.stdout) == (True, True)
+
+
+def test_a1924_process_that_left_amid_a_test_names_the_killer(toy: Path, tmp_path: Path) -> None:
+    """A1924: процесс порчи вышел посреди теста, мимо pytest, — убивший назван: это начатый тест."""
+    (tmp_path / "mode").write_text("exit", encoding="utf-8")
+    done, _ = judge(toy, MUTATION_STATS=str(toy / "parts"), TOY_STATE=str(tmp_path))
+    ran = ["test_a", "test_b"]
+    assert (done.returncode, clean(tmp_path)) == (0, ran + ran), done.stdout + done.stderr
+    assert "убивших тестов 2 у порч 4" in done.stdout
+
+
+@pytest.mark.parametrize(
+    ("mode", "dead", "said"),
+    [
+        ("fail", True, "Failed to run clean test"),
+        ("fail", False, "без порчи упал tests/test_a.py::test_a, а им убито порч 2"),
+        ("skip", False, "без порчи не прошёл tests/test_a.py::test_a, а им убито порч 2"),
+        ("crash", False, "убита, а убившего теста нет: pkg.a.x_f__mutmut_1"),
+    ],
+    ids=["dead-before", "died-amid", "skipped", "no-killer"],
+)
+def test_a1924_kill_without_a_clean_killer_is_not_judged(
+    toy: Path, tmp_path: Path, mode: str, dead: bool, said: str
+) -> None:
+    """A1924: служба умерла до порч или посреди них, убивший тест без порчи пропущен или не назван —
+    «убита» не доказана: доля не судит, счёта не пишет и говорит почему."""
+    (tmp_path / "mode").write_text(mode, encoding="utf-8")
+    if dead:
+        (tmp_path / "dead").touch()
+    env = {"MUTATION_SHARD": "1/1", "MUTATION_COUNTS_DIR": str(tmp_path / "counts")}
+    done, _ = judge(toy, MUTATION_STATS=str(toy / "parts"), TOY_STATE=str(tmp_path), **env)
+    out = done.stdout + done.stderr
+    assert (done.returncode, said in out) == (1, True), out
+    assert not list(tmp_path.rglob("*.counts"))
 
 
 def test_a1926_gate_shards_judge_every_mutant_once(toy: Path, tmp_path: Path) -> None:
@@ -440,16 +539,35 @@ def test_a1926_gate_shards_judge_every_mutant_once(toy: Path, tmp_path: Path) ->
     _, expected = judge(toy)
     found: dict[str, str] = {}
     sizes = []
+    ran = []
     for number in range(1, 6):
+        state = tmp_path / str(number)
+        state.mkdir()
+        (state / "journal").touch()
         env = {"MUTATION_SHARD": f"{number}/5", "MUTATION_COUNTS_DIR": str(tmp_path)}
-        done, _ = judge(toy, MUTATION_STATS=str(toy / "parts"), **env)
+        done, _ = judge(toy, MUTATION_STATS=str(toy / "parts"), TOY_STATE=str(state), **env)
         assert done.returncode == 0, done.stdout + done.stderr
+        ran.append(clean(state))
         body = json.loads((tmp_path / f"plan-{number}-of-5.json").read_text(encoding="utf-8"))
         found |= body["outcomes"]
         sizes.append(len(body["mine"]))
     done = run("sum", "--dir", tmp_path, "--count", 5)
     assert (done.returncode, sizes) == (0, [1, 1, 1, 1, 0]), done.stderr
     assert found == {name: {0: "survived", 1: "killed"}[code] for name, code in expected.items()}
+    assert ran == [["test_a"] * 2, ["test_a"] * 2, ["test_b"], ["test_b"], []]
+
+
+def test_a1924_clean_run_never_asks_for_the_whole_suite() -> None:
+    """A1924: у функций порч тестов нет — чистым прогоном идёт самый быстрый тест набора: пустой
+    список тестов pytest понял бы как весь набор."""
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import mutation_run as m; "
+        "m.state().duration_by_test.update({'slow': 2.0, 'quick': 1.0}); "
+        "print(m.quickest(['pkg.a.x_f__mutmut_1']), m.quickest(['pkg.a.*']))"
+    )
+    asked = [sys.executable, "-B", "-c", code, str(SCRIPT.parent)]
+    done = subprocess.run(asked, capture_output=True, text=True, timeout=60, check=False)
+    assert done.stdout == "['quick'] ['quick']\n", done.stderr
 
 
 def test_a1921_gate_does_not_judge_without_a_part(toy: Path, tmp_path: Path) -> None:

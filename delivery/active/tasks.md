@@ -56,6 +56,8 @@
   неудачи подряд 0 в своей транзакции.
 - `test_config.py::test_login_setting_of_one_is_accepted` — 1 принята у каждой настройки.
 - `test_config.py::test_login_defaults_are_the_example_values` — умолчания равны `.env.example`.
+- `test_hash_writers.py::test_a_write_by_a_key_in_brackets_and_by_update_is_named` — страж записей
+  хеша видит ключ в скобках и `update(…)`: так пишет перехеш входа; `login._enter` — в его списке.
 - `test_access_models.py` — ревизия `0014`: колонки, ограничение неудач подряд, откат —
   `test_login_counts_revision_comes_over_old_users_and_goes_with_its_downgrade`,
   `test_failed_in_row_below_zero_is_refused_by_its_check`,

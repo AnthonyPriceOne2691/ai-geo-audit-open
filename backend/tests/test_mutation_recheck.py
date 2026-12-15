@@ -324,12 +324,12 @@ def test_code_run_at_import_is_loaded_without_a_mutant(tmp_path: Path) -> None:
 
 
 def test_failed_collection_is_not_an_empty_choice(tmp_path: Path) -> None:
-    """К5: файл тестов не собирается и без порчи — код ≠ 0 и свои слова, не «не доказала ничего»
+    """К5: файл тестов не собирается и без порчи — свой код 4 и свои слова, не «не доказала ничего»
     пустой выборки; тесты не гоняются."""
     where = tree(tmp_path, {FN: [("test_add", 0.01)]})
     (where / "mutants" / "tests" / "test_calc.py").write_text("import pkg.gone\n", encoding="utf-8")
     code, seen, runs, out = recheck(where, KILLED)
-    assert (code != 0, seen, runs) == (True, [], []), out
+    assert (code, seen, runs) == (4, [], []), out
     said = ("сбор тестов без порчи не прошёл" in out, "не доказала ничего" in out)
     assert said == (True, False), out
 

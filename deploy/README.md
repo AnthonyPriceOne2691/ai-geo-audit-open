@@ -393,7 +393,8 @@ DATABASE_URL="$stub" REDIS_URL="$silent" \
    по Id копии и с секунды её перезапуска. Окно событий кончается на секунду позже «сейчас»: команда
    кончается сама, а выход в последнюю секунду в окно попадает. Выходы прежних `up` не судятся:
    события докер отдаёт не за всё время.
-4. Перезапуск не удался или прерван (Ctrl-C) — остальные копии блок не трогает и называет.
+4. Перезапуск не удался или цикл прерван (Ctrl-C, и на чтении исхода тоже) — остальные копии блок
+   не трогает и называет.
 5. После всех перезапусков каждая копия должна снова слушать очередь: её старт ждём в журнале раз в
    секунду, до 30 раз. Не поднялась — красное «k из n»: посмотреть `dc ps -a worker` и её журнал.
    Упала одна — аудиты берут оставшиеся; при общей причине — файл сервера, Redis — лягут все: блок
@@ -423,7 +424,8 @@ if [ "$busy" != "задач в работе: 0, ждут в очереди: 0" ]
 fi
 copies=$(docker ps -aq --no-trunc --filter label=com.docker.compose.project=ai-geo-audit \
   --filter label=com.docker.compose.service=worker --filter label=com.docker.compose.oneoff=False)
-all=0; soft=0; said=0; marks=""; stuck=""; left=""
+all=0; soft=0; said=0; marks=""; stuck=""; left=""; cut=""
+trap 'cut=да' INT
 for id in $copies; do
   if [ -n "$stuck" ]; then left="$left $id"; continue; fi
   since=$(date -u +%s)
@@ -436,9 +438,11 @@ for id in $copies; do
   all=$((all + 1))
   if [ "$code" = 0 ]; then soft=$((soft + 1)); fi
   if [ "$stops" = 1 ]; then said=$((said + 1)); fi
+  if [ -n "$cut" ]; then stuck=$id; fi
 done
+trap - INT
 if [ -n "$stuck" ]; then
-  echo "перезапуск копии $stuck не удался или прерван — остальные не трогаю"
+  echo "копия $stuck: перезапуск или чтение исхода не удались или прерваны — остальные не трогаю"
   echo "не перезапускались:${left:- нет}"
   exit 1
 fi

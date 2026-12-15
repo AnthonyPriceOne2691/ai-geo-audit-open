@@ -26,6 +26,7 @@
   `backend/tests/test_stack_oracle_observe.py::test_a213_worker_stub_refusal_names_the_address`,
   `::test_a213_database_counts_worker_task_connections`,
   `::test_a213_worker_exits_soft_restart_each_copy`,
+  `::test_a213_worker_busy_reads_started_and_waiting_without_cleanup`,
   `::test_a213_worker_journal_ring_outcome_and_failed_registry`,
   `::test_a213_worker_registry_reads_failed_jobs_without_cleanup`.
 - `backend/tests/test_registry_rehearsal.py::test_settle_waits_for_living_children_up_to_its_limit`
@@ -44,7 +45,8 @@
   decisions.
 - [x] T7: наблюдения worker в памятке (решение ведущей 2026-12-15) — тесты, памятка; правки
   бандла -6: журнал по каждой копии (r4 [П]1), неотвечающая очередь заглушки (мелочь третьей),
-  выходы мягким перезапуском каждой копии (красный шаг прогона 49510942498).
+  выходы мягким перезапуском каждой копии (красный шаг прогона 49510942498); правка бандла -7:
+  перезапуск только без задач в работе и в очереди (мелочь третьей [М]1).
 - [ ] T6: сверка — eval-smoke, verify-report с номером прогона, строка сверки в запросе.
 
 ## Уроки по путям T3
@@ -70,7 +72,7 @@
   строки подряд в одном потоке.
 - L444 — применён: копии worker в наблюдениях выходов и журнала — по Id из `dc ps -q worker`,
   без списка имён и без числа копий.
-- L340 — проверен: каждую из 22 порч блоков worker убивает свой случай, а не случай другого
+- L340 — проверен: каждую из 30 порч блоков worker убивает свой случай, а не случай другого
   смысла.
 - L448 — рассмотрен: наблюдения памятки судят один поток по порядку (`exec 2>&1` в
   `deploy_memo.script`) — то, что видит оператор; строки отказа migrate идут в stderr, код

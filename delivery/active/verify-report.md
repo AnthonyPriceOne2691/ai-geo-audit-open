@@ -22,8 +22,8 @@
   фикстуры `redis_url`; файл 6в-5 не трогает, их гоняет CI со службами.
 - Наблюдения worker (T7): `test_stack_oracle_observe.py`, `test_deploy_memo.py`, шаг живого
   подъёма (`test_stack_oracle_up.py`, `test_stack_oracle_up_memo.py`), таблица шагов,
-  репетиция по реестру, `test_stack_oracle.py`, `test_oracle_guard.py` — 278 passed,
-  2026-12-15T10:09:47Z → 10:09:55Z, рабочее дерево на `9bf3cd4` (правки бандла -6).
+  репетиция по реестру, `test_stack_oracle.py`, `test_oracle_guard.py` — 286 passed,
+  2026-12-15T10:24:53Z → 10:25:02Z, рабочее дерево на `f98185c` (правки бандлов -6 и -7).
 - В CI — джоба `tests` прогона запроса: впишу по сообщению ведущей.
 
 ## Красное до кода (T3)
@@ -44,6 +44,8 @@
   неотвечающая очередь заглушки, «остановлен» по выходам.
 - `a109242` на своём архиве (красный шаг прогона 49510942498) — 6 красных: все случаи
   `test_a213_worker_exits_soft_restart_each_copy` — выходы мягким перезапуском каждой копии.
+- `8e79663` на своём архиве (мелочь третьей [М]1) — 13 красных: все случаи выходов — чтение
+  занятости до перезапуска, и четыре случая сценария занятости в копии.
 
 ## Порчи (T3)
 
@@ -58,16 +60,19 @@
 - Файл пробы A62 в прогоне публикации: 6 из 6 убиты, контроль — 22 прошло: проба всегда в копии;
   прежняя проверка образа; образ без проверки пробы; признак публикации наоборот; признак —
   любое значение флага (выжила на `66977aa`, убита случаем «флаг не 1» `94d8403`).
-- Наблюдения worker в памятке (T7 и правки -6, архив `9bf3cd4`, файлы
-  `test_stack_oracle_observe.py` и `test_deploy_memo.py` целиком): 22 из 22 убиты, контроль —
-  51 прошло. Выходы: пустой отбор зелёный — в каждой из двух строк; код выхода не судится;
+- Наблюдения worker в памятке (T7 и правки -6 и -7, архив `f98185c`, файлы
+  `test_stack_oracle_observe.py` и `test_deploy_memo.py` целиком): 30 из 30 убиты, контроль —
+  59 прошло. Занятость до перезапуска: не судится; перезапуск после «занято» и после «не
+  прочитано»; без проверки числа; реестр начатых с уборкой; без ждущих; без начатых; порог
+  выше одной задачи. Выходы: пустой отбор зелёный — в каждой из двух строк; код выхода не судится;
   «остановлен» — не меньше одной; события без отбора копии; события и журнал за 2 ч; без
   перезапуска; окно событий без конца; журнал не копии; любое из двух условий — не в коде
   блока. Журнал и прочие: журнал за сутки; реестр с уборкой; реестр чужой очереди; соединения
   не задач; заглушка не у worker; заглушка роли миграций; сбой звонка — иной строкой; сбой
   звонка, копии и реестр — не в коде блока. Выжила на `28d18fb` «пустой отбор у строки
   «остановлен»» — убита случаем `9bf3cd4`; на `9622baf` — «остановлен» не в коде блока, убита
-  сверкой кода блока с судом строк (`a109242`).
+  сверкой кода блока с судом строк (`a109242`); на `aa9fac1` — перезапуск после «не прочитано»
+  (лишняя строка, перезапуска нет) и порог выше одной задачи — убиты случаями `f98185c`.
 
 Покрытие изменённого (L278): операторы диффа `8219abf..16146a0` в `scripts/stack_oracle_up.py` —
 4 из 4, в `scripts/stack_oracle_observe.py` — 7 из 7 (`coverage` по файлам тестов шага).
@@ -88,7 +93,8 @@
   `docker` и `journalctl`, реестр подставным клиентом, порчи — 11 из 11 убиты
   at=2026-12-15T09:40:11Z; после правок -6 — выходы мягким перезапуском каждой копии, журнал по
   копиям, неотвечающая очередь заглушки: 278 passed, порчи — 22 из 22 убиты
-  at=2026-12-15T10:09:55Z
+  at=2026-12-15T10:09:55Z; после правки -7 — перезапуск только без задач: 286 passed, порчи —
+  30 из 30 убиты at=2026-12-15T10:25:02Z
 - `deploy/deploy.py`: прогнал `pytest tests/test_deploy_*.py` (с `test_deploy_rehearsal.py` — `up
   --rehearsal` с обоими дайджестами), увидел зелёные at=2026-12-15T09:09:37Z
 - `scripts/deploy_memo.py`: прогнал `pytest tests/test_deploy_memo.py
@@ -122,17 +128,18 @@
 
 - Гейт `scripts/delivery_check.py --diff-base 70e150e`, фаза verify — 0 ошибок, 3
   предупреждения: ревью рисковых мест (чтение третьей), подпись необратимого (окно владельца),
-  `asserts_reviewed_by` (ведущая); breakers — файлов 21, `net_loc` 2988 (+3037/−49).
-- Хуки: pre-commit на всех файлах каждого коммита T3, T6, T7 и правок -6 — чисто; pre-push
-  `--from-ref 70e150e --to-ref 9bf3cd4` — dead-code, delivery-gate, baseline-ratchet,
+  `asserts_reviewed_by` (ведущая); breakers — файлов 21, `net_loc` 3053 (+3102/−49).
+- Хуки: pre-commit на всех файлах каждого коммита T3, T6, T7 и правок -6 и -7 — чисто; pre-push
+  `--from-ref 70e150e --to-ref f98185c` — dead-code, delivery-gate, baseline-ratchet,
   new-dependency, root-guard — Passed.
 - mypy по `scripts/stack_oracle_up.py`, `scripts/stack_oracle_deploy.py`, `memo_fakes.py`,
   `test_stack_oracle_up_memo.py`, после правки пробы A62 — по `scripts/stack_oracle.py` и
   `scripts/stack_oracle_publish.py`, после T7 — по `memo_fakes.py` — без замечаний;
-  `test_stack_oracle_observe.py` — 4 прежних замечания файла, новых нет (и после правок -6).
-- A23: скан слов и поясов на каждом новом и изменённом файле T3, T6, T7 и правок -6 — 0. Пункт 1: «имени
-  соседа» в строке шага (`stack_oracle_up.py`, `eval-smoke.md`) — прежняя фраза о чужом стеке
-  сервера (`NEIGHBOR_NAME`), перенесена переносом строки; «(п. 12)» — заголовок сверки.
+  `test_stack_oracle_observe.py` — 4 прежних замечания файла, новых нет (и после правок -6 и -7).
+- A23: скан слов и поясов на каждом новом и изменённом файле T3, T6, T7 и правок -6 и -7 — 0.
+  Пункт 1: «имени соседа» в строке шага (`stack_oracle_up.py`, `eval-smoke.md`) — прежняя
+  фраза о чужом стеке сервера (`NEIGHBOR_NAME`), перенесена переносом строки; «(п. 12)» —
+  заголовок сверки.
 - Длина: `stack_oracle_up.py` — 490 из 500; `test_stack_oracle_up.py` — 996 из 1000: новые
   тесты — своим файлом `test_stack_oracle_up_memo.py`, подставные команды — `memo_fakes.py`.
 
@@ -155,8 +162,8 @@
 
 База: `70e150e` · сгенерировано `assert_digest.sh`
 
-Новых/изменённых утверждений: **189**, из них без ссылки на пример спеки:
-**156**. Вопрос к каждому непривязанному один: **откуда взято ожидаемое
+Новых/изменённых утверждений: **194**, из них без ссылки на пример спеки:
+**161**. Вопрос к каждому непривязанному один: **откуда взято ожидаемое
 значение — из спеки или придумано под реализацию?**
 
 ```
@@ -271,8 +278,10 @@ A195	assert memo.judge(lock, 1, f"{tail}\n  got abc\n") == ["подменённ�
 -	assert (problems == []) == (not red), out
 -	assert "код выхода не по суду" not in problems, out
 -	assert not red or red in out.splitlines()
+-	assert calls[0] == "docker compose exec -T worker python -"
+-	assert (out.splitlines(), calls[1:]) == ([red], [""]), calls
 -	assert copies or ONCE + "0 из 0" in out.splitlines(), out
--	assert calls[0] == "docker compose ps -q worker"
+-	assert calls[1] == "docker compose ps -q worker"
 -	assert next(rows) == f"docker restart {copy}"
 -	assert events, calls
 -	assert next(rows) == f"{journal}@{events[1]} -o cat --no-pager"
@@ -284,6 +293,9 @@ A195	assert memo.judge(lock, 1, f"{tail}\n  got abc\n") == ["подменённ�
 -	assert calls[1 : 1 + len(ids)] == [f"journalctl {each.format(i)}" for i in ids]
 -	assert calls[1 + len(ids)] == whole
 -	assert " exec -T worker python -" in calls[2 + len(ids)]
+-	assert capsys.readouterr().out == f"{started + waiting}\n"
+-	assert client.keys == ["rq:wip:audits", "rq:queue:audits"]
+-	assert urls == [config.storage.redis_url.get_secret_value()]
 -	assert capsys.readouterr().out == f"упавших задач в реестре: {failed}\n"
 -	assert client.keys == ["rq:failed:audits"]
 -	assert urls == [config.storage.redis_url.get_secret_value()]
@@ -353,10 +365,10 @@ A180	assert ("push", f"{PATHS[1]}:{SHA}") not in job.docker.calls
 
 Примеры спеки (`delivery/active/spec.md`): A180 A195 A213 A23.
 
-Привязаны к примерам: **A180 A195 A213**. Остальные 156 — нет.
+Привязаны к примерам: **A180 A195 A213**. Остальные 161 — нет.
 
 Читать нужно **только строки с `-` в первой колонке**: их ожидание
 ничем не подписано. Подпись: `asserts_reviewed_by: human:… at=…`.
 Старый тест, чьё ожидание поменял пример этой спеки, называет в метке и номер нового — прежний к ней не привязывает.
 
-asserts_without_example: 156
+asserts_without_example: 161

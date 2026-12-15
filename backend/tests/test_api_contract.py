@@ -12,10 +12,13 @@ from collections.abc import AsyncIterator
 import api_probes as probes
 import dbtools
 import httpx
+import passtools
 import pytest
+from fastapi import APIRouter
 
 from ai_geo_audit.api import access, limits
 from ai_geo_audit.api.app import create_app
+from ai_geo_audit.api.contract import Refusal
 from ai_geo_audit.logs import setup as log_setup
 
 SIGNED_OUT = probes.sample("signed-out")
@@ -51,13 +54,15 @@ WITHOUT_PASS = [
 
 @pytest.mark.parametrize(("method", "path", "headers"), WITHOUT_PASS)
 async def test_a42_without_a_valid_pass_everything_is_signed_out(
-    method: str, path: str, headers: dict[str, str]
+    method: str, path: str, headers: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A42: ворота с настоящей проверкой (до Ч1.9 она не признаёт ни одного пропуска): закрытая
+    """A42: ворота с настоящей проверкой (чужой пропуск она не признаёт; секрет подписи — `S`,
+    иначе чтение пропуска — ошибка настроек, а не отказ, Ч1.9): закрытая
     проба без заголовков, с `Authorization` `Bearer` и `Basic`, с чужим `X-Access-Token`;
     `/api/nope`; `/`; `/api/health/` и `/api/health/x`; закрытая проба и `/api/nope` методами
     `HEAD`, `OPTIONS`, `PUT`, `PATCH`, `DELETE` — всё 403 по образцу `signed-out`, без
     `WWW-Authenticate`. Есть адрес или нет, метод любой — ответ один; путь — точным равенством."""
+    passtools.use_secret(monkeypatch, passtools.S)
     async with probes.client(probes.build(check=access.visitor_for)) as http:
         response = await http.request(method, path, headers=headers)
     assert refused_signed_out(response) == []
@@ -385,3 +390,25 @@ async def test_a50_preflights_are_not_allowed_by_anyone() -> None:
     )
     assert refused_signed_out(closed) == []
     assert cors_headers(health) + cors_headers(closed) == []
+
+
+#: Проба долга H14 (L58): маршрут поднимает отказ договора со своим заголовком.
+kept = APIRouter(prefix="/api/probe")
+
+
+@kept.get("/kept-headers")
+async def kept_headers() -> None:
+    raise Refusal("not-found", headers={"X-Probe-Kept": "kept-1"})
+
+
+async def test_a_refusal_keeps_the_headers_it_is_raised_with() -> None:
+    """Без номера примера, долг H14 (L58): отказ договора, поднятый с заголовками, отдаёт их в
+    ответе; вид и тело — по образцу вида."""
+    app = probes.build()
+    app.include_router(kept)
+    async with probes.client(app) as http:
+        response = await http.get(
+            "/api/probe/kept-headers", headers={"X-Access-Token": probes.PASS}
+        )
+    assert (response.status_code, response.json()) == (404, probes.sample("not-found")["body"])
+    assert response.headers.get("x-probe-kept") == "kept-1"

@@ -21,6 +21,7 @@ import json
 import logging
 import socket
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -48,6 +49,7 @@ from starlette.routing import Route
 from starlette.types import ASGIApp
 
 from ai_geo_audit import config
+from ai_geo_audit.access.rights import Actor, Right, Role
 from ai_geo_audit.api import access
 from ai_geo_audit.api.app import create_app
 from ai_geo_audit.api.contract import RequestModel
@@ -68,8 +70,19 @@ WAIT = "/api/probe/wait"
 OPEN_BODY = "/api/probe/open-body"
 OPEN_ECHO = "/api/probe/open-echo"
 OWN_HEADERS = "/api/probe/own-headers"
-#: Вызовы закрытой пробы: по ним видно, дошёл ли запрос до обработчика.
+#: Вызовы закрытой пробы и проб прав: по ним видно, дошёл ли запрос до обработчика.
 CALLS: list[str] = []
+#: Пробы прав (Ч1.9): `needs(r)` каждого из пяти прав и `working_user`; отвечают 200.
+RIGHTS = "/api/probe/rights"
+WORKING = f"{RIGHTS}/working"
+RIGHT_PATHS = {right: f"{RIGHTS}/{right}" for right in Right}
+#: Вошедший подставной проверки: имя — почта `probe-visitor` (A41 Ч1.3а, A42 Ч1.3).
+PROBE_VISITOR = access.Visitor(
+    actor=Actor(user_id=1, role=Role.user, is_active=True),
+    email="probe-visitor",
+    must_change_password=False,
+    session_epoch=0,
+)
 SAMPLES = json.loads((dbtools.ROOT / "contracts" / "api-refusals.json").read_text("utf-8"))
 
 
@@ -92,6 +105,31 @@ class Loose(BaseModel):
 
 
 probes = APIRouter(prefix="/api/probe", dependencies=[Security(access.signed_in)])
+#: Пробы прав — без зависимости роутера: доступ каждой пробы объявлен у неё самой.
+rights_probes = APIRouter(prefix=RIGHTS)
+_working = Security(access.working_user)
+
+
+@rights_probes.get("/working")
+async def working(visitor: access.Visitor = _working) -> dict[str, str]:
+    CALLS.append(f"working:{visitor.name}")
+    return {"visitor": visitor.name}
+
+
+def _right_probe(right: Right) -> None:
+    """Проба `needs(right)`: зависимость — значением по умолчанию, не аннотацией: аннотации
+    FastAPI ищет в глобалах модуля, локального `right` там нет (L43)."""
+    needed = Security(access.needs(right))
+
+    async def probe(visitor: access.Visitor = needed) -> dict[str, str]:
+        CALLS.append(f"{right}:{visitor.name}")
+        return {"right": str(right)}
+
+    rights_probes.add_api_route(f"/{right}", probe, methods=["GET"], name=f"probe_{right}")
+
+
+for _right in Right:
+    _right_probe(_right)
 
 
 @probes.get("/closed")
@@ -215,8 +253,14 @@ async def open_echo(request: Request) -> dict[str, str]:
 
 
 async def known_pass(token: str) -> access.Visitor | None:
-    """Подставная проверка: признаёт только тестовый пропуск."""
-    return access.Visitor("probe-visitor") if token == PASS else None
+    """Подставная проверка: признаёт только тестовый пропуск — вошедший новой формы Ч1.9 с
+    почтой `probe-visitor`, Юзер без признака «сменить пароль»."""
+    return PROBE_VISITOR if token == PASS else None
+
+
+async def known_flagged(token: str) -> access.Visitor | None:
+    """Подставная проверка: тестовый пропуск — вошедший с признаком «сменить пароль»."""
+    return replace(PROBE_VISITOR, must_change_password=True) if token == PASS else None
 
 
 async def broken_check(token: str) -> access.Visitor | None:
@@ -343,8 +387,9 @@ async def socket_probe(socket: WebSocket) -> None:
     await socket.close()
 
 
-def defect_app(name: str) -> FastAPI:
-    """Приложение с одним дефектом обхода (A52); остальное — как у `create_app()`."""
+def defect_app(name: str, check: access.VisitorCheck = known_pass) -> FastAPI:
+    """Приложение с одним дефектом обхода (A52); остальное — как у `create_app()`, проверка
+    пропуска — `check`: с Ч1.9 у приложения есть продление и выход, им нужен настоящий пропуск."""
     if name == "empty":
         bare = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
         bare.state.open_paths = {}
@@ -368,14 +413,15 @@ def defect_app(name: str) -> FastAPI:
         listed["/api/heath"] = "проба: опечатка в списке"
     elif name == "websocket":
         router.add_api_websocket_route(path, socket_probe)
-    app = create_app(visitor_for=known_pass, open_paths=listed)
+    app = create_app(visitor_for=check, open_paths=listed)
     app.include_router(router)
     return app
 
 
-def clean_app() -> FastAPI:
+def clean_app(check: access.VisitorCheck = known_pass) -> FastAPI:
     """Приложение без дефектов: маршруты во включённом роутере, в роутере, включённом в роутер,
-    внутри `Mount`, со скрытой схемой и с телом на базе схем запросов (A52)."""
+    внутри `Mount`, со скрытой схемой и с телом на базе схем запросов (A52); проверка пропуска —
+    `check`."""
     outer = APIRouter(prefix="/api/clean")
     inner = APIRouter(prefix="/inner")
     inner.add_api_route("/deep", ok)
@@ -383,7 +429,7 @@ def clean_app() -> FastAPI:
     outer.add_api_route("/hidden", ok, include_in_schema=False)
     outer.add_api_route("/body", clean_body, methods=["POST"])
     outer.include_router(inner)
-    app = create_app(visitor_for=known_pass)
+    app = create_app(visitor_for=check)
     app.include_router(outer)
     app.mount("/api/clean-mount", Starlette(routes=[Route("/z", plain)]))
     return app

@@ -327,7 +327,11 @@ async def answer(kind: str, monkeypatch: pytest.MonkeyPatch) -> object:
     probes.use_database(
         monkeypatch, probes.closed_port_url() if kind == "unavailable" else dbtools.own_url()
     )
-    async with probes.client(probes.build()) as http:
+    app = probes.build(
+        check=probes.known_flagged if kind == "change-password" else probes.known_pass
+    )
+    app.include_router(probes.rights_probes)
+    async with probes.client(app) as http:
         if kind in ("health-ok", "unavailable"):
             return await http.get("/api/health")
         if kind == "too-large":
@@ -343,6 +347,10 @@ async def answer(kind: str, monkeypatch: pytest.MonkeyPatch) -> object:
             return await http.post("/api/health")
         if kind == "invalid":
             return await http.post(probes.BODY, json={"limit": 1}, headers=token)
+        if kind == "permission":
+            return await http.get(probes.RIGHT_PATHS["keys"], headers=token)
+        if kind == "change-password":
+            return await http.get(probes.WORKING, headers=token)
         return await http.get(probes.BOOM, headers=token)
 
 

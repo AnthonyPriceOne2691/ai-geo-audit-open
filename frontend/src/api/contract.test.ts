@@ -19,6 +19,8 @@ const REFUSALS: Record<string, ApiErrorKind> = {
   unavailable: 'server',
   'too-large': 'server',
   busy: 'server',
+  permission: 'refused',
+  'change-password': 'refused', // pragma: allowlist secret
   'proxy-too-large': 'server',
   'proxy-bad-gateway': 'server',
   'proxy-gateway-timeout': 'server',

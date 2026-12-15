@@ -168,25 +168,20 @@ def test_a213_script_runs_command_after_compose_preamble() -> None:
 
 #: Имя движка задачи worker — им помечены его соединения в `pg_stat_activity`.
 TASK = inspect.signature(storage_engine.task_engine).parameters["name"].default
-#: Выходы за окно: две копии с кодом 0, разовый контейнер и копия чужого проекта — не в счёт.
-EXITS = (
-    "ai-geo-audit-worker-1 0\nai-geo-audit-worker-run-0a1b2c3d4e5f 1\n"
-    "ai-geo-audit-oracle-0123456789-worker-1 137\nai-geo-audit-worker-2 0\n"
-)
 STARTED = '{"message": "воркер: слушаю очередь audits"}\n'
 IDLE = '{"message": "задача аудита: в очереди нет ждущих аудитов"}\n'
 MISSED = '{"message": "воркер: звонок на старте не прошёл: ConnectionError"}\n'
 STOPPED = '{"message": "воркер: остановлен"}\n'
-#: Копия worker в строке события: имя проекта, сервис и номер.
-WORKER_RE = re.compile(r"ai-geo-audit-worker-[0-9]+ ")
 #: Ответ копии worker о реестре упавших.
 EMPTY = "упавших задач в реестре: 0\n"
-#: Подставные `docker` и `journalctl`: вызов — в файл; ответы — из окружения и, у журнала
-#: копии, из файла `$JOURNALS/<Id>`, без отбора по копии — `$JOURNALS/all`.
+#: Подставные `docker` и `journalctl`: вызов — в файл; ответы — из окружения и из файлов
+#: `$JOURNALS`: журнал копии — `<Id>`, без отбора по копии — `all`; события копии — `die-<Id>`.
 FAKES = {
     "docker": (
         'printf \'docker %s\\n\' "$*" >> "$CALLS"\n'
-        'case "$*" in\n  events*) printf \'%s\' "$EVENTS" ;;\n'
+        'case "$*" in\n  events*) for arg in "$@"; do case "$arg" in container=*)\n'
+        '    cat "$JOURNALS/die-${arg#*=}" 2>/dev/null ;; esac; done ;;\n'
+        "  restart*) printf '%s\\n' \"$2\" ;;\n"
         "  *' ps -q worker') printf '%s' \"$COPIES\" ;;\n"
         "  *' exec '*) cat > /dev/null; printf '%s' \"$REGISTRY\" ;;\nesac\n"
     ),
@@ -202,7 +197,8 @@ def worker_block(
     tmp_path: Path, name: str, journals: dict[str, str], **said: str
 ) -> tuple[list[str], str, list[str]]:
     """Команда наблюдения памятки под `bash`, как `memo.script`, но `dc` — подставной `docker
-    compose` без каталога сервиса. Ответ — причины суда, вывод одним потоком и вызовы."""
+    compose` без каталога сервиса. Ответ — причины суда, вывод одним потоком и вызовы. Код
+    выхода — тот, что видит оператор: красное — не 0, даже когда суд строк уже красный."""
     tools, folder = tmp_path / "bin", tmp_path / "journals"
     tools.mkdir()
     folder.mkdir()
@@ -220,7 +216,9 @@ def worker_block(
         ["bash", "-c", body], env=env, capture_output=True, text=True, check=False, timeout=30
     )
     out = done.stdout + done.stderr
-    return memo.judge(obs, done.returncode, out), out, calls.read_text(encoding="utf-8").split("\n")
+    problems = memo.judge(obs, done.returncode, out)
+    problems += [] if (done.returncode == 0) == (not problems) else ["код выхода не по суду"]
+    return problems, out, calls.read_text(encoding="utf-8").split("\n")
 
 
 def test_a213_worker_stub_refusal_names_the_address() -> None:
@@ -251,38 +249,50 @@ def test_a213_database_counts_worker_task_connections() -> None:
     assert f"соединений {name}: 0" in obs.expected
 
 
-@pytest.mark.parametrize(
-    ("events", "stopped", "red"),
-    [
-        (EXITS, 2, ""),
-        (
-            EXITS + "ai-geo-audit-worker-3 137\n",
-            3,
-            "код выхода не 0 у копий worker: 1",
-        ),
-        ("ai-geo-audit-worker-run-0a1b2c3d4e5f 1\n", 0, "выходов копий worker за 2 ч: нет"),
-        (EXITS, 1, "записей «воркер: остановлен» по числу выходов: нет — 1 при выходах 2"),
-    ],
-)
-def test_a213_worker_exits_judge_copies_only(
-    tmp_path: Path, events: str, stopped: int, red: str
-) -> None:
-    """Коды выхода копий worker по событиям докера за окно с концом — команда кончается сама;
-    разовые контейнеры и копии чужого проекта не в счёт; выхода копий нет — тоже красное. У
-    каждого выхода — запись «воркер: остановлен» в журнале копий с теми же именами."""
-    journals = {"all": STOPPED * stopped}
-    problems, out, calls = worker_block(tmp_path, "observe-worker-exits", journals, EVENTS=events)
-    assert (problems == []) == (not red), out
-    assert not red or red in out.splitlines()
-    assert calls[0].startswith("docker events --since 2h --until 0s --filter event=die")
-    copies = sorted({row.split()[0] for row in events.splitlines() if WORKER_RE.match(row)})
-    names = " ".join(f"CONTAINER_NAME={name}" for name in copies)
-    tail = f"--since 2 hours ago -o cat --no-pager {names}"
-    assert red == "выходов копий worker за 2 ч: нет" or calls[1].endswith(tail)
-
-
 #: Id копий worker от `dc ps -q worker`.
 WORKER_IDS = "a1\nb2\n"
+
+#: Мягкий выход копии: событие `die` с кодом 0 и одна запись «воркер: остановлен».
+SOFT = {"die-a1": "0\n", "die-b2": "0\n", "a1": STOPPED, "b2": STOPPED}
+#: Строки наблюдения выходов, у которых «все» сменяется на «k из n».
+ZERO = "копии worker с кодом выхода 0 после мягкого перезапуска: "
+ONCE = "копии worker с одной записью «воркер: остановлен»: "
+#: Шаблон кода выхода в строке события докера.
+CODE = "{{.Actor.Attributes.exitCode}}"
+
+
+@pytest.mark.parametrize(
+    ("copies", "changed", "red"),
+    [
+        (WORKER_IDS, {}, ""),
+        (WORKER_IDS, {"die-b2": "137\n"}, ZERO + "1 из 2"),
+        (WORKER_IDS, {"die-b2": ""}, ZERO + "1 из 2"),
+        (WORKER_IDS, {"a1": ""}, ONCE + "1 из 2"),
+        (WORKER_IDS, {"a1": STOPPED * 2}, ONCE + "1 из 2"),
+        ("", {}, ZERO + "0 из 0"),
+    ],
+)
+def test_a213_worker_exits_soft_restart_each_copy(
+    tmp_path: Path, copies: str, changed: dict[str, str], red: str
+) -> None:
+    """Мягкий перезапуск копий worker по одной; у каждой — событие `die` с кодом 0 и одна запись
+    «воркер: остановлен», то и другое — по Id копии и с секунды её перезапуска; окно событий с
+    концом — команда кончается сама. Выходы прежних `up` не судятся; копий нет — красное."""
+    journals = SOFT | changed
+    problems, out, calls = worker_block(tmp_path, "observe-worker-exits", journals, COPIES=copies)
+    assert (problems == []) == (not red), out
+    assert "код выхода не по суду" not in problems, out
+    assert not red or red in out.splitlines()
+    assert calls[0] == "docker compose ps -q worker"
+    rows = iter(calls[1:])
+    for copy in copies.split():
+        assert next(rows) == f"docker restart {copy}"
+        tail = f" --until 0s --filter container={copy} --filter event=die --format {CODE}"
+        events = re.fullmatch(f"docker events --since ([0-9]+){re.escape(tail)}", next(rows))
+        assert events, calls
+        journal = f"journalctl -t ai-geo-audit-worker CONTAINER_ID_FULL={copy} --since "
+        assert next(rows) == f"{journal}@{events[1]} -o cat --no-pager"
+    assert next(rows) == ""
 
 
 @pytest.mark.parametrize(
@@ -326,6 +336,7 @@ def test_a213_worker_journal_ring_outcome_and_failed_registry(
         tmp_path, "observe-worker-journal", journals, COPIES=copies, REGISTRY=registry
     )
     assert (problems == []) == (not red), out
+    assert "код выхода не по суду" not in problems, out
     assert not red or red in out.splitlines()
     assert calls[0].endswith(" ps -q worker")
     each = "-t ai-geo-audit-worker CONTAINER_ID_FULL={} --since 2 hours ago -o cat --no-pager"

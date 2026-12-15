@@ -30,6 +30,9 @@
 - `test_dockerfiles.py::test_the_browser_image_takes_the_base_fixes_of_the_backend_image`
 - `test_dockerfiles.py::test_a_new_base_fix_of_the_backend_image_is_red_for_the_browser_image`
 - `test_dockerfiles.py::test_base_fixes_count_only_in_the_final_stage`
+- `test_render_chromium.py::test_the_session_chromium_is_headless_with_the_sandbox_and_the_path_of_the_image`
+- `test_render_chromium.py::test_the_drawing_takes_the_error_classes_of_playwright`
+- `test_render_chromium.py::test_the_browser_is_closed_when_the_session_breaks`
 - `test_render_protocol.py::test_only_the_first_frame_has_the_small_limit`
 - `test_render_protocol.py::test_break_reasons_are_distinct_words`
 - `test_render_protocol.py::test_messages_come_back_as_they_were_sent`

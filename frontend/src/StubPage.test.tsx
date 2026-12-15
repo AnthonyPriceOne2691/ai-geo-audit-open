@@ -12,6 +12,7 @@ import { SERVICE_NAME } from './brand';
 import { StubPage } from './StubPage';
 import { answerQueue } from './test/audits';
 import { reply, sample } from './test/contract';
+import { answerReference } from './test/reference';
 import { renderWithProviders } from './test/render';
 import { answer } from './test/server';
 import { signIn } from './test/session';
@@ -47,6 +48,7 @@ describe('заглушка', () => {
     // `App` — с пропуском: без него за воротами сеанса вход, и сверка шла бы не по заглушке.
     signIn();
     answerQueue();
+    answerReference();
     render(<App />);
     await screen.findByRole('heading', { level: 1, name: SERVICE_NAME });
     const app = themeTrace();

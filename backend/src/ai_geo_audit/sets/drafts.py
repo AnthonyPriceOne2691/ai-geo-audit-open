@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ai_geo_audit.sets.copies import new_set
 from ai_geo_audit.sets.models import CheckSet, CheckSetItem, CheckSetVersion, VersionStatus
 from ai_geo_audit.sets.publication import UNCHANGED
-from ai_geo_audit.sets.service import SetRefusedError
+from ai_geo_audit.sets.service import SetRefusedError, StaleSetError
 from ai_geo_audit.sets.validation import (
     IN_ARCHIVE,
     NO_DRAFT,
@@ -27,7 +27,7 @@ from ai_geo_audit.sets.validation import (
     signed_draft,
     versions_of,
 )
-from ai_geo_audit.sets.writes import Outcome, write
+from ai_geo_audit.sets.writes import After, Outcome, write
 
 CREATED = "создан: черновик 1"
 SAVED = "сохранён: черновик {}, сохранений {}"
@@ -42,6 +42,7 @@ async def create_set(
     description: str = "",
     codes: Sequence[str],
     platform_models: str = "base",
+    after: After | None = None,
 ) -> Outcome:
     """Набор и черновик (1, 0) с составом: имя, описание, модели и коды — по проверкам записи."""
 
@@ -52,7 +53,7 @@ async def create_set(
         items = await composition(session, codes)
         return await new_set(session, clean, text, models, items, CREATED)
 
-    return await write(session, work)
+    return await write(session, work, after)
 
 
 async def save_draft(
@@ -62,6 +63,7 @@ async def save_draft(
     expected: tuple[int, int],
     codes: Sequence[str],
     platform_models: str | None = None,
+    after: After | None = None,
 ) -> Outcome:
     """Черновик целиком: есть — состав и модели заменяются, `saves` + 1; нет — новый max + 1 со
     знаком активной; тот же состав множеством и модели — без записи; набор в архиве — отказ."""
@@ -77,7 +79,7 @@ async def save_draft(
         elif found.active is not None and (found.active.id, found.active.saves) == sign:
             base = found.active
         else:
-            raise SetRefusedError(NO_DRAFT)
+            raise StaleSetError(NO_DRAFT)
         models = (
             base.platform_models if platform_models is None else checked_models(platform_models)
         )
@@ -103,11 +105,15 @@ async def save_draft(
         await session.execute(insert(CheckSetItem), rows)
         return Outcome(set_id, version_id, number, saves, SAVED.format(number, saves), True)
 
-    return await write(session, work)
+    return await write(session, work, after)
 
 
 async def discard_draft(
-    session: AsyncSession, set_id: int, *, expected: tuple[int, int]
+    session: AsyncSession,
+    set_id: int,
+    *,
+    expected: tuple[int, int],
+    after: After | None = None,
 ) -> Outcome:
     """Черновик по знаку — сначала строки, затем версия; набор без публикаций — целиком."""
 
@@ -124,4 +130,4 @@ async def discard_draft(
         words = DISCARDED.format(draft.number)
         return Outcome(set_id, draft.id, draft.number, draft.saves, words, True)
 
-    return await write(session, work)
+    return await write(session, work, after)

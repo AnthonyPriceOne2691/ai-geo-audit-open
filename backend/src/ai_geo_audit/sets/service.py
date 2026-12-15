@@ -53,7 +53,28 @@ ANSWER_CODES: Final = tuple(answer.code for answer in catalogs.ANSWERS)
 
 
 class SetRefusedError(ValueError):
-    """Отказ наборов словами: что не так и что делать."""
+    """Отказ наборов словами: что не так и что делать; несколько причин — по строке на каждую."""
+
+    @property
+    def reasons(self) -> list[str]:
+        """Причины по порядку — строки текста отказа."""
+        return str(self).split("\n")
+
+
+class StaleSetError(SetRefusedError):
+    """Знак правки устарел — `CHANGED`, `OTHER_DRAFT`, `NO_DRAFT`, `OTHER_ACTIVE` (Ч2.3 — 409)."""
+
+
+class SetsBusyError(SetRefusedError):
+    """Замок наборов не дождались за предел (Ч2.3 — 503 `busy`)."""
+
+
+class NoSetError(SetRefusedError):
+    """Набора с таким id нет (Ч2.3 — 404)."""
+
+
+class SetsNotLoadedError(SetRefusedError):
+    """Справочник не загружен — составу сверяться не с чем (Ч2.3 — 400 словами маршрута)."""
 
 
 class WriteFailedError(RuntimeError):
@@ -111,7 +132,7 @@ async def _lock(session: AsyncSession) -> None:
     except DBAPIError as exc:
         if getattr(exc.orig, "sqlstate", None) != _LOCK_NOT_AVAILABLE:
             raise
-        raise SetRefusedError(BUSY.format(limit)) from None
+        raise SetsBusyError(BUSY.format(limit)) from None
 
 
 async def codes_of(session: AsyncSession, version_id: int, revision_id: int) -> list[str]:

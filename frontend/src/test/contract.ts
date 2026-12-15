@@ -8,7 +8,13 @@ export interface Sample {
   id: string;
   status: number;
   headers: Record<string, string>;
-  body: { detail?: string; kind?: string; retry?: boolean; status?: string };
+  body: {
+    detail?: string;
+    kind?: string;
+    retry?: boolean;
+    status?: string;
+    reasons?: { field: string | null; text: string }[];
+  };
 }
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');

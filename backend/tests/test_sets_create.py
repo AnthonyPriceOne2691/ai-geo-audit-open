@@ -518,7 +518,7 @@ NO_WRITE = writes.Outcome(None, None, None, None, "ничего не меняе�
 #: Чем кончается работа после своей записи — и что отдаёт обёртка: исход или (класс, текст).
 ENDINGS: dict[str, tuple[BaseException | None, object]] = {
     "refusal": (service.SetRefusedError("проба: отказ"), ("SetRefusedError", "проба: отказ")),
-    "not-loaded": (store.NotLoadedError(store.NOT_LOADED), ("SetRefusedError", NOT_LOADED)),
+    "not-loaded": (store.NotLoadedError(store.NOT_LOADED), ("SetsNotLoadedError", NOT_LOADED)),
     "failure": (
         RuntimeError("подмена: сбой работы"),
         ("WriteFailedError", "сбой записи: RuntimeError — наборы не тронуты, повторите"),

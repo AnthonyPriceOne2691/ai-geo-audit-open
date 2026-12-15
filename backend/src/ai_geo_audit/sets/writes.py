@@ -7,6 +7,10 @@
 работы — тот же отказ, что у замка (проба 1 шага 0, decisions); справочник не загружен — отказ
 `NOT_LOADED` Ч2.1б; иной сбой до фиксации — «наборы не тронуты»; сбой на фиксации — «запись могла
 пройти». Тексты исключений базы и драйвера в отказы не идут (L57).
+
+Крючок `after` (Ч2.3) — после записи до фиксации, только у исхода с записью: журнал и предел
+правок пишутся в той же транзакции; его отказ — откат и отказ как есть, иное падение — сбой записи.
+Отказы, которые маршрут переводит по классу, — подклассы `SetRefusedError` из `service`.
 """
 
 from __future__ import annotations
@@ -23,9 +27,12 @@ from ai_geo_audit.sets.service import (
     BUSY,
     CommitFailedError,
     SetRefusedError,
+    SetsBusyError,
+    SetsNotLoadedError,
     WriteFailedError,
     _lock,
 )
+from ai_geo_audit.storage.hooks import HookRefusedError
 
 _LOCK_NOT_AVAILABLE: Final = "55P03"
 NOT_FRESH: Final = "запись набора — с новой транзакции: закройте начатую и повторите"
@@ -43,22 +50,27 @@ class Outcome(NamedTuple):
 
 
 Work = Callable[[AsyncSession], Awaitable[Outcome]]
+#: Крючок после записи до фиксации, в той же транзакции: журнал и предел правок (Ч2.3).
+After = Callable[[AsyncSession, Outcome], Awaitable[None]]
 
 
-async def write(session: AsyncSession, work: Work) -> Outcome:
-    """`work` — в одной транзакции под замком `CHECK_SETS`: записано — фиксация; без записи и
-    отказ — откат; сбой — откат и отказ словами. В начатой транзакции — отказ: её не трогаем."""
+async def write(session: AsyncSession, work: Work, after: After | None = None) -> Outcome:
+    """`work` — в одной транзакции под замком `CHECK_SETS`: записано — крючок `after` и фиксация;
+    без записи и отказ — откат; сбой — откат и отказ словами. В начатой транзакции — отказ: её не
+    трогаем."""
     if session.in_transaction():
         raise SetRefusedError(NOT_FRESH)
     try:
         await _lock(session)
         outcome = await work(session)
-    except SetRefusedError:
+        if outcome.written and after is not None:
+            await after(session, outcome)
+    except (SetRefusedError, HookRefusedError):
         await session.rollback()
         raise
     except NotLoadedError:
         await session.rollback()
-        raise SetRefusedError(NOT_LOADED) from None
+        raise SetsNotLoadedError(NOT_LOADED) from None
     except Exception as failure:
         await session.rollback()
         raise _refusal(failure) from failure
@@ -80,6 +92,6 @@ def _refusal(failure: Exception) -> SetRefusedError | WriteFailedError:
     """55P03 работы — отказ «другая запись» с пределом замка; иное — «наборы не тронуты»."""
     sqlstate = getattr(failure.orig, "sqlstate", None) if isinstance(failure, DBAPIError) else None
     if sqlstate == _LOCK_NOT_AVAILABLE:
-        return SetRefusedError(BUSY.format(service.LOCK_WAIT_SECONDS))
+        return SetsBusyError(BUSY.format(service.LOCK_WAIT_SECONDS))
     kind = type(failure).__name__
     return WriteFailedError(f"сбой записи: {kind} — наборы не тронуты, повторите")

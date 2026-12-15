@@ -133,6 +133,42 @@
         "kind": "too-many-attempts",
         "retry": true
       }
+    },
+    {
+      "id": "conflict",
+      "when": "вошедший с правом «Основные настройки» правит справочник по редакции 1, когда активна 2 — POST /api/reference/changes",
+      "status": 409,
+      "headers": {"content-type": "application/json"},
+      "body": {
+        "detail": "Это уже изменено — обновите страницу",
+        "kind": "conflict",
+        "retry": false
+      }
+    },
+    {
+      "id": "rejected",
+      "when": "вошедший с правом «Основные настройки» правит в справочнике код, которого нет, — POST /api/reference/changes",
+      "status": 400,
+      "headers": {"content-type": "application/json"},
+      "reasons_item_keys": ["field", "text"],
+      "body": {
+        "detail": "Изменение не принято — причины в списке",
+        "kind": "rejected",
+        "retry": false,
+        "reasons": [{"field": null, "text": "кода 77 нет в редакции 1"}]
+      }
+    },
+    {
+      "id": "too-many-changes",
+      "when": "вошедший с правом «Основные настройки» — 61-я записанная правка справочника или наборов за час",
+      "status": 429,
+      "headers": {"content-type": "application/json", "retry-after": "1800"},
+      "header_patterns": {"retry-after": "^[1-9][0-9]*$"},
+      "body": {
+        "detail": "Слишком много правок — попробуйте позже",
+        "kind": "too-many-changes",
+        "retry": true
+      }
     }
   ],
   "proxy": [

@@ -23,11 +23,18 @@ export type ApiErrorKind =
   | 'timeout'
   | 'not-service';
 
+/** Причина отказа `rejected` [договор]: поле — `null`, если слой данных его не назвал. */
+export interface Reason {
+  field: string | null;
+  text: string;
+}
+
 interface Details {
   status?: number;
   refusal?: string | null;
   serverKind?: string;
   retry?: boolean;
+  reasons?: Reason[];
   retryAfter?: number | null;
 }
 
@@ -39,6 +46,8 @@ export class ApiError extends Error {
   readonly refusal: string | null;
   readonly serverKind: string | null;
   readonly retry: boolean | null;
+  /** Причины `rejected` по порядку; у прочих отказов — пусто. */
+  readonly reasons: Reason[];
   readonly retryAfter: number | null;
 
   constructor(kind: ApiErrorKind, message: string, details: Details = {}) {
@@ -48,6 +57,7 @@ export class ApiError extends Error {
     this.refusal = details.refusal ?? null;
     this.serverKind = details.serverKind ?? null;
     this.retry = details.retry ?? null;
+    this.reasons = details.reasons ?? [];
     this.retryAfter = details.retryAfter ?? null;
   }
 }
@@ -72,6 +82,19 @@ interface Refusal {
   detail: string;
   kind: string;
   retry: boolean;
+}
+
+const isReason = (item: unknown): item is Reason =>
+  typeof item === 'object' &&
+  item !== null &&
+  typeof (item as Reason).text === 'string' &&
+  ((item as Reason).field === null || typeof (item as Reason).field === 'string');
+
+/** Причины отказа: список по форме договора — как есть; чужая форма — пусто, текст — сервера. */
+function reasonsOf(body: Refusal): Reason[] {
+  const found = (body as { reasons?: unknown }).reasons;
+  if (!Array.isArray(found) || !found.every(isReason)) return [];
+  return found.map(({ field, text }) => ({ field, text }));
 }
 
 const isRefusal = (body: unknown): body is Refusal =>
@@ -166,7 +189,8 @@ function byCode(status: number): string {
   return words.api.unexpected(status);
 }
 
-/** 429 сервиса: секунды `Retry-After` 1…3600 (дольше часа счёт не нужен), иначе `null` (A695). */
+/** Отказ с повтором: секунды `Retry-After` 1…3600 (дольше часа счёт не нужен), иначе `null`
+ *  (A695). */
 function retryAfterOf(response: Response): number | null {
   const raw = response.headers.get('retry-after') ?? '';
   const seconds = /^\d+$/.test(raw) ? Number(raw) : 0;
@@ -178,8 +202,13 @@ function refusalError(response: Response, body: unknown): ApiError {
   const { status } = response;
   if (status === 401) return new ApiError('proxy-password', words.api.proxyPassword, { status });
   if (!isRefusal(body)) return new ApiError('server', byCode(status), { status });
-  const retryAfter = status === 429 ? retryAfterOf(response) : null;
-  const details = { status, serverKind: body.kind, retry: body.retry, retryAfter };
+  const details = {
+    status,
+    serverKind: body.kind,
+    retry: body.retry,
+    reasons: reasonsOf(body),
+    retryAfter: body.retry ? retryAfterOf(response) : null,
+  };
   if (status !== 403) return new ApiError('server', body.detail, details);
   const refusal = response.headers.get('x-access-refusal');
   const kind = refusal === 'signed-out' ? 'signed-out' : 'refused';

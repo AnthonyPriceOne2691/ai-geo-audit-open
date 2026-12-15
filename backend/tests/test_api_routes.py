@@ -24,6 +24,7 @@ from fastapi.routing import APIWebSocketRoute
 from routetools import concrete, flatten, judge
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from starlette.routing import WebSocketRoute
+from test_api_walks import calls
 
 from ai_geo_audit.access.models import User
 from ai_geo_audit.access.passes import issue_pass
@@ -115,10 +116,10 @@ async def test_a52_every_route_of_the_app_is_listed_or_gated(
     """A52: обход по дереву `create_app()` с настоящей проверкой пропуска, в `dev` и в `prod`:
     тестовый пропуск — `issue_pass` учётки Админа тестовой базы, свежий к каждому запросу (выход
     гасит прежние); список открытых — у собранного приложения: находок ноль — ни 401, ни
-    `WWW-Authenticate`, ни 500, у каждой строки списка есть маршрут. В `dev` — 10 маршрутов и 26
-    запросов (к `GET` у схемы и консолей Starlette добавляет `HEAD`), в `prod` — 7 и 14 (проба 9;
-    список Ч3.9а, вход и смена пароля Ч1.9б — по маршруту и два запроса в обоих);
-    часть «путь вне списка без пропуска — 403» идёт на маршрутах входа."""
+    `WWW-Authenticate`, ни 500, у каждой строки списка есть маршрут. В `dev` — 24 маршрута и 54
+    запроса (к `GET` у схемы и консолей Starlette добавляет `HEAD`), в `prod` — 21 и 42 (проба 9):
+    маршруты входа, списка аудитов и здоровья и 14 маршрутов Ч2.3 по два запроса (A1219); часть
+    «путь вне списка без пропуска — 403» идёт на маршрутах входа."""
     probes.use_database(monkeypatch, dbtools.own_url())
     passtools.use_secret(monkeypatch, passtools.S)
     fresh = await admin_pass(committed, hashes["P"])
@@ -131,8 +132,8 @@ async def test_a52_every_route_of_the_app_is_listed_or_gated(
         f"A52: dev — маршрутов {dev.routes}, запросов {dev.requests}; "
         f"prod — маршрутов {prod.routes}, запросов {prod.requests}"
     )
-    assert (dev.findings, dev.routes, dev.requests) == ([], 10, 26)
-    assert (prod.findings, prod.routes, prod.requests) == ([], 7, 14)
+    assert (dev.findings, dev.routes, dev.requests) == ([], 24, 54)
+    assert (prod.findings, prod.routes, prod.requests) == ([], 21, 42)
 
 
 DEFECTS = [
@@ -183,3 +184,41 @@ async def test_a52_routes_without_defects_are_all_found_and_clean(
     result = await walk(probes.clean_app(access.visitor_for), fresh)
     assert result.findings == []
     assert [path for path in probes.CLEAN_PATHS if path not in result.paths] == []
+
+
+#: Маршруты Ч2.3 — договор спеки: пять чтений и девять записей (метод, путь).
+READS = {
+    ("GET", "/api/reference"),
+    ("GET", "/api/reference/checks/{code}"),
+    ("GET", "/api/sets"),
+    ("GET", "/api/sets/catalog"),
+    ("GET", "/api/sets/{set_id}"),
+}
+WRITES = {
+    ("POST", "/api/reference/preview"),
+    ("POST", "/api/reference/changes"),
+    ("POST", "/api/sets"),
+    ("POST", "/api/sets/{set_id}/draft"),
+    ("POST", "/api/sets/{set_id}/discard"),
+    ("POST", "/api/sets/{set_id}/publish"),
+    ("POST", "/api/sets/{set_id}/archive"),
+    ("POST", "/api/sets/copies"),
+    ("POST", "/api/sets/{set_id}/description"),
+}
+
+
+def test_a1219_reference_and_sets_routes_are_exactly_the_contract() -> None:
+    """A1219: из маршрутов `create_app()` под `/api/reference` и `/api/sets` — ровно пять чтений и
+    девять записей договора, ни одного сверх; у каждой записи — `needs(settings)`, у чтения —
+    `working_user` без права."""
+    found: dict[tuple[str, str], tuple[set[str], bool]] = {}
+    for path, route, methods in flatten(create_app().routes):
+        if not path.startswith(("/api/reference", "/api/sets")):
+            continue
+        tree = list(calls(route.dependant))
+        rights = {str(c.right) for c in tree if isinstance(c, access.Needs)}
+        for method in methods - {"HEAD"}:
+            found[(method, path)] = (rights, access.working_user in tree)
+    assert set(found) == READS | WRITES
+    assert {key: found[key][0] for key in WRITES} == {key: {"settings"} for key in WRITES}
+    assert {key: found[key] for key in READS} == dict.fromkeys(READS, (set(), True))

@@ -25,12 +25,12 @@ from ai_geo_audit.api import access
 from ai_geo_audit.api.app import create_app
 from ai_geo_audit.storage import session_scope
 
-#: Права без маршрута в Ч1.9 — поимённо, с поставкой, что его маршрут принесёт. Маршрут с правом
-#: снимает здесь свою строку: иначе оракул назовёт исключение лишним.
+#: Права без маршрута — поимённо, с поставкой, что его маршрут принесёт. Маршрут с правом
+#: снимает здесь свою строку: иначе оракул назовёт исключение лишним. `settings` сняла Ч2.3 —
+#: справочник и наборы по HTTP (A1219).
 EXCEPTIONS = {
     "users": "«Учётки по HTTP»",
     "journal": "Часть 12",
-    "settings": "Ч1.12",
     "keys": "Ч1.12",
     "costs": "Часть 3",
 }
@@ -149,15 +149,15 @@ def test_a656_a_route_without_access_and_a_bare_signed_in_are_named() -> None:
 
 
 def test_a657_rights_asked_by_routes_and_exceptions_are_exactly_all_rights() -> None:
-    """A657: права, которые спрашивают маршруты `create_app()`, и поимённые исключения вместе —
-    ровно все права `Right`; исключения Ч1.9 — все пять, у каждого — поставка его маршрута:
-    `users` — «Учётки по HTTP», `journal` — Часть 12, `settings` и `keys` — Ч1.12, `costs` —
-    Часть 3."""
+    """A657, A1219: права, которые спрашивают маршруты `create_app()`, и поимённые исключения
+    вместе — ровно все права `Right`; исключения — четыре, у каждого — поставка его маршрута:
+    `users` — «Учётки по HTTP», `journal` — Часть 12, `keys` — Ч1.12, `costs` — Часть 3;
+    `settings` спрашивают маршруты Ч2.3 — его исключения нет."""
     assert oracle(create_app(), EXCEPTIONS) == []
+    assert "settings" in asked(create_app())
     assert EXCEPTIONS == {
         "users": "«Учётки по HTTP»",
         "journal": "Часть 12",
-        "settings": "Ч1.12",
         "keys": "Ч1.12",
         "costs": "Часть 3",
     }

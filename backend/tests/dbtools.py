@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from ai_geo_audit import schema
-from ai_geo_audit.sets.service import ALL_CHECKS, ensure_all_checks
+from ai_geo_audit.sets.service import ALL_CHECKS
 from ai_geo_audit.storage import build_engine, models
 
 PREFIX = "audit_test_"
@@ -35,7 +35,7 @@ PREFIX = "audit_test_"
 #: Новая ревизия сервиса — правка здесь и номера файлов и `down_revision` в `probe_revisions/`;
 #: строка A18 «голова -> проба» (`test_migrations.py`) и докстринги о голове берут `HEAD` и
 #: `PROBE`, номеров в них нет; A19 сверяет `PROBE` (L224).
-HEAD = "0014"
+HEAD = "0015"
 #: Номер пробы над головой — от `HEAD`, а не литералом в тестах.
 PROBE = f"{int(HEAD) + 1:04d}"
 #: База после ревизии (A320, решение ведущей 2026-11-27): встроенный набор — вид, имя, версия 1
@@ -48,6 +48,14 @@ BASELINE = {
         f" AND set_id IN (SELECT id FROM check_sets WHERE {_BUILTIN})"
     ),
 }
+#: Встроенный набор после чистки — сырыми вставками, как в ревизии 0004, а не `ensure_all_checks`:
+#: через неё каждый тест с фиксациями звал бы код наборов, и гейт порч гнал бы одну порчу этого
+#: кода почти всем набором (доля запроса Ч2.3 не уложилась в 3000 с).
+BUILTIN_SET = (
+    f"INSERT INTO public.check_sets (name, kind) VALUES ('{ALL_CHECKS}', 'all_checks')",
+    "INSERT INTO public.check_set_versions (set_id, number, status, published_at)"
+    " SELECT id, 1, 'active', now() FROM public.check_sets WHERE kind = 'all_checks'",
+)
 # pragma: allowlist nextline secret
 SERVER = "postgresql+asyncpg://audit:audit@127.0.0.1:5462/postgres"
 START = "docker compose -f docker-compose.dev.yml up -d db"
@@ -414,16 +422,17 @@ def service_tables() -> list[str]:
 
 async def truncate(engine: AsyncEngine) -> None:
     """После теста с фиксациями: проба и таблицы сервиса пусты, счётчики — с начала; встроенный
-    набор — снова один (`ensure_all_checks`): база после ревизии. Журнал только дописывается
-    (A610): его триггеры молчат лишь под `SET LOCAL session_replication_role = replica` в той же
-    транзакции, что `TRUNCATE`, — суперпользователем тестовой базы; после фиксации замок снова в
-    силе (проба 2 T1 Ч1.8а)."""
+    набор — снова один (`BUILTIN_SET`): база после ревизии. Журнал только дописывается (A610):
+    его триггеры молчат лишь под `SET LOCAL session_replication_role = replica` — суперпользователем
+    тестовой базы и только на время `TRUNCATE`: вставки идут уже под `origin`, с триггерами и
+    ключами; после фиксации замок снова в силе (проба 2 T1 Ч1.8а)."""
     tables = ", ".join(["probe.probe", "probe.owner", *service_tables()])
     async with engine.begin() as conn:
         await conn.execute(text("SET LOCAL session_replication_role = replica"))
         await conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY"))
-    async with AsyncSession(engine, expire_on_commit=False) as session:
-        await ensure_all_checks(session)
+        await conn.execute(text("SET LOCAL session_replication_role = origin"))
+        for insert in BUILTIN_SET:
+            await conn.execute(text(insert))
 
 
 async def require_empty(engine: AsyncEngine) -> None:

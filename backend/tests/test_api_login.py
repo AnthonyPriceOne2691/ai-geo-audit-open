@@ -263,8 +263,9 @@ async def test_a671_a_one_time_password_opens_only_the_sign_in_routes(
 
 def test_a672_the_two_new_samples_are_in_the_file_and_their_429_is_its_own_kind() -> None:
     """A672: образцы `bad-credentials` и `too-many-attempts` — в файле: 400 и 429, вид в теле,
-    признак повтора; у 429 файла вид свой — не `rate-limited` строки теста клиента (до образца
-    Ч1.6): по `kind` их и различают. Ответ сервиса по образцам — A43, A668; клиент — F24."""
+    признак повтора; у каждого 429 файла вид свой — вход и предел правок (`too-many-changes`,
+    строка PR Ч2.3), не `rate-limited` строки теста клиента (до образца Ч1.6): по `kind` их и
+    различают. Ответ сервиса по образцам — A43, A668; клиент — F24."""
     bad, many = probes.sample("bad-credentials"), probes.sample("too-many-attempts")
     assert (bad["status"], bad["body"]["kind"], bad["body"]["retry"]) == (
         400,
@@ -277,7 +278,8 @@ def test_a672_the_two_new_samples_are_in_the_file_and_their_429_is_its_own_kind(
         True,
     )
     every = [s for part in ("samples", "proxy") for s in probes.SAMPLES[part]]
-    assert [s["body"].get("kind") for s in every if s["status"] == 429] == ["too-many-attempts"]
+    kinds = [s["body"].get("kind") for s in every if s["status"] == 429]
+    assert kinds == ["too-many-attempts", "too-many-changes"]
 
 
 async def test_a673_no_password_and_no_pass_in_the_log_or_the_journal(

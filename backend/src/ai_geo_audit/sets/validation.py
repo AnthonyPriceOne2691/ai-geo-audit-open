@@ -27,7 +27,13 @@ from ai_geo_audit.sets.models import (
     SetKind,
     VersionStatus,
 )
-from ai_geo_audit.sets.service import ANSWER_CODES, METRIC_CODES, SetRefusedError
+from ai_geo_audit.sets.service import (
+    ANSWER_CODES,
+    METRIC_CODES,
+    NoSetError,
+    SetRefusedError,
+    StaleSetError,
+)
 
 NAME: Final = "имя набора — от 1 до 200 знаков без пробелов по краям — поправьте имя"
 NAME_TAKEN: Final = "имя занято: {} — выберите другое имя"
@@ -99,7 +105,7 @@ async def custom_set(session: AsyncSession, set_id: int) -> CheckSet:
     отказ."""
     found = await session.get(CheckSet, set_id, populate_existing=True)
     if found is None:
-        raise SetRefusedError(NO_SET.format(set_id))
+        raise NoSetError(NO_SET.format(set_id))
     if found.kind == SetKind.ALL_CHECKS:
         raise SetRefusedError(BUILTIN)
     return found
@@ -157,11 +163,11 @@ async def versions_of(session: AsyncSession, set_id: int) -> Versions:
 def signed_draft(draft: CheckSetVersion | None, sign: tuple[int, int]) -> CheckSetVersion:
     """Черновик по знаку: нет черновика, чужой id, другие `saves` — отказ словами."""
     if draft is None:
-        raise SetRefusedError(NO_DRAFT)
+        raise StaleSetError(NO_DRAFT)
     if draft.id != sign[0]:
-        raise SetRefusedError(OTHER_DRAFT.format(draft.number))
+        raise StaleSetError(OTHER_DRAFT.format(draft.number))
     if draft.saves != sign[1]:
-        raise SetRefusedError(CHANGED)
+        raise StaleSetError(CHANGED)
     return draft
 
 

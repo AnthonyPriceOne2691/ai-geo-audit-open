@@ -1,12 +1,12 @@
-"""Ревизия-проба: создаёт таблицу probe_rev, откат сносит её."""
+"""Ревизия-проба: создаёт таблицу probe_rev, первая из двух, проходит."""
 
 from __future__ import annotations
 
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0015"
-down_revision: str | None = "0014"
+revision: str = "0016"
+down_revision: str | None = "0015"
 branch_labels: str | None = None
 depends_on: str | None = None
 

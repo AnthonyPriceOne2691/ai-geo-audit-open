@@ -8,7 +8,14 @@
 Запись — одна функция у загрузки и правки: одна транзакция, первыми запросами — предел
 ожидания и замок `REFERENCE`, как у миграций (`env.py`); активная читается после замка (decisions,
 проба 2). Фиксация — явная, в своей ветке: сбой до неё — «справочник не тронут», на ней — «запись
-могла пройти» (decisions, проба 4).
+могла пройти» (decisions, проба 4). Крючок `after` (Ч2.3) — после записи до фиксации: журнал и
+предел правок пишутся в той же транзакции, номер новой редакции — из записи. Предел ожидания
+действует на всю транзакцию: код 55P03 на любом её запросе — и на замке строки учётки в крючке —
+тот же отказ «занято», что у замка `REFERENCE`, как у записи наборов.
+
+Отказы, которые маршрут Ч2.3 переводит по классу, а не по тексту, — подклассы `FileRefusedError`:
+«устарело» — `StaleRevisionError`, «занято» — `ReferenceBusyError`, «не загружен» у правки —
+`NotLoadedRefusedError`.
 """
 
 from __future__ import annotations
@@ -33,6 +40,7 @@ from ai_geo_audit.reference.models import (
     RevisionStatus,
 )
 from ai_geo_audit.storage import locks
+from ai_geo_audit.storage.hooks import HookRefusedError
 
 NOT_LOADED: Final = "справочник не загружен — загрузка: python -m ai_geo_audit.reference"
 #: Предел ожидания замка записи, с — константа без настройки: правка — через ревью (decisions).
@@ -70,6 +78,18 @@ _ENUMS: Final = {
 
 class NotLoadedError(LookupError):
     """Активной редакции нет: проверки не считаются по умолчаниям."""
+
+
+class StaleRevisionError(FileRefusedError):
+    """Правка по редакции, что уже не активна: человек видел другую (Ч2.3 — 409)."""
+
+
+class ReferenceBusyError(FileRefusedError):
+    """Замок записи не дождались за предел (Ч2.3 — 503 `busy`)."""
+
+
+class NotLoadedRefusedError(FileRefusedError):
+    """Правка без активной редакции: править нечего (Ч2.3 — 400 словами маршрута)."""
 
 
 async def active_revision(session: AsyncSession) -> ReferenceRevision:
@@ -222,14 +242,20 @@ class Written:
 #: Решение под замком по активной редакции (или её отсутствию): что записать — или номер
 #: активной, если записывать нечего («уже загружено»); отказ — `FileRefusedError`.
 Decide = Callable[[AsyncSession, ReferenceRevision | None], Awaitable[NewRevision | int]]
+#: Крючок после записи до фиксации, в той же транзакции: журнал и предел правок (Ч2.3).
+After = Callable[[AsyncSession, Written], Awaitable[None]]
 
 
-async def write_revision(session: AsyncSession, decide: Decide) -> Written:
+async def write_revision(
+    session: AsyncSession, decide: Decide, after: After | None = None
+) -> Written:
     """Запись редакции одной транзакцией в сессии вызывающего — до вызова в ней не пишут: замок,
-    активная после него, решение `decide`, запись и явная фиксация. Отказ уходит как есть, сбой до
-    фиксации — `WriteFailedError`: то и другое откатывает сессию — база не тронута, замок снят и
-    при открытой сессии; сбой на фиксации — `CommitFailedError`. Тексты исключений в них не идут
-    (L57). «Уже загружено» не пишет: транзакцию закрывает вызывающий — `load`."""
+    активная после него, решение `decide`, запись, крючок `after` и явная фиксация. Отказ — и
+    отказ крючка — уходит как есть, предел ожидания на любом запросе — `ReferenceBusyError`, иной
+    сбой до фиксации — `WriteFailedError`: всё это откатывает сессию — база не тронута, замок
+    снят и при открытой сессии; сбой на фиксации — `CommitFailedError`. Тексты исключений в них не
+    идут (L57). «Уже загружено» не пишет и крючка не зовёт: транзакцию закрывает вызывающий —
+    `load`."""
     try:
         await _lock(session)
         active = await active_or_none(session)
@@ -237,11 +263,15 @@ async def write_revision(session: AsyncSession, decide: Decide) -> Written:
         if isinstance(decided, int):
             return Written(decided, already=True)
         written = await _insert(session, active, decided)
-    except FileRefusedError:
+        if after is not None:
+            await after(session, written)
+    except (FileRefusedError, HookRefusedError):
         await session.rollback()
         raise
     except Exception as failure:
         await session.rollback()
+        if _timed_out(failure):
+            raise ReferenceBusyError([BUSY.format(LOCK_WAIT_SECONDS)]) from None
         kind = type(failure).__name__
         raise WriteFailedError(f"сбой записи: {kind} — справочник не тронут") from failure
     try:
@@ -253,17 +283,17 @@ async def write_revision(session: AsyncSession, decide: Decide) -> Written:
 
 
 async def _lock(session: AsyncSession) -> None:
-    """Первые запросы транзакции: предел ожидания и замок `REFERENCE`; не дождались — отказ по
-    коду 55P03, как `_timed_out` у `env.py` (decisions, проба 1)."""
-    limit = LOCK_WAIT_SECONDS
+    """Первые запросы транзакции: предел ожидания и замок `REFERENCE`; не дождались — код 55P03,
+    его переводит в отказ `write_revision` (decisions, проба 1)."""
     setting = text("SELECT set_config('lock_timeout', :value, true)")
-    await session.execute(setting, {"value": f"{limit}s"})
-    try:
-        await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": locks.REFERENCE})
-    except DBAPIError as exc:
-        if getattr(exc.orig, "sqlstate", None) != _LOCK_NOT_AVAILABLE:
-            raise
-        raise FileRefusedError([BUSY.format(limit)]) from None
+    await session.execute(setting, {"value": f"{LOCK_WAIT_SECONDS}s"})
+    await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": locks.REFERENCE})
+
+
+def _timed_out(failure: Exception) -> bool:
+    """Предел ожидания замка вышел — код 55P03, как `_timed_out` у `env.py`."""
+    sqlstate = getattr(failure.orig, "sqlstate", None) if isinstance(failure, DBAPIError) else None
+    return sqlstate == _LOCK_NOT_AVAILABLE
 
 
 async def active_or_none(session: AsyncSession) -> ReferenceRevision | None:

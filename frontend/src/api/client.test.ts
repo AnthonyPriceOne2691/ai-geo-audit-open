@@ -258,6 +258,59 @@ describe('F23 [договор]: отказы доступа из файла об
   );
 });
 
+describe('A1200, A1218 [договор]: причины отказа и пауза до повтора', () => {
+  it('A1200: образец rejected — причины по порядку в поле ошибки', async () => {
+    const rejected = sample('rejected');
+    answer('GET', '/api/health', reply(rejected));
+    const error = await failure(getHealth());
+    expect([error.kind, error.message, error.serverKind, error.reasons, error.retryAfter]).toEqual([
+      'server',
+      rejected.body.detail,
+      'rejected',
+      rejected.body.reasons,
+      null,
+    ]);
+  });
+
+  it('A1200: причины чужой формы — пустой список, текст отказа — сервера', async () => {
+    const body = { detail: 'Не принято', kind: 'rejected', retry: false, reasons: 'одна' };
+    answer('GET', '/api/health', json(400, body));
+    const error = await failure(getHealth());
+    expect([error.message, error.reasons]).toEqual(['Не принято', []]);
+  });
+
+  it('A1218: образец too-many-changes — секунды из Retry-After', async () => {
+    answer('GET', '/api/health', reply(sample('too-many-changes')));
+    const error = await failure(getHealth());
+    expect([error.kind, error.status, error.retry, error.retryAfter, error.reasons]).toEqual([
+      'server',
+      429,
+      true,
+      1800,
+      [],
+    ]);
+  });
+
+  it.each([
+    ['не число', 'скоро'],
+    ['ноль', '0'],
+    ['дробь', '1.5'],
+    ['нет заголовка', null],
+  ])('A1218: Retry-After — %s: паузы нет', async (_, value) => {
+    const headers: Record<string, string> = value === null ? {} : { 'retry-after': value };
+    const body = { detail: 'Слишком много', kind: 'too-many-changes', retry: true };
+    answer('GET', '/api/health', json(429, body, headers));
+    const error = await failure(getHealth());
+    expect(error.retryAfter).toBeNull();
+  });
+
+  it('сверх спеки: отказ без повтора с Retry-After — срока нет', async () => {
+    const body = { detail: 'Уже изменено', kind: 'conflict', retry: false };
+    answer('GET', '/api/health', json(409, body, { 'retry-after': '60' }));
+    expect((await failure(getHealth())).retryAfter).toBeNull();
+  });
+});
+
 const PAGE = '<html><body><h1>Bad Gateway</h1><hr>nginx/1.24.0 на host-7</body></html>';
 const FORMLESS: [string, () => Response][] = [
   ['страница прокси', () => new Response(PAGE, { headers: { 'content-type': 'text/html' } })],

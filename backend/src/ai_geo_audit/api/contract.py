@@ -10,6 +10,9 @@
 право маршрута; `change-password` — у учётки с временным паролем вне маршрутов входа. Отказы
 входа (Ч1.9б) — `bad-credentials` (400, одни слова на любую причину) и `too-many-attempts` (429,
 `Retry-After` — пауза ядра в целых секундах, его ставит маршрут); 429 различимы по `kind`.
+Правки справочника и наборов (Ч2.3): `conflict` — правка по устаревшему знаку, `rejected` — отказ
+правил данных со списком `reasons` (`[{"field", "text"}]` по порядку), `too-many-changes` — предел
+правок, `Retry-After` — свой у каждого ответа: его ставит маршрут.
 """
 
 from __future__ import annotations
@@ -56,6 +59,9 @@ KINDS: dict[str, Kind] = {
     "change-password": Kind(403, False, "Сначала смените временный пароль", access=True),
     "bad-credentials": Kind(400, False, "Неверная почта или пароль"),
     "too-many-attempts": Kind(429, True, "Слишком много попыток — подождите и повторите"),
+    "conflict": Kind(409, False, "Это уже изменено — обновите страницу"),
+    "rejected": Kind(400, False, "Изменение не принято — причины в списке"),
+    "too-many-changes": Kind(429, True, "Слишком много правок — попробуйте позже"),
 }
 
 
@@ -67,13 +73,19 @@ class RequestModel(BaseModel):
 
 class Refusal(HTTPException):
     """Отказ договора: вид из таблицы; код — из вида. `detail` — свой текст вместо текста вида:
-    его даёт только зависимость права, фраза называет право."""
+    его даёт только зависимость права, фраза называет право; `reasons` — причины `rejected`."""
 
     def __init__(
-        self, kind: str, *, headers: dict[str, str] | None = None, detail: str | None = None
+        self,
+        kind: str,
+        *,
+        headers: dict[str, str] | None = None,
+        detail: str | None = None,
+        reasons: list[dict[str, object]] | None = None,
     ) -> None:
         self.kind = kind
         self.own_detail = detail
+        self.reasons = reasons
         super().__init__(KINDS[kind].status, headers=headers)
 
 
@@ -85,9 +97,10 @@ def refusal_response(
     headers: Mapping[str, str] | None = None,
     errors: list[dict[str, object]] | None = None,
     detail: str | None = None,
+    reasons: list[dict[str, object]] | None = None,
 ) -> JSONResponse:
-    """Ответ отказа по виду; у `invalid` — ещё `errors`; `detail` — свой текст вместо текста
-    вида."""
+    """Ответ отказа по виду; у `invalid` — ещё `errors`, у `rejected` — `reasons` в порядке
+    вызывающего; `detail` — свой текст вместо текста вида."""
     spec = KINDS[kind]
     body: dict[str, object] = {
         "detail": spec.detail.format(request_id=request_id) if detail is None else detail,
@@ -96,6 +109,8 @@ def refusal_response(
     }
     if errors is not None:
         body["errors"] = errors
+    if reasons is not None:
+        body["reasons"] = reasons
     head = dict(headers or {})
     if spec.access:
         head[REFUSAL_HEADER] = kind
@@ -114,7 +129,11 @@ async def on_http_exception(request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, HTTPException)
     if isinstance(exc, Refusal):
         return refusal_response(
-            exc.kind, request_id=request_id_of(request), headers=exc.headers, detail=exc.own_detail
+            exc.kind,
+            request_id=request_id_of(request),
+            headers=exc.headers,
+            detail=exc.own_detail,
+            reasons=exc.reasons,
         )
     if exc.status_code == 401:
         return refusal_response("signed-out")

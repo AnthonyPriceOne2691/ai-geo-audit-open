@@ -22,8 +22,11 @@ import pytest
 from reference_sample import insert_all
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from test_sets_builtin import holding
 from test_sets_create import (
+    BUSY,
     DRAFTS,
+    NOT_LOADED,
     R1,
     call,
     fetch,
@@ -386,3 +389,60 @@ async def test_a336_a_failed_activation_rolls_back(
     assert (found, await snapshot()) == ((FAILED, False, [(v[2], "archived")]), before)
     done, _, _ = await call(committed, publish)
     assert done == writes.Outcome(set_id, v[2], 2, 1, PUBLISHED.format(2), True)
+
+
+# --- Ч2.3: классы отказов для HTTP ----------------------------------------------------------------
+
+#: Отказы знака «устарело» — 409 `conflict` маршрута (A1205, A1206).
+STALE_TEXTS = (CHANGED, OTHER_DRAFT.format(2), NO_DRAFT)
+
+
+async def refusal_of(engine: AsyncEngine, work: Work) -> tuple[str, str]:
+    """Класс и текст отказа `work` в своей сессии; отказа нет — ошибка теста."""
+    async with AsyncSession(engine, expire_on_commit=False) as session:
+        try:
+            await work(session)
+        except service.SetRefusedError as refused:
+            return type(refused).__name__, str(refused)
+    raise AssertionError("отказа нет")
+
+
+@pytest.mark.parametrize(("setup", "op", "sign", "said"), list(REFUSED.values()), ids=list(REFUSED))
+async def test_a1205_a_stale_sign_is_the_stale_refusal_class(
+    committed: AsyncEngine, setup: str, op: str, sign: Signer, said: str
+) -> None:
+    """A1205, A1206 (слой данных Ч2.3): отказы знака «изменён», «другой черновик» и «черновика нет»
+    — `StaleSetError`; прочие отказы A328 — сам `SetRefusedError`."""
+    await insert_all(R1)
+    set_id, v = await arrange(setup)
+    found = await refusal_of(committed, act(op, set_id, sign(v)))
+    expected = "StaleSetError" if said in STALE_TEXTS else "SetRefusedError"
+    assert found == (expected, said)
+
+
+async def test_a1210_other_active_missing_set_busy_and_not_loaded_classes(
+    committed: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A1210, A1204, A1208 (слой данных Ч2.3): справочник не загружен — `SetsNotLoadedError`;
+    архив при другой активной — `StaleSetError`; шаг у набора, которого нет, — `NoSetError`; замок
+    дольше предела — `SetsBusyError`."""
+    no_reference = await refusal_of(
+        committed, lambda s: drafts.create_set(s, name="Бета", codes=["91"])
+    )
+    await insert_all(R1)
+    set_id, _ = await arrange("active")
+    other = await refusal_of(
+        committed, lambda s: publication.archive_set(s, set_id, expected_active=2)
+    )
+    missing = await refusal_of(
+        committed, lambda s: publication.set_description(s, 999, description="о")
+    )
+    monkeypatch.setattr(service, "LOCK_WAIT_SECONDS", 1)
+    async with holding():
+        busy = await refusal_of(
+            committed, lambda s: publication.set_description(s, set_id, description="о")
+        )
+    assert no_reference == ("SetsNotLoadedError", NOT_LOADED)
+    assert other == ("StaleSetError", "активна уже версия 1 — перечитайте набор")
+    assert missing == ("NoSetError", "набора с id 999 нет — перечитайте наборы")
+    assert busy == ("SetsBusyError", BUSY)

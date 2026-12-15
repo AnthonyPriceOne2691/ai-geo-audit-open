@@ -18,6 +18,9 @@
 
 Сверх спеки:
 
+- A62 в прогоне публикации — файла пробы нет в копии и в образе (находка третьей [П]1):
+  `backend/tests/test_stack_oracle.py::test_a62_probe_data_is_planted_only_outside_the_publish_run`,
+  `::test_a62_package_of_the_publish_run_is_the_copy_without_probe_data`.
 - `backend/tests/test_registry_rehearsal.py::test_settle_waits_for_living_children_up_to_its_limit`
 - `backend/tests/test_registry_rehearsal.py::test_serve_answers_on_loopback`
 

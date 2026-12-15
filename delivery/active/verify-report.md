@@ -8,7 +8,9 @@
 **CI run:** ждёт выкладки ветки ведущей — номер запроса и прогона впишу по её сообщению.
 **Commit:** открытие `495e7e7`; T1–T5 — `7f5b4b4`…`3802116` (2026-12-14, база `fc35984`);
 вливание main `70e150e` — `8219abf`; T3 — тесты `2162128`, код `4b52363`, номер A213 в наборе A76
-`1bd55c0`, маска с прежней парой — тесты `7b93e85`, код `16146a0`. База меры — `70e150e`.
+`1bd55c0`, маска с прежней парой — тесты `7b93e85`, код `16146a0`; находка третьей [П]1 (файл
+пробы A62 в образе публикации) — тесты `003c7ba`, код и строка памятки `66977aa`, случай флага
+`94d8403`. База меры — `70e150e`.
 
 ## Тесты
 
@@ -29,6 +31,8 @@
   примеров таблицы шагов (L212) — правкой `1bd55c0`.
 - `7b93e85` на своём архиве — 4 красных: маска прежней пары в трёх местах
   (`test_k7_red_after_password_change_masks_the_prior_pair`) и `prior` в вызовах шага.
+- `003c7ba` на своём архиве — 4 красных: файл пробы в копии прогона публикации и три случая
+  пакета образа публикации (`test_stack_oracle.py`); прочие тесты файла — зелёные.
 
 ## Порчи (T3)
 
@@ -40,6 +44,9 @@
   и наблюдений мимо поиска; без наблюдений в строке шага; без A213 в номерах шага.
 - Маска с прежней парой: 6 из 6 убиты, контроль — 50 прошло: шаг без `prior` у восстановления и у
   наблюдений; маска без окружения; без `prior` у шага рецепта, у `up` и у наблюдения.
+- Файл пробы A62 в прогоне публикации: 6 из 6 убиты, контроль — 22 прошло: проба всегда в копии;
+  прежняя проверка образа; образ без проверки пробы; признак публикации наоборот; признак —
+  любое значение флага (выжила на `66977aa`, убита случаем «флаг не 1» `94d8403`).
 
 Покрытие изменённого (L278): операторы диффа `8219abf..16146a0` в `scripts/stack_oracle_up.py` —
 4 из 4, в `scripts/stack_oracle_observe.py` — 7 из 7 (`coverage` по файлам тестов шага).
@@ -53,7 +60,9 @@
 - `.github/workflows/publish.yml`: прогнал `pytest tests/test_ci_publish.py` в наборе 43 файлов,
   увидел зелёные разбор файла публикации и порчи контракта at=2026-12-15T09:09:37Z
 - `deploy/README.md`: прогнал `pytest tests/test_deploy_memo.py tests/test_stack_oracle_observe.py`,
-  увидел зелёные разбор памятки, рецепт из 4 шагов и 7 наблюдений по порядку at=2026-12-15T09:09:37Z
+  увидел зелёные разбор памятки, рецепт из 4 шагов и 7 наблюдений по порядку
+  at=2026-12-15T09:09:37Z; после строки о дайджестах прогона публикации —
+  `pytest tests/test_deploy_memo.py` снова зелёные at=2026-12-15T09:24:18Z
 - `deploy/deploy.py`: прогнал `pytest tests/test_deploy_*.py` (с `test_deploy_rehearsal.py` — `up
   --rehearsal` с обоими дайджестами), увидел зелёные at=2026-12-15T09:09:37Z
 - `scripts/deploy_memo.py`: прогнал `pytest tests/test_deploy_memo.py
@@ -62,7 +71,8 @@
 - `scripts/registry_rehearsal.py`: прогнал `pytest tests/test_registry_rehearsal.py`, увидел зелёные
   порядок, суд строк, обрыв и повтор, уборку на красном at=2026-12-15T09:09:37Z
 - `scripts/stack_oracle.py`: прогнал `pytest tests/test_stack_oracle.py tests/test_oracle_guard.py`,
-  увидел зелёные таблицу шагов и набор A76 с A213 at=2026-12-15T09:09:37Z
+  увидел зелёные таблицу шагов, набор A76 с A213 и A62 прогона публикации без файла пробы
+  at=2026-12-15T09:24:18Z
 - `scripts/stack_oracle_deploy.py`: прогнал `pytest tests/test_stack_oracle_deploy.py`, увидел
   зелёные номера шага «A401 A188 A194 A190 A213» at=2026-12-15T09:09:37Z
 - `scripts/stack_oracle_docker.py`: прогнал `pytest tests/test_stack_oracle_docker.py`, увидел
@@ -70,7 +80,8 @@
 - `scripts/stack_oracle_observe.py`: прогнал `pytest tests/test_stack_oracle_observe.py`, увидел
   зелёные, порчи маски с прежней парой — 6 из 6 убиты at=2026-12-15T09:09:37Z
 - `scripts/stack_oracle_publish.py`: прогнал `pytest tests/test_stack_oracle_publish.py`, увидел
-  зелёные порядок, отказ при красном шаге и другом Id, строку итога at=2026-12-15T09:09:37Z
+  зелёные порядок, отказ при красном шаге и другом Id, строку итога; признак `publishing()`
+  at=2026-12-15T09:24:18Z
 - `scripts/stack_oracle_up.py`: прогнал `pytest tests/test_stack_oracle_up.py
   tests/test_stack_oracle_up_memo.py`, увидел зелёные, порчи места команд памятки — 12 из 12
   убиты at=2026-12-15T09:09:37Z
@@ -80,12 +91,13 @@
 
 - Гейт `scripts/delivery_check.py --diff-base 70e150e`, фаза verify — 0 ошибок, 3
   предупреждения: ревью рисковых мест (чтение третьей), подпись необратимого (окно владельца),
-  `asserts_reviewed_by` (ведущая); breakers — файлов 21, `net_loc` 2558 (+2601/−43).
+  `asserts_reviewed_by` (ведущая); breakers — файлов 21, `net_loc` 2647 (+2696/−49).
 - Хуки: pre-commit на всех файлах каждого коммита T3 и T6 — чисто; pre-push
-  `--from-ref 70e150e --to-ref 179317c` — dead-code, delivery-gate, baseline-ratchet,
+  `--from-ref 70e150e --to-ref 94d8403` — dead-code, delivery-gate, baseline-ratchet,
   new-dependency, root-guard — Passed.
 - mypy по `scripts/stack_oracle_up.py`, `scripts/stack_oracle_deploy.py`, `memo_fakes.py`,
-  `test_stack_oracle_up_memo.py` — без замечаний.
+  `test_stack_oracle_up_memo.py`, после правки пробы A62 — по `scripts/stack_oracle.py` и
+  `scripts/stack_oracle_publish.py` — без замечаний.
 - A23: скан слов и поясов на каждом новом и изменённом файле T3 и T6 — 0. Пункт 1: «имени
   соседа» в строке шага (`stack_oracle_up.py`, `eval-smoke.md`) — прежняя фраза о чужом стеке
   сервера (`NEIGHBOR_NAME`), перенесена переносом строки; «(п. 12)» — заголовок сверки.

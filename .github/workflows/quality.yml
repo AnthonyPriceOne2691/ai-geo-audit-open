@@ -393,8 +393,9 @@ jobs:
   # установка ~1 мин, 3000 с порч и 240 с самопроверки — гейт успевает сказать «бюджет исчерпан»
   # раньше таймаута; таймаут общий с записями `ts`. Записи `ts` той же матрицы — порчи TS (A890):
   # TS-половина гейта, 1800 с на долю (слово владельца 2026-12-11; по A890 — 300 с) и самопроверка
-  # 240 с (A386), счёт — в своём каталоге, сумма TS — в `mutation`. Имя — прежнее у Python, своё
-  # у TS.
+  # 353 с — замер пробы №15 (235,1 с) × 1,5 (слово владельца 2026-12-15 ≈08:33Z, через центр;
+  # прежде 240 с, A386: у доли 4 запроса №13 не уложилась), счёт — в своём каталоге, сумма TS — в
+  # `mutation`. Имя — прежнее у Python, своё у TS.
   mutation-shard:
     name: ${{ matrix.kind == 'ts' && format('mutation-ts-shard ({0})', matrix.shard) || format('mutation-shard ({0})', matrix.shard) }}
     if: github.event_name == 'pull_request'
@@ -503,7 +504,7 @@ jobs:
           # Самопроверка — свой предел сверх BUDGET_SEC: на медленной машине CI она шла 84 из 120 с
           # умолчания канона; правка конфига Stryker и Vitest запаса не дала (решение ведущей
           # 2026-11-30, «Клиент API»).
-          MUTATION_RECHECK_SEC: "240"
+          MUTATION_RECHECK_SEC: "353"
           MUTATION_COUNTS_DIR: reports/mutation/ts-shards
         run: bash scripts/lint/check_mutation_gate.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

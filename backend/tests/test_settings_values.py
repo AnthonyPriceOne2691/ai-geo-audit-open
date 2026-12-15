@@ -25,9 +25,13 @@ ONE, TWO = params_sample.ONE, params_sample.TWO
 DEFAULT, HIGH = ONE.parallel_default, ONE.parallel_max
 #: Таблица реестра настроек — по строке на настройку, без числа строк (A232, L37): новая строка
 #: реестра без строки здесь — красное. Границы `audits_parallel` держат A233 и смежные случаи.
+#: Правило оценки двух наборов — как его хранит запись реестра.
+RULE_ONE = {"weights": ONE.score_weights, "middle_share": ONE.score_middle_share}
+RULE_TWO = {"weights": TWO.score_weights, "middle_share": TWO.score_middle_share}
 REGISTRY = [
     ("audits_parallel", "Аудитов одновременно", DEFAULT),
     ("audit_locales", "Страны и языки аудита", []),
+    ("score_rule", "Правило оценки", RULE_ONE),
 ]
 WORDS = {name: word for name, word, _ in REGISTRY}
 PARALLEL = f"Аудитов одновременно — целое от {registry.PARALLEL_MIN} до {HIGH}"
@@ -217,6 +221,38 @@ async def test_unset_parallel_ceiling_is_refused_by_name_before_any_write(
     with pytest.raises(config.NotSetError) as refused:
         await values.put_setting(session, "audits_parallel", DEFAULT)
     assert "AUDIT_PARALLEL_MAX" in str(refused.value)
+    assert await rows(session) == []
+
+
+async def test_score_rule_comes_from_the_process_set_until_a_version_is_written(
+    session: AsyncSession,
+) -> None:
+    """Без номера: правила оценки в базе нет — `current` даёт правило первого набора, версия 0;
+    запись правила второго набора — версия 1, и `current` отдаёт его."""
+    assert await values.current(session, "score_rule") == Versioned(RULE_ONE, 0)
+    assert await values.put_setting(session, "score_rule", RULE_TWO) == Versioned(RULE_TWO, 1)
+    assert await values.current(session, "score_rule") == Versioned(RULE_TWO, 1)
+
+
+BAD_RULES = {
+    "not-an-object": [RULE_ONE],
+    "no-share": {"weights": RULE_ONE["weights"]},
+    "extra-field": RULE_ONE | {"extra": 1},
+    "zero-weight": RULE_ONE | {"weights": {"critical": 0}},
+    "slash-share": RULE_ONE | {"middle_share": "1/2"},
+    "number-share": RULE_ONE | {"middle_share": 0.375},
+}
+
+
+@pytest.mark.parametrize("rule", BAD_RULES.values(), ids=BAD_RULES.keys())
+async def test_bad_score_rule_is_refused_before_any_write(
+    session: AsyncSession, rule: object
+) -> None:
+    """Без номера: правило оценки не объект из весов и доли «0.ddd» — `SettingRefused`
+    «Правило оценки — нужен объект…», таблица не тронута."""
+    with pytest.raises(values.SettingRefused) as refused:
+        await values.put_setting(session, "score_rule", rule)
+    assert refused.value.args == (f"Правило оценки — {registry.RULE_NEED}",)
     assert await rows(session) == []
 
 

@@ -11,6 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from ai_geo_audit import config
+from ai_geo_audit.config import audit_params
 
 #: Вид значения ключа: одна строка без пробелов, уходит в заголовок запроса провайдеру.
 SINGLE_LINE = "токен"
@@ -87,6 +88,8 @@ LOCALES_MAX = 300
 COUNTRY_NEED = "страна — две латинские буквы ISO 3166-1"
 LANGUAGE_NEED = "язык — две латинские буквы ISO 639-1"
 PAIRS_NEED = "нужен список пар"
+RULE_NEED = "нужен объект с весами уровней и долей «Внимания»"
+_RULE_FIELDS = frozenset({"weights", "middle_share"})
 #: Латинские буквы ASCII: проверка — до приведения регистра, иначе `str.upper` делает из `ß`, `ſ`
 #: и `ı` латинские буквы.
 _LATIN = frozenset(string.ascii_letters)
@@ -162,9 +165,35 @@ def _locales(value: object) -> list[list[str]]:
     return pairs
 
 
+def _score_rule_default() -> object:
+    """Правило оценки версии 0 — веса уровней и доля «Внимания» из окружения процесса в момент
+    чтения."""
+    return {
+        "weights": config.need(config.audit, "score_weights"),
+        "middle_share": config.need(config.audit, "score_middle_share"),
+    }
+
+
+def _score_rule(value: object) -> dict[str, object]:
+    """Правило оценки — объект из двух полей: веса уровней (целые больше нуля) и доля «Внимания»
+    записью «0.ddd» строго между нулём и единицей. Полноту набора уровней судит оценка."""
+    if not isinstance(value, dict) or set(value) != _RULE_FIELDS:
+        raise Unfit(RULE_NEED)
+    share = value["middle_share"]
+    try:
+        weights = audit_params.weights_of(value["weights"])
+        if not isinstance(share, str):
+            raise ValueError(audit_params.NOT_SHARE)
+        middle = audit_params.middle_share(share)
+    except ValueError as unfit:
+        raise Unfit(RULE_NEED, str(unfit)) from None
+    return {"weights": weights, "middle_share": middle}
+
+
 SETTINGS: tuple[SettingSpec, ...] = (
     SettingSpec("audits_parallel", "Аудитов одновременно", _parallel_default, _parallel),
     SettingSpec("audit_locales", "Страны и языки аудита", list, _locales),
+    SettingSpec("score_rule", "Правило оценки", _score_rule_default, _score_rule),
 )
 _SETTINGS = {spec.name: spec for spec in SETTINGS}
 

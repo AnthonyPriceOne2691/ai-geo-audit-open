@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -90,6 +91,7 @@ CASES = [
     ("CRAWL_SITEMAP_MAX_FILES", "50", config.CrawlSettings, "sitemap_max_files", 50),
     ("CRAWL_SITEMAP_MAX_URLS", "75000", config.CrawlSettings, "sitemap_max_urls", 75000),
     ("CRAWL_SITEMAP_SECONDS", "120", config.CrawlSettings, "sitemap_seconds", 120),
+    ("CRAWL_PAGE_HREFS_MAX", "12", config.CrawlSettings, "page_hrefs_max", None),
     # Ключи параметров аудита — строкой как есть; значения из наборов `params_sample`, согласные со
     # связями набора `ONE`, что ставит автофикстура (умолчание среди вариантов, не выше предела).
     *(
@@ -113,6 +115,12 @@ CASES = [
             ("AUDIT_COMPETITORS_MAX", str(params_sample.TWO.competitors_max), "competitors_max"),
             ("AUDIT_PARALLEL_MAX", str(params_sample.TWO.parallel_max), "parallel_max"),
             ("AUDIT_PARALLEL_DEFAULT", str(params_sample.TWO.parallel_default), "parallel_default"),
+            ("AUDIT_SCORE_WEIGHTS", json.dumps(params_sample.TWO.score_weights), "score_weights"),
+            (
+                "AUDIT_SCORE_MIDDLE_SHARE",
+                params_sample.TWO.score_middle_share,
+                "score_middle_share",
+            ),
         )
     ),
 ]

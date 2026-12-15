@@ -1,5 +1,6 @@
 """Параметры аудита из окружения: варианты и умолчание лимита страниц, пределы приоритетных
-страниц и конкурентов, предел и умолчание одновременных аудитов.
+страниц и конкурентов, предел и умолчание одновременных аудитов, веса уровней важности и доля
+веса у «Внимания» в оценке.
 
 Значений в коде нет — их задаёт окружение. Ключ хранится строкой как есть, разбор — своей функцией
 на ключ; негодная запись роняет сборку конфига отказом «ключ: причина» без введённого значения
@@ -10,15 +11,17 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
+from fractions import Fraction
 from typing import Literal, overload
 
 from pydantic import Field, ValidationInfo, field_validator
 from pydantic_settings import SettingsConfigDict
 
 from ai_geo_audit.config._base import Settings
-from ai_geo_audit.config.domains import CrawlSettings
+from ai_geo_audit.config.crawl import CrawlSettings, hrefs_max
 
 #: Целое больше нуля — только ASCII-цифры: `int()` взял бы и знак, и подчёркивание, и цифры других
 #: письменностей.
@@ -26,6 +29,12 @@ _DIGITS = re.compile(r"[0-9]+")
 NOT_NUMBER = "не целое больше нуля"
 NOT_VARIANTS = "не список целых больше нуля через запятую"
 REPEATED = "варианты повторяются"
+#: Имя уровня важности в весах — латиница со строчной, как значения перечисления уровней.
+_LEVEL = re.compile(r"[a-z][a-z_]{0,39}")
+#: Доля — только запись «0.ddd»: без показателя, дроби через черту и `nan`.
+_SHARE = re.compile(r"0\.[0-9]+")
+NOT_WEIGHTS = "не объект JSON «уровень — целое больше нуля»"
+NOT_SHARE = "не доля вида 0.ddd строго между нулём и единицей"
 #: Причины связей — с именами обоих ключей, без чисел.
 OUTSIDE_VARIANTS = "не из вариантов `AUDIT_PAGE_LIMITS`"
 ABOVE_MAX = "больше предела `AUDIT_PARALLEL_MAX`"
@@ -53,6 +62,45 @@ def variants(raw: str) -> tuple[int, ...]:
     if len(set(values)) != len(values):
         raise ValueError(REPEATED)
     return values
+
+
+def _no_repeats(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """Объект JSON без повтора ключа: повтор — отказ, а не «побеждает последний»."""
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise ValueError(NOT_WEIGHTS)
+    return found
+
+
+def weights_of(found: object) -> dict[str, int]:
+    """Веса уровней из разобранного объекта: имя уровня — целое больше нуля, хотя бы один;
+    иначе `ValueError` без значения. Полноту набора уровней судит читатель (`checks.score`):
+    перечисление уровней лежит слоем выше настроек."""
+    if not isinstance(found, dict) or not found:
+        raise ValueError(NOT_WEIGHTS)
+    for level, weight in found.items():
+        whole = isinstance(weight, int) and not isinstance(weight, bool)
+        if not (isinstance(level, str) and _LEVEL.fullmatch(level) and whole and weight >= 1):
+            raise ValueError(NOT_WEIGHTS)
+    return dict(found)
+
+
+def weights(raw: str) -> dict[str, int]:
+    """Веса уровней из записи ключа — объект JSON; иначе `ValueError` без значения."""
+    try:
+        found = json.loads(raw, object_pairs_hook=_no_repeats)
+    except ValueError:
+        raise ValueError(NOT_WEIGHTS) from None
+    return weights_of(found)
+
+
+def middle_share(raw: str) -> str:
+    """Доля веса у «Внимания» — запись «0.ddd» строго больше нуля; число — `Fraction` из строки,
+    без двоичной дроби. Отдаёт запись без пробелов по краям; иначе `ValueError` без значения."""
+    text = raw.strip()
+    if not _SHARE.fullmatch(text) or Fraction(text) == 0:
+        raise ValueError(NOT_SHARE)
+    return text
 
 
 def _checked(raw: str | None, read: Callable[[str], object]) -> str | None:
@@ -90,6 +138,8 @@ class AuditSettings(Settings):
     competitors_max: str | None = Field(None, validation_alias="AUDIT_COMPETITORS_MAX")
     parallel_max: str | None = Field(None, validation_alias="AUDIT_PARALLEL_MAX")
     parallel_default: str | None = Field(None, validation_alias="AUDIT_PARALLEL_DEFAULT")
+    score_weights: str | None = Field(None, validation_alias="AUDIT_SCORE_WEIGHTS")
+    score_middle_share: str | None = Field(None, validation_alias="AUDIT_SCORE_MIDDLE_SHARE")
 
     @field_validator("page_limits")
     @classmethod
@@ -100,6 +150,16 @@ class AuditSettings(Settings):
     @classmethod
     def _number_valid(cls, value: str | None) -> str | None:
         return _checked(value, number)
+
+    @field_validator("score_weights")
+    @classmethod
+    def _weights_valid(cls, value: str | None) -> str | None:
+        return _checked(value, weights)
+
+    @field_validator("score_middle_share")
+    @classmethod
+    def _share_valid(cls, value: str | None) -> str | None:
+        return _checked(value, middle_share)
 
     @field_validator("page_limit_default")
     @classmethod
@@ -113,13 +173,16 @@ class AuditSettings(Settings):
 
 
 #: Разбор по полю — одна функция на ключ.
-_READ: dict[str, Callable[[str], int | tuple[int, ...]]] = {
+_READ: dict[str, Callable[[str], object]] = {
     "page_limits": variants,
     "page_limit_default": number,
     "priority_pages_max": number,
     "competitors_max": number,
     "parallel_max": number,
     "parallel_default": number,
+    "page_hrefs_max": hrefs_max,
+    "score_weights": weights,
+    "score_middle_share": middle_share,
 }
 NumberField = Literal[
     "page_limit_default",
@@ -135,13 +198,18 @@ def need(settings: AuditSettings, field: Literal["page_limits"]) -> tuple[int, .
 @overload
 def need(settings: AuditSettings, field: NumberField) -> int: ...
 @overload
+def need(settings: AuditSettings, field: Literal["score_weights"]) -> dict[str, int]: ...
+@overload
+def need(settings: AuditSettings, field: Literal["score_middle_share"]) -> str: ...
+@overload
 def need(settings: CrawlSettings, field: Literal["economy_pause_seconds"]) -> float: ...
+@overload
+def need(settings: CrawlSettings, field: Literal["page_hrefs_max"]) -> int: ...
 def need(settings: Settings, field: str) -> object:
     """Значение ключа в момент вызова, разобранное; не задан — `NotSetError` «не задан `<ключ>`».
     Читатель зовёт `need` там, где значение нужно: модульных копий значений нет."""
     value = getattr(settings, field)
     if value is None:
         raise NotSetError(f"не задан `{type(settings).model_fields[field].validation_alias}`")
-    if isinstance(settings, AuditSettings):
-        return _READ[field](value)
-    return value
+    read = _READ.get(field)
+    return value if read is None else read(value)

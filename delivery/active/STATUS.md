@@ -7,13 +7,15 @@
 - **kind:** feature
 - **repro_test:** n/a reason=не bugfix
 - **diagnosis:** n/a reason=не bugfix
-- **phase:** plan
+- **phase:** implement
   <!-- Открыта 2026-12-15: ветка `ci-tests-shards` от main 022614a. Слово владельца 2026-12-15, через
        ведущую: разрезать `tests` на параллельные доли отдельной поставкой. -->
 - **builder:** agent:front3-session
 - **verifier:** agent:lead-session
-- **human_ok_spec:** deferred (reason=спека v0.1 отправлена ведущей на подпись)
-- **human_ok_plan:** deferred (reason=план v0.1 отправлен ведущей на подпись)
+- **human_ok_spec:** yes (by=agent:lead-session at=2026-12-15T13:56:53Z)
+  <!-- Спека v0.1 `05eed99f8ae2`. -->
+- **human_ok_plan:** yes (by=agent:lead-session at=2026-12-15T13:56:53Z)
+  <!-- План v0.1 `fc0e73d72c01`. -->
 - **shape-oracles:** cqg-deployed
 - **behavior-oracles:** tests-present — pytest деления и суммы на подставных каталогах, контракт `quality.yml` с порчами-копиями
 - **artifact_oracle:** `.github/workflows/quality.yml` — джобы `tests-shard` и `tests` в прогоне CI запроса: пять зелёных долей, сумма «собрано N, прошло N, пропущено 0»

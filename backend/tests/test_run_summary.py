@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import ast
+import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -142,3 +144,81 @@ def test_a106_collection_skip_counts_in_its_own_session_only(tmp_path: Path) -> 
     assert "коды сессий: 1 0" in done.stdout, done.stdout
     assert "собрано 1, прошло 1, пропущено 1" in done.stdout  # первая сессия
     assert "собрано 1, прошло 1, пропущено 0" in done.stdout  # вторая
+
+
+REPORTED = """
+import pytest
+
+
+@pytest.mark.parametrize("text", ["x\\ny", "два слова"])
+def test_passes(text: str) -> None:
+    assert text
+
+
+def test_skipped() -> None:
+    pytest.skip("проба A1890")
+
+
+@pytest.mark.xfail(reason="проба A1890", strict=True)
+def test_expected_failure() -> None:
+    raise AssertionError
+"""
+NODES = [
+    "test_probe.py::test_passes[x\ny]",
+    "test_probe.py::test_passes[два слова]",
+    "test_probe.py::test_skipped",
+    "test_probe.py::test_expected_failure",
+]
+
+
+def reported(tmp_path: Path, way: str, *extra: str) -> dict[str, Any]:
+    """Отчёт прогона пробы ключом `--tests-report`; каталога отчёта до прогона нет."""
+    files, plugin = plugin_for(way)
+    command = [*PYTEST, *plugin, "--tests-report=out/report.json", *extra, "test_probe.py"]
+    done = run_in(tmp_path, {"test_probe.py": REPORTED, **files}, command)
+    path = tmp_path / "out" / "report.json"
+    assert path.is_file(), done.stdout + done.stderr
+    body: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return body
+
+
+@pytest.mark.parametrize("way", ["-p", "conftest"])
+def test_a1890_report_has_collected_ran_skipped_and_seconds(tmp_path: Path, way: str) -> None:
+    """A1890: в отчёте собранные, исполненные, пропущенные тесты и секунды по файлам; имя теста с
+    переводом строки цело, ожидаемое падение исполнено, пропуск — нет."""
+    body = reported(tmp_path, way)
+    assert body["collected"] == NODES
+    assert body["ran"] == [NODES[0], NODES[1], NODES[3]]
+    assert body["skipped"] == [NODES[2]]
+    assert list(body["seconds"]) == ["test_probe.py"]
+    assert body["seconds"]["test_probe.py"] >= 0
+
+
+def test_a1891_collect_only_reports_the_full_list(tmp_path: Path) -> None:
+    """A1891: полный список для суммы — тот же ключ при сборе без запуска: исполненных нет."""
+    body = reported(tmp_path, "conftest", "--collect-only")
+    assert (body["collected"], body["ran"], body["skipped"]) == (NODES, [], [])
+
+
+NESTED = """
+import subprocess
+import sys
+
+
+def test_outer() -> None:
+    command = [sys.executable, "-m", "pytest", "-p", "run_summary", "-p", "no:cacheprovider"]
+    subprocess.run([*command, "test_inner.py"], check=True)
+"""
+
+
+def test_a1890_nested_pytest_keeps_the_outer_report(tmp_path: Path) -> None:
+    """A1890: pytest, который зовёт сам тест, отчёт внешнего прогона не перезаписывает."""
+    files = {
+        "test_outer.py": NESTED,
+        "test_inner.py": "def test_inner() -> None:\n    return None\n",
+    }
+    command = [*PYTEST, "-p", "run_summary", "--tests-report=report.json", "test_outer.py"]
+    done = run_in(tmp_path, files, command)
+    assert done.returncode == 0, done.stdout + done.stderr
+    body = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+    assert body["collected"] == ["test_outer.py::test_outer"]

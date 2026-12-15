@@ -1,4 +1,5 @@
-"""Контракт джобы `tests` (A106–A110): служба базы, покрытие с привязкой, игнор; мутации — доли
+"""Контракт джобы `tests` (A106–A110): служба базы, покрытие с привязкой, игнор; набор — доли
+`tests-shard`, `tests` — их сумма (A1887, A1888, A1894); мутации — доли
 `mutation-shard` и джоба суммы `mutation` (A289), порчи TS — записями `ts` тех же долей и своей
 суммой в той же джобе (A386, A890).
 
@@ -45,6 +46,93 @@ def uses(job: dict[str, Any], action: str, index: int = 0) -> dict[str, Any]:
     return found[index] if len(found) > index else {}
 
 
+#: Доли набора (A1888): число — в матрице, в доводе доли и у суммы.
+SHARDS = [1, 2, 3, 4, 5]
+SHARD_STEP = "Тесты с покрытием (доля)"
+SUM_STEP = "Тесты с покрытием (сумма долей)"
+HEAD_LINE = "git rev-parse HEAD > coverage.json.head"
+SHARD_RUN = """\
+out=../reports/tests/shards
+mkdir -p "$out"
+python3 ../scripts/tests_shards.py files "$SHARD/5" --args ../reports/tests/files.args
+uv run --no-sync pytest --cov --cov-report= --tests-report="$out/report-$SHARD.json" \\
+  @../reports/tests/files.args
+mv .coverage "$out/coverage-$SHARD"
+git rev-parse HEAD > "$out/head-$SHARD"
+"""
+SUM_RUN = f"""\
+uv run --no-sync pytest --collect-only -q --tests-report=../reports/tests/full.json
+python3 ../scripts/tests_shards.py sum --full ../reports/tests/full.json \\
+  --shards ../reports/tests/shards --count 5 --result "$RESULT" --head "$(git rev-parse HEAD)"
+uv run --no-sync coverage combine --keep ../reports/tests/shards/coverage-*
+uv run --no-sync coverage json -o coverage.json
+{HEAD_LINE}
+"""
+
+
+def soft_step(found: dict[str, Any]) -> bool:
+    """У шага есть условие или право упасть молча (L91)."""
+    return "if" in found or "continue-on-error" in found
+
+
+def tests_shard_problems(workflow: dict[Any, Any]) -> list[str]:
+    """A1888: набор — пять долей на push и на запросе, службы — как у `tests`; доля гонит свои файлы
+    с покрытием, отчёт и данные — артефактом только после зелёного шага."""
+    jobs = workflow.get("jobs", {})
+    shard, total = jobs.get("tests-shard", {}), jobs.get("tests", {})
+    strategy, gate = shard.get("strategy", {}), step(shard, SHARD_STEP)
+    upload = uses(shard, "upload-artifact")
+    kept = upload.get("with", {})
+    limit = shard.get("timeout-minutes")
+    checks = [
+        ("if" not in shard, "доли набора: условие — не на каждом push и запросе"),
+        (limit == 20, f"доли набора: таймаут {limit!r}, ждём 20"),
+        (strategy.get("matrix") == {"shard": SHARDS}, "доли набора: долей не 5"),
+        (strategy.get("fail-fast") is False, "доли набора: fail-fast снимет соседей"),
+        (
+            bool(shard.get("services")) and shard.get("services") == total.get("services"),
+            "доли набора: службы базы и Redis не как у tests",
+        ),
+        (gate.get("run") == SHARD_RUN, "доли набора: команда доли не целиком"),
+        (gate.get("env") == {"SHARD": "${{ matrix.shard }}"}, "доли набора: номер не из матрицы"),
+        (gate.get("working-directory") == "backend", "доли набора: каталог не backend"),
+        (not soft_step(gate), "доли набора: шаг глотает красное"),
+        ("if" not in upload, "доли набора: артефакт не только у зелёной доли"),
+        (kept.get("name") == "tests-shard-${{ matrix.shard }}", "доли набора: имя артефакта"),
+        (kept.get("path") == "reports/tests/shards/", "доли набора: путь артефакта"),
+        (kept.get("if-no-files-found") == "error", "доли набора: пустой артефакт не отказ"),
+    ]
+    return [message for ok, message in checks if not ok]
+
+
+def tests_sum_problems(workflow: dict[Any, Any]) -> list[str]:
+    """A1887, A1894: `tests` — сумма долей при любом их исходе, на push и на запросе; исход долей
+    судит сценарий, покрытие сводится до «Diff coverage»."""
+    job = workflow.get("jobs", {}).get("tests", {})
+    fetch, gate = uses(job, "download-artifact"), step(job, SUM_STEP)
+    got = fetch.get("with", {})
+    names = [str(s.get("name", s.get("uses", ""))) for s in job.get("steps", [])]
+    order = [n for n in names if n.startswith(("actions/download", SUM_STEP, "Diff coverage"))]
+    checks = [
+        (job.get("needs") == "tests-shard", "сумма набора: needs не на доли"),
+        (job.get("if") == "always()", "сумма набора: без `if: always()` упавшая доля её пропустит"),
+        ("name" not in job, "сумма набора: имя обязательной проверки не tests"),
+        (got.get("pattern") == "tests-shard-*", "сумма набора: не все артефакты долей"),
+        (got.get("path") == "reports/tests/shards/", "сумма набора: путь артефактов"),
+        (got.get("merge-multiple") is True, "сумма набора: артефакты не в одном каталоге"),
+        (fetch.get("continue-on-error") is True, "сумма набора: скачивание без continue-on-error"),
+        (gate.get("run") == SUM_RUN, "сумма набора: команда суммы не целиком"),
+        (
+            gate.get("env") == {"RESULT": "${{ needs.tests-shard.result }}"},
+            "сумма набора: исход долей не из needs",
+        ),
+        (gate.get("working-directory") == "backend", "сумма набора: каталог не backend"),
+        (not soft_step(gate), "сумма набора: шаг глотает красное"),
+        (len(order) == 3 and order[1] == SUM_STEP, f"сумма набора: порядок шагов {order}"),
+    ]
+    return [message for ok, message in checks if not ok]
+
+
 def job_contract_problems(workflow: dict[Any, Any]) -> list[str]:
     """Нарушения контракта джобы `tests` словами: правило и место."""
     job = workflow.get("jobs", {}).get("tests")
@@ -52,10 +140,10 @@ def job_contract_problems(workflow: dict[Any, Any]) -> list[str]:
         return ["джобы tests нет"]
     service = job.get("services", {}).get("postgres", {})
     redis = job.get("services", {}).get("redis", {})
-    run = str(step(job, "Тесты с покрытием").get("run", ""))
+    run = str(step(job, SUM_STEP).get("run", ""))
     diff = step(job, "Diff coverage").get("env", {})
     checks = [
-        (job.get("timeout-minutes") == 30, f"таймаут {job.get('timeout-minutes')!r}, ждём 30"),
+        (job.get("timeout-minutes") == 10, f"таймаут {job.get('timeout-minutes')!r}, ждём 10"),
         (
             "uv lock --check" in str(step(job, "Замок свежий").get("run", "")),
             "замок: свежесть не сверяется (`uv sync --frozen` её не видит)",
@@ -82,8 +170,7 @@ def job_contract_problems(workflow: dict[Any, Any]) -> list[str]:
             " код 0 (L60)",
         ),
         (bool(step(job, "Diff base")), "нет шага Diff base"),
-        ("pytest --cov --cov-report=json:coverage.json" in run, "покрытие: не src и migrations"),
-        ("git rev-parse HEAD > coverage.json.head" in run, "покрытие: отчёт не привязан"),
+        (run.splitlines()[-1:] == [HEAD_LINE], "покрытие: отчёт не привязан"),
         (
             diff.get("LINT_PY_SRC") == "backend",
             f"покрытие изменённого: LINT_PY_SRC={diff.get('LINT_PY_SRC')!r}",
@@ -97,6 +184,8 @@ def job_contract_problems(workflow: dict[Any, Any]) -> list[str]:
     ]
     return (
         [message for ok, message in checks if not ok]
+        + tests_shard_problems(workflow)
+        + tests_sum_problems(workflow)
         + mutation_jobs_problems(workflow)
         + ts_shard_problems(workflow)
         + ts_sum_problems(workflow)
@@ -109,6 +198,7 @@ JOBS = {
     "gates",
     "delivery",
     "tests",
+    "tests-shard",
     "mutation-shard",
     "mutation",
     "stack",
@@ -286,7 +376,66 @@ COPIES = [
         "доли: не только на запросе",
     ),
     ("A108-diff-area", r"LINT_PY_SRC: backend\n", "LINT_PY_SRC: backend/src\n", "LINT_PY_SRC"),
-    ("A99-timeout-40", r"timeout-minutes: 30\n", "timeout-minutes: 40\n", "ждём 30"),
+    (
+        "A99-sum-timeout-40",
+        r"timeout-minutes: 10\n(?= {4}services:)",
+        "timeout-minutes: 40\n",
+        "ждём 10",
+    ),
+    (
+        "A1888-shard-timeout-45",
+        r"timeout-minutes: 20\n(?= {4}strategy:)",
+        "timeout-minutes: 45\n",
+        "ждём 20",
+    ),
+    ("A1888-four-shards", r"shard: \[1, 2, 3, 4, 5\]", "shard: [1, 2, 3, 4]", "долей не 5"),
+    ("A1888-shard-of-4", r"\$SHARD/5", "$SHARD/4", "команда доли"),
+    (
+        "A1888-fail-fast",
+        r"fail-fast: false(?=[^\n]*\n {6}matrix:\n {8}shard: \[1, 2, 3, 4, 5\])",
+        "fail-fast: true",
+        "доли набора: fail-fast",
+    ),
+    (
+        "A1888-only-pull-request",
+        r"\n {2}tests-shard:\n",
+        "\n  tests-shard:\n    if: github.event_name == 'pull_request'\n",
+        "не на каждом push",
+    ),
+    (
+        "A1888-shard-or-true",
+        r"@\.\./reports/tests/files\.args",
+        "@../reports/tests/files.args || true",
+        "команда доли",
+    ),
+    (
+        "A1888-artifact-name",
+        r"name: tests-shard-\$\{\{ matrix\.shard \}\}",
+        "name: tests-shard",
+        "имя артефакта",
+    ),
+    ("A1887-sum-no-needs", r" {4}needs: tests-shard\n", "", "сумма набора: needs"),
+    (
+        "A1887-sum-after-green",
+        r" {4}if: always\(\)\n(?= {4}runs-on)",
+        "",
+        "упавшая доля её пропустит",
+    ),
+    (
+        "A1887-sum-renamed",
+        r"\n {2}tests:\n",
+        "\n  tests:\n    name: tests (сумма)\n",
+        "имя обязательной",
+    ),
+    (
+        "A1887-result-constant",
+        r"RESULT: \$\{\{ needs\.tests-shard\.result \}\}",
+        "RESULT: success",
+        "исход долей",
+    ),
+    ("A1887-one-artifact", r"pattern: tests-shard-\*", "pattern: tests-shard-1", "все артефакты"),
+    ("A1887-count-4", r"--count 5", "--count 4", "команда суммы"),
+    ("A1894-no-combine", r"\n[^\n]*coverage combine[^\n]*", "", "команда суммы"),
     ("A289-shard-timeout-30", r"timeout-minutes: 60\n", "timeout-minutes: 30\n", "ждём 60"),
     (
         "A289-budget-1200",

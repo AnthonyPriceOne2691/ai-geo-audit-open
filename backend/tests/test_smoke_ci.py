@@ -1,6 +1,7 @@
-"""Контракт CI сквозных проверок smoke (A372, A376): S2 — команда шага «Тесты с покрытием» без
-`--cov…`; шаг smoke в `tests` после набора — команда целиком, без глушилок и конвейера; шаг шаблона
-«Smoke evals» в `delivery` `run.sh` не гоняет. Помощник и прогон — в `test_smoke_run.py`."""
+"""Контракт CI сквозных проверок smoke (A372, A376, A1895): S2 — команда доли набора без `--cov…`,
+отчёта и списка файлов; шаг smoke в `tests` после суммы долей — команда целиком, без глушилок и
+конвейера; шаг шаблона «Smoke evals» в `delivery` `run.sh` не гоняет. Помощник и прогон — в
+`test_smoke_run.py`."""
 
 from __future__ import annotations
 
@@ -12,19 +13,22 @@ import pytest
 import smoke_run
 import yaml
 from test_oracle_jobs import soft_exit
+from test_tests_job import SHARD_STEP, SUM_STEP
 
 QUALITY = envguard.ROOT / ".github" / "workflows" / "quality.yml"
 MARKER = "delivery/evals/smoke/run.sh"
-SMOKE_RUN = f"bash {MARKER} --skip 'S2=набор прошёл шагом «Тесты с покрытием» этой джобы'"
+SMOKE_RUN = f"bash {MARKER} --skip 'S2=набор прошёл долями tests-shard, их сумма — шагом выше'"
 TEMPLATE_STEP = "Smoke evals (product oracles)"
 
 
 def test_a372_s2_is_the_ci_test_step_without_coverage() -> None:
-    """A372: S2 — команда шага «Тесты с покрытием» из `backend/` без `--cov…`."""
+    """A372, A1895: S2 — команда доли набора из `backend/` без `--cov…`, отчёта и списка файлов."""
     jobs = yaml.safe_load(QUALITY.read_text(encoding="utf-8"))["jobs"]
-    step = next(s for s in jobs["tests"]["steps"] if s.get("name") == "Тесты с покрытием")
-    words = str(step["run"]).splitlines()[0].split()
-    found = (step["working-directory"], [w for w in words if not w.startswith("--cov")])
+    step = next(s for s in jobs["tests-shard"]["steps"] if s.get("name") == SHARD_STEP)
+    lines = str(step["run"]).replace("\\\n", " ").splitlines()
+    words = next(line.split() for line in lines if " pytest " in line)
+    own = ("--cov", "--tests-report=", "@")
+    found = (step["working-directory"], [w for w in words if not w.startswith(own)])
     assert found == ("backend", list(smoke_run.S2_COMMAND))
 
 
@@ -37,11 +41,13 @@ def smoke_ci_problems(workflow: dict[Any, Any]) -> list[str]:
     steps = tests.get("steps", [])
     names = [str(s.get("name", "")) for s in steps]
     smoke = [i for i, s in enumerate(steps) if MARKER in str(s.get("run", ""))]
-    problems = soft_exit("tests", tests, MARKER)
+    # `always()` — единственное законное условие: сумма идёт при любом исходе долей (A1887).
+    judged = {k: v for k, v in tests.items() if (k, v) != ("if", "always()")}
+    problems = soft_exit("tests", judged, MARKER)
     if smoke and str(steps[smoke[0]].get("run", "")).strip() != SMOKE_RUN:
         problems.append("tests: команда шага smoke — не целиком")
-    if smoke and "Тесты с покрытием" in names and smoke[0] < names.index("Тесты с покрытием"):
-        problems.append("tests: шаг smoke раньше набора")
+    if smoke and (SUM_STEP not in names or smoke[0] < names.index(SUM_STEP)):
+        problems.append("tests: шаг smoke раньше набора — сумма долей не выше его")
     template = [
         s for s in jobs.get("delivery", {}).get("steps", []) if s.get("name") == TEMPLATE_STEP
     ]

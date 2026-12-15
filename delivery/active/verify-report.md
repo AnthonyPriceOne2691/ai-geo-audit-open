@@ -22,8 +22,8 @@
   фикстуры `redis_url`; файл 6в-5 не трогает, их гоняет CI со службами.
 - Наблюдения worker (T7): `test_stack_oracle_observe.py`, `test_deploy_memo.py`, шаг живого
   подъёма (`test_stack_oracle_up.py`, `test_stack_oracle_up_memo.py`), таблица шагов,
-  репетиция по реестру, `test_stack_oracle.py`, `test_oracle_guard.py` — 286 passed,
-  2026-12-15T10:49:41Z → 10:49:51Z, архив `78c7b61` (правки бандлов -6 и -7).
+  репетиция по реестру, `test_stack_oracle.py`, `test_oracle_guard.py` — 289 passed, в окне
+  2026-12-15T11:26:59Z → 11:29:04Z, архив `fd91e45` (правки бандлов -6, -7 и -8).
 - В CI — джоба `tests` прогона 49516184266 на `5c122db`: 2 failed, 5826 passed — A290 (снимок
   длины скрипта выката) и A122 (пароли адресов); исправлены `78c7b61` и `d739471`. Прогон новой
   вершины — впишу по сообщению ведущей.
@@ -53,6 +53,8 @@
   меньше стартов» с перечитыванием до предела.
 - `a1f053f` на своём архиве (красный шаг прогона 49516184266) — 5 красных: зелёные случаи
   выходов — конец окна событий позже его начала.
+- `0abc9df` на своём коммите (r4 [П]1 и [М]1 бандла -7) — 12 красных: все случаи выходов —
+  старт каждой копии после перезапуска и целая оболочка оператора; блоки памятки без скобок.
 
 ## Порчи (T3)
 
@@ -83,6 +85,12 @@
   не в коде блока, убита сверкой кода блока с судом строк (`a109242`); на `aa9fac1` —
   перезапуск после «не прочитано» (лишняя строка, перезапуска нет) и порог выше одной задачи —
   убиты случаями `f98185c`.
+  Блок выходов после правки -8 — заново, архив `fd91e45`, те же два файла: 33 из 33 убиты,
+  контроль — 62 прошло, 11:24:03–11:29:04Z. К прежним 21 порче выходов и занятости — 12 новых:
+  старт копии не судится кодом; без ожидания; предел 3; без паузы; старт за 2 ч; старт любой
+  копии; список копий — новый `dc ps`; старт не с секунды своего перезапуска; пустой отбор
+  старта зелёный; ноль стартов — «слушает»; старт иной строкой; блок без скобок. 18 порч журнала,
+  соединений и заглушки — на `78c7b61`: их блоки с тех пор не менялись.
   Прежний набор на `db4faf6` (37 из 37) шёл без «можно» центра — сказано центру 10:36Z; этот —
   в окне центра, на 1 мин 51 с дольше окна — сказано центру.
 
@@ -107,7 +115,9 @@
   копиям, неотвечающая очередь заглушки: 278 passed, порчи — 22 из 22 убиты
   at=2026-12-15T10:09:55Z; после правки -7 — перезапуск только без задач, исходы звонка не
   меньше стартов с перечитыванием, конец окна событий — «сейчас+1»: 286 passed, порчи — 39 из
-  39 убиты at=2026-12-15T10:49:51Z
+  39 убиты at=2026-12-15T10:49:51Z; после правки -8 — каждая копия после перезапуска снова
+  слушает очередь, отказ блока не закрывает оболочку: 289 passed, порчи блока выходов — 33 из 33
+  убиты at=2026-12-15T11:29:04Z
 - `deploy/deploy.py`: прогнал `pytest tests/test_deploy_*.py` (с `test_deploy_rehearsal.py` — `up
   --rehearsal` с обоими дайджестами), увидел зелёные at=2026-12-15T09:09:37Z
 - `scripts/deploy_memo.py`: прогнал `pytest tests/test_deploy_memo.py
@@ -148,20 +158,22 @@
   памятке и в decisions.
 - Журнал копий worker: исход звонка, записанный позже 30 перечитываний (≈ 30 с), — красное
   «нет — i при стартах s»; повтор наблюдения его снимает.
+- Старт копии worker после перезапуска судится по записи в журнале: копия, что записала «слушаю
+  очередь» и упала следом, в этом блоке зелёная.
 
 ## Shape oracles
 
 - Гейт `scripts/delivery_check.py --diff-base 70e150e`, фаза verify — 0 ошибок, 3
   предупреждения: ревью рисковых мест (чтение третьей), подпись необратимого (окно владельца),
-  `asserts_reviewed_by` (ведущая); breakers — файлов 22, `net_loc` 3091 (+3142/−51).
-- Хуки: pre-commit на всех файлах каждого коммита T3, T6, T7 и правок -6 и -7 — чисто; pre-push
-  `--from-ref 70e150e --to-ref 78c7b61` — dead-code, delivery-gate, baseline-ratchet,
+  `asserts_reviewed_by` (ведущая); breakers — файлов 22, `net_loc` 3142 (+3193/−51).
+- Хуки: pre-commit на всех файлах каждого коммита T3, T6, T7 и правок -6, -7 и -8 — чисто; pre-push
+  `--from-ref 70e150e --to-ref fd91e45` — dead-code, delivery-gate, baseline-ratchet,
   new-dependency, root-guard — Passed.
 - mypy по `scripts/stack_oracle_up.py`, `scripts/stack_oracle_deploy.py`, `memo_fakes.py`,
   `test_stack_oracle_up_memo.py`, после правки пробы A62 — по `scripts/stack_oracle.py` и
   `scripts/stack_oracle_publish.py`, после T7 — по `memo_fakes.py` — без замечаний;
-  `test_stack_oracle_observe.py` — 4 прежних замечания файла, новых нет (и после правок -6 и -7).
-- A23: скан слов и поясов на каждом новом и изменённом файле T3, T6, T7 и правок -6 и -7 — 0.
+  `test_stack_oracle_observe.py` — 4 прежних замечания файла, новых нет (и после правок -6, -7 и -8).
+- A23: скан слов и поясов на каждом новом и изменённом файле T3, T6, T7 и правок -6, -7 и -8 — 0.
   Пункт 1: «имени
   соседа» в строке шага (`stack_oracle_up.py`, `eval-smoke.md`) — прежняя фраза о чужом стеке
   сервера (`NEIGHBOR_NAME`), перенесена переносом строки; «(п. 12)» — заголовок сверки.
@@ -187,8 +199,8 @@
 
 База: `70e150e` · сгенерировано `assert_digest.sh`
 
-Новых/изменённых утверждений: **196**, из них без ссылки на пример спеки:
-**163**. Вопрос к каждому непривязанному один: **откуда взято ожидаемое
+Новых/изменённых утверждений: **199**, из них без ссылки на пример спеки:
+**166**. Вопрос к каждому непривязанному один: **откуда взято ожидаемое
 значение — из спеки или придумано под реализацию?**
 
 ```
@@ -292,6 +304,7 @@ A195	assert memo.judge(lock, 1, f"{tail}\n  got abc\n") == ["подменённ�
 -	assert text.startswith("set -u\nexec 2>&1\ncd /srv/ai-geo-audit\ndc() {")
 -	assert text.endswith("dc run --rm -T --no-deps migrate alembic check\n")
 -	assert "set -e" not in text
+-	assert kept.exists(), f"блок закрыл оболочку оператора: {out}"
 -	assert f"{run} -e REDIS_URL worker" in " ".join(obs.command.replace("\\\n", " ").split())
 -	assert (silent.scheme, silent.hostname, silent.port) == ("redis", "127.0.0.1", 1)
 -	assert len(silent.password or "") >= 12
@@ -306,13 +319,15 @@ A195	assert memo.judge(lock, 1, f"{tail}\n  got abc\n") == ["подменённ�
 -	assert calls[0] == "docker compose exec -T worker python -"
 -	assert (out.splitlines(), calls[1:]) == ([busy.strip() or UNREAD, red], [""]), calls
 -	assert out.splitlines()[0] == FREE, out
--	assert copies or ONCE + "0 из 0" in out.splitlines(), out
+-	assert copies or out.splitlines()[1:] == none, out
 -	assert calls[1] == "docker compose ps -q worker"
 -	assert next(rows) == f"docker restart {copy}"
 -	assert events, calls
 -	assert int(events[2]) > int(events[1]), "конец окна — позже начала: секунда выхода в окне"
--	assert next(rows) == f"{journal}@{events[1]} -o cat --no-pager"
--	assert next(rows) == ""
+-	assert next(rows) == again[-1]
+-	assert list(rows) == [*[*again, "sleep 1"] * (reads - 1), *again, ""], calls
+-	assert blocks
+-	assert bare == []
 -	assert (problems == []) == (not red), out
 -	assert "код выхода не по суду" not in problems, out
 -	assert not red or red in out.splitlines()
@@ -392,10 +407,10 @@ A180	assert ("push", f"{PATHS[1]}:{SHA}") not in job.docker.calls
 
 Примеры спеки (`delivery/active/spec.md`): A180 A195 A213 A23.
 
-Привязаны к примерам: **A180 A195 A213**. Остальные 163 — нет.
+Привязаны к примерам: **A180 A195 A213**. Остальные 166 — нет.
 
 Читать нужно **только строки с `-` в первой колонке**: их ожидание
 ничем не подписано. Подпись: `asserts_reviewed_by: human:… at=…`.
 Старый тест, чьё ожидание поменял пример этой спеки, называет в метке и номер нового — прежний к ней не привязывает.
 
-asserts_without_example: 163
+asserts_without_example: 166

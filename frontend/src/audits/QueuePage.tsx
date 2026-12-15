@@ -7,6 +7,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 
 import { type AuditItem, type AuditList, fetchAuditList, type ListQuery } from '../api/audits';
+import { TableHead } from '../theme/table';
 import { cssVar } from '../theme/tokens';
 import { words } from '../words';
 
@@ -162,13 +163,7 @@ export function QueuePage() {
           {words.audits.title}
         </Title>
         <Table mt="md" aria-labelledby={TITLE_ID}>
-          <Table.Thead>
-            <Table.Tr>
-              {COLUMNS.map((column) => (
-                <Table.Th key={column}>{column}</Table.Th>
-              ))}
-            </Table.Tr>
-          </Table.Thead>
+          <TableHead columns={COLUMNS} />
           <Table.Tbody>
             <Body data={data} failure={failure} fetching={isFetching} onRetry={onRetry} />
           </Table.Tbody>

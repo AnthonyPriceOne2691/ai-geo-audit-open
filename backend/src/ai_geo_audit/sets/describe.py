@@ -23,7 +23,14 @@ from ai_geo_audit.sets.models import (
     SetKind,
     VersionStatus,
 )
-from ai_geo_audit.sets.service import ANSWER_CODES, METRIC_CODES, SetRefusedError, ai_block
+from ai_geo_audit.sets.service import (
+    ANSWER_CODES,
+    METRIC_CODES,
+    NoSetError,
+    SetRefusedError,
+    SetsNotLoadedError,
+    ai_block,
+)
 from ai_geo_audit.sets.validation import NO_SET
 
 NOT_FRESH: Final = "чтение набора — с новой транзакции: закройте начатую и повторите"
@@ -63,7 +70,7 @@ async def describe(session: AsyncSession, set_id: int) -> Description:
     try:
         return await _read(session, set_id)
     except NotLoadedError:
-        raise SetRefusedError(NOT_LOADED) from None
+        raise SetsNotLoadedError(NOT_LOADED) from None
     finally:
         await session.rollback()
 
@@ -72,7 +79,7 @@ async def _read(session: AsyncSession, set_id: int) -> Description:
     # набор и версии — из базы, не из карты сессии: удержанный объект прячет чужую правку
     owner = await session.get(CheckSet, set_id, populate_existing=True)
     if owner is None:
-        raise SetRefusedError(NO_SET.format(set_id))
+        raise NoSetError(NO_SET.format(set_id))
     revision = await active_revision(session)
     rows = select(ReferenceCheck.code).where(ReferenceCheck.revision_id == revision.id)
     checks = set((await session.scalars(rows)).all())

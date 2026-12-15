@@ -14,7 +14,7 @@ from ai_geo_audit.reference.store import active_revision
 from ai_geo_audit.sets.models import CheckSet, CheckSetItem, CheckSetVersion, SetKind, VersionStatus
 from ai_geo_audit.sets.service import NO_VERSION, SetRefusedError, codes_of
 from ai_geo_audit.sets.validation import clean_name, composition, free_name
-from ai_geo_audit.sets.writes import Outcome, write
+from ai_geo_audit.sets.writes import After, Outcome, write
 
 COPIED: Final = "скопирован: черновик 1"
 UNPUBLISHED: Final = (
@@ -49,7 +49,9 @@ async def new_set(
     return Outcome(set_id, version_id, 1, 0, words, True)
 
 
-async def copy_set(session: AsyncSession, version_id: int, *, name: str) -> Outcome:
+async def copy_set(
+    session: AsyncSession, version_id: int, *, name: str, after: After | None = None
+) -> Outcome:
     """Набор `name` и черновик (1, 0) с составом и моделями версии `version_id`, описание — её
     набора; имя — по правилам `create_set`; нет версии и черновик — отказ."""
 
@@ -71,4 +73,4 @@ async def copy_set(session: AsyncSession, version_id: int, *, name: str) -> Outc
             items = [(code, kind) for code, kind in (await session.execute(rows)).all()]
         return await new_set(session, clean, description, models, items, COPIED)
 
-    return await write(session, work)
+    return await write(session, work, after)

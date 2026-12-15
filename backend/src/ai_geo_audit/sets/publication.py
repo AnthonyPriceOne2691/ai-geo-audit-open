@@ -11,7 +11,7 @@ from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ai_geo_audit.sets.models import CheckSet, CheckSetVersion, VersionStatus
-from ai_geo_audit.sets.service import SetRefusedError
+from ai_geo_audit.sets.service import SetRefusedError, StaleSetError
 from ai_geo_audit.sets.validation import (
     checked_description,
     checked_sign,
@@ -21,7 +21,7 @@ from ai_geo_audit.sets.validation import (
     signed_draft,
     versions_of,
 )
-from ai_geo_audit.sets.writes import Outcome, write
+from ai_geo_audit.sets.writes import After, Outcome, write
 
 DESCRIBED = "описание сохранено"
 UNCHANGED = "ничего не меняется"
@@ -34,7 +34,9 @@ HAS_DRAFT = "у набора есть черновик правки {} — оп�
 NOT_A_NUMBER = "знак правки — нужно точное число: номер активной версии — перечитайте набор"
 
 
-async def set_description(session: AsyncSession, set_id: int, *, description: str) -> Outcome:
+async def set_description(
+    session: AsyncSession, set_id: int, *, description: str, after: After | None = None
+) -> Outcome:
     """Новое описание своего набора; то же — без записи; встроенный и нет набора — отказ."""
 
     async def work(session: AsyncSession) -> Outcome:
@@ -47,10 +49,12 @@ async def set_description(session: AsyncSession, set_id: int, *, description: st
         )
         return Outcome(set_id, None, None, None, DESCRIBED, True)
 
-    return await write(session, work)
+    return await write(session, work, after)
 
 
-async def publish(session: AsyncSession, set_id: int, *, expected: tuple[int, int]) -> Outcome:
+async def publish(
+    session: AsyncSession, set_id: int, *, expected: tuple[int, int], after: After | None = None
+) -> Outcome:
     """Два шага одной транзакции: прежняя активная — в архив, затем черновик — в активные; даты —
     `now()` одной транзакции. Знак активной без черновика — «уже опубликован», без записи."""
 
@@ -70,10 +74,12 @@ async def publish(session: AsyncSession, set_id: int, *, expected: tuple[int, in
         words = PUBLISHED.format(draft.number)
         return Outcome(set_id, draft.id, draft.number, draft.saves, words, True)
 
-    return await write(session, work)
+    return await write(session, work, after)
 
 
-async def archive_set(session: AsyncSession, set_id: int, *, expected_active: int) -> Outcome:
+async def archive_set(
+    session: AsyncSession, set_id: int, *, expected_active: int, after: After | None = None
+) -> Outcome:
     """Активная версия с номером `expected_active` — в архив; при черновике — отказ; набор без
     активной — «уже в архиве», без записи. Вернуть набор из архива — только копией."""
 
@@ -90,11 +96,11 @@ async def archive_set(session: AsyncSession, set_id: int, *, expected_active: in
             last = cast(CheckSetVersion, found.archived)
             return Outcome(set_id, last.id, last.number, last.saves, ALREADY_ARCHIVED, False)
         if active.number != expected_active:
-            raise SetRefusedError(OTHER_ACTIVE.format(active.number))
+            raise StaleSetError(OTHER_ACTIVE.format(active.number))
         await _archive(session, active.id)
         return Outcome(set_id, active.id, active.number, active.saves, ARCHIVED, True)
 
-    return await write(session, work)
+    return await write(session, work, after)
 
 
 async def _archive(session: AsyncSession, version_id: int) -> None:

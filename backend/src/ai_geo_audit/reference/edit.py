@@ -10,13 +10,18 @@
 знака у нуля. Предел порога — из редакции, в новую он переходит тем же. Все причины — за один
 вызов, в порядке правок. Отчёт — строки `diff` Ч2.1 в порядке правок и «редакция N → N+1» — один
 у предпросмотра и у записи. Запись — `store.write_revision`: замок, активная после него,
-сверка `expected` под ним (A319)."""
+сверка `expected` под ним (A319).
+
+Ч2.3: исход — строки отчёта и номер новой редакции: у предпросмотра — какой она станет, у записи —
+какой стала, из записи; маршрут строку отчёта не разбирает. «Не загружен» и «устарело» —
+подклассы отказа `store`; предпросмотр закрывает свою транзакцию и при удаче, и при отказе;
+крючок `after` записи — журнал и предел правок маршрута."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from decimal import Decimal
-from typing import Final, TypeGuard, cast
+from typing import Final, NamedTuple, TypeGuard, cast
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -46,39 +51,56 @@ _IMPORTANCE: Final = frozenset(Importance)
 _WORDS: Final = {"importance": "важность", "share_percent": "доля"}
 
 
+class Changed(NamedTuple):
+    """Исход правки: строки отчёта по порядку правок и номер новой редакции."""
+
+    lines: list[str]
+    number: int
+
+
 async def change_thresholds(
-    session: AsyncSession, *, expected: int, changes: Sequence[Change], apply: bool
-) -> list[str]:
+    session: AsyncSession,
+    *,
+    expected: int,
+    changes: Sequence[Change],
+    apply: bool,
+    after: store.After | None = None,
+) -> Changed:
     """Отчёт правки поверх активной редакции `expected`; `apply=True` — она же записана новой
-    редакцией: источник «правка», основа — `expected`, причина пустая (кто правил — журнал Ч2.3).
-    Отказ — `FileRefusedError` со всеми причинами, база не тронута. Сессия — своя у правки, до
-    вызова в ней не пишут: запись её фиксирует, отказ и сбой записи откатывают; предпросмотр только
-    читает."""
+    редакцией: источник «правка», основа — `expected`, причина пустая (кто правил — журнал Ч2.3);
+    `after` — крючок записи. Отказ — `FileRefusedError` со всеми причинами, база не тронута.
+    Сессия — своя у правки, до вызова в ней не пишут: запись её фиксирует, отказ и сбой записи
+    откатывают; предпросмотр только читает и закрывает свою транзакцию откатом."""
     report: list[str] = []
+    upcoming: list[int] = []
 
     async def decide(session: AsyncSession, active: ReferenceRevision | None) -> store.NewRevision:
         if active is None:
-            raise FileRefusedError([store.NOT_LOADED])
+            raise store.NotLoadedRefusedError([store.NOT_LOADED])
         if active.number != expected:
-            raise FileRefusedError([STALE.format(expected, active.number)])
+            raise store.StaleRevisionError([STALE.format(expected, active.number)])
         rows = await store.revision_rows(session, active.id)
-        bounds = await _bounds(session, active.id)
-        edited, why = _edited(active.number, rows, bounds, changes)
+        limits = await bounds(session, active.id)
+        edited, why = _edited(active.number, rows, limits, changes)
         if why:
             raise FileRefusedError(why)
         lines = dict(store.diff(rows, edited))
         report[:] = [lines[_key(code, field)] for code, field, _ in changes]
         report.append(f"редакция {active.number} → {active.number + 1}")
-        return store.NewRevision(edited, RevisionSource.EDIT, "", bounds=bounds)
+        upcoming[:] = [active.number + 1]
+        return store.NewRevision(edited, RevisionSource.EDIT, "", bounds=limits)
 
     if apply:
-        await store.write_revision(session, decide)
-    else:
+        written = await store.write_revision(session, decide, after)
+        return Changed(report, written.number)
+    try:
         await decide(session, await store.active_or_none(session))
-    return report
+    finally:
+        await session.rollback()
+    return Changed(report, upcoming[0])
 
 
-async def _bounds(
+async def bounds(
     session: AsyncSession, revision_id: int
 ) -> dict[tuple[str, str], tuple[Decimal, Decimal]]:
     """Пределы порогов редакции по (код, имя) — те, что легли в неё при записи."""

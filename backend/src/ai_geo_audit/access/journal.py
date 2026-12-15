@@ -24,6 +24,13 @@ WORDS = {
     JournalAction.password_changed: "смена пароля",
     JournalAction.password_change_failed: "неудачная смена пароля",
     JournalAction.logout: "выход",
+    JournalAction.reference_changed: "правка справочника",
+    JournalAction.set_created: "создание набора",
+    JournalAction.set_saved: "сохранение черновика набора",
+    JournalAction.set_discarded: "удаление черновика набора",
+    JournalAction.set_published: "публикация набора",
+    JournalAction.set_archived: "набор в архив",
+    JournalAction.set_described: "описание набора",
 }
 
 

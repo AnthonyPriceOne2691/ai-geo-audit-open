@@ -12,9 +12,9 @@
 - **kind:** bugfix
 - **repro_test:** backend/tests/test_mutation_recheck.py::test_a1808_py_recheck_runs_the_runner_not_mutmut_run
 - **diagnosis:** active/diagnosis.md
-- **phase:** implement
-  <!-- Открыта 2026-12-15: ветка `ci-recheck-per-mutant` от вершины «Суда самопроверки» ff967a9
-       (временно). После слияния пределов и «Суда» — перекладка на main. -->
+- **phase:** verify
+  <!-- Открыта 2026-12-15: ветка `ci-recheck-per-mutant` от вершины «Суда самопроверки» ff967a9;
+       сдача — поверх main f87a5cb, одним запросом с «Судом». -->
 - **builder:** agent:front3-session
 - **verifier:** agent:lead-session
 - **human_ok_spec:** yes (by=agent:lead-session at=2026-12-15T12:14:37Z)

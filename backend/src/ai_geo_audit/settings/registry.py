@@ -177,8 +177,8 @@ def _score_rule_default() -> object:
 
 
 def _score_rule(value: object) -> dict[str, object]:
-    """Правило оценки — объект из двух полей: веса уровней (целые больше нуля) и доля «Внимания»
-    записью «0.ddd» строго между нулём и единицей. Полноту набора уровней судит оценка."""
+    """Правило оценки — объект из двух полей: веса всех уровней важности (целые больше нуля) и доля
+    «Внимания» записью «0.ddd» строго между нулём и единицей."""
     if not isinstance(value, dict) or set(value) != _RULE_FIELDS:
         raise Unfit(RULE_NEED)
     share = value["middle_share"]

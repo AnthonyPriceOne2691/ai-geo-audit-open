@@ -67,6 +67,6 @@ def test_a735_the_second_set_gives_another_score() -> None:
 )
 def test_rule_must_name_every_importance_level_and_nothing_else(weights: dict[str, int]) -> None:
     """Без номера: веса без одного уровня или с лишним — отказ «не по уровням важности», без
-    значений: полноту набора уровней судит оценка, слоем выше настроек."""
+    значений: у словаря, собранного мимо реестра настроек, уровни судит сама оценка."""
     with pytest.raises(ValueError, match=RULE_LEVELS):
         ScoreRule.of({"weights": weights, "middle_share": params_sample.ONE.score_middle_share})

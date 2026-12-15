@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 import os
 import subprocess
 import sys
@@ -29,6 +30,7 @@ MODULE = "ai_geo_audit.ops.config_check"
 #: (справочник Ч2.1) и `accounts` (команда учёток Ч1.8а) — роль api.
 ROLE = {
     "api": "audit_app",
+    "worker": "audit_app",
     "migrate": "audit_migrate",
     "reference": "audit_app",
     "accounts": "audit_app",
@@ -49,6 +51,12 @@ NOT_INT = (
     "integer"
 )
 POOL_HIGH = "DB_POOL_SIZE — Input should be less than or equal to 50"
+#: Веса не по уровням важности: без одного уровня и с лишним; отказ — ключ и нужные уровни.
+WRONG_LEVELS = {
+    "level-missing": {"critical": 917, "important": 523},
+    "level-extra": {"critical": 917, "important": 523, "low": 461, "extra": 389},
+}
+LEVELS_LINE = "AUDIT_SCORE_WEIGHTS — нужны веса уровней critical, important, low — все и без лишних"
 #: Подпроцесс под стражем: соединение, новый процесс или импорт сервера и клиентов базы и Redis
 #: — выход 97 сразу, раньше любого `except` в коде. Остальное — как у `python -m`.
 GUARDED = """
@@ -190,6 +198,39 @@ def test_a189_value_refused_at_config_import_is_named_without_value(
     assert done.stderr == f"{head}\n  {POOL_HIGH}\n  {NOT_INT}\n"
     assert done.stdout == ""
     clean(done.stderr, "abc", "777")
+
+
+@pytest.mark.parametrize("weights", WRONG_LEVELS.values(), ids=WRONG_LEVELS.keys())
+@pytest.mark.parametrize("process", ["api", "worker"])
+def test_weights_not_by_importance_levels_are_refused_by_the_check(
+    master_key: str, process: str, weights: dict[str, int]
+) -> None:
+    """Без номера: годный бой, а в весах нет одного уровня важности или есть лишний — код 1, имя
+    ключа и нужные уровни, без весов и лишнего имени. Зелёный старт с таким набором кончался
+    отказом первого чтения правила оценки; тот же бой с полным набором — код 0."""
+    good = run(["-m", MODULE, process], battle(master_key, process))
+    assert (good.returncode, good.stderr) == (0, "")
+    env = battle(master_key, process, AUDIT_SCORE_WEIGHTS=json.dumps(weights))
+    done = run(["-m", MODULE, process], env)
+    head = f"Процесс «{process}» не стартует, негодные настройки:"
+    assert (done.returncode, done.stdout) == (1, ""), done.stdout + done.stderr
+    assert done.stderr == f"{head}\n  {LEVELS_LINE}\n"
+    clean(done.stderr, "extra", *map(str, weights.values()))
+
+
+@pytest.mark.parametrize("weights", WRONG_LEVELS.values(), ids=WRONG_LEVELS.keys())
+@pytest.mark.parametrize("process", ["api", "worker"])
+def test_weights_not_by_importance_levels_stop_the_process_itself(
+    process: str, weights: dict[str, int]
+) -> None:
+    """Без номера: вход самого процесса — `python -m ai_geo_audit.<процесс>` в бою с тем же набором:
+    код не 0 и та же строка раньше проверки старта. Прочие ключи не заданы нарочно: без отказа
+    весов вход остановит их список, а не сервер, поднятый тестом."""
+    env = {"APP_ENV": "prod", "AUDIT_SCORE_WEIGHTS": json.dumps(weights)}
+    done = run(["-m", f"ai_geo_audit.{process}"], env)
+    head = f"Процесс «{process}» не стартует, негодные настройки:"
+    assert done.returncode != 0
+    assert (done.stdout + done.stderr).strip() == f"{head}\n  {LEVELS_LINE}"
 
 
 @pytest.mark.parametrize("process", ["api", "migrate"])

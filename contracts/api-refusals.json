@@ -181,6 +181,14 @@
                "retry": false}
     },
     {
+      "id": "proxy-rate-limited",
+      "when": "через прокси хоста: больше 10 запросов в секунду с адреса сверх запаса 40 — GET /api/health",
+      "status": 429,
+      "headers": {"content-type": "application/json", "retry-after": "2"},
+      "body": {"detail": "Слишком много запросов — подождите немного", "kind": "rate-limited",
+               "retry": true}
+    },
+    {
       "id": "proxy-bad-gateway",
       "when": "через web: api остановлен — GET /api/health",
       "status": 502,

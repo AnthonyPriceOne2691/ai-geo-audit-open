@@ -198,8 +198,9 @@ services:
     image: ${WEB_IMAGE:-ai-geo-audit-web:local}
     restart: unless-stopped
     read_only: true
+    # Временные файлы nginx: два тела запросов и четыре ответа по 12 МиБ; половина памяти web в бою.
     tmpfs:
-      - /tmp
+      - /tmp:size=64m
     # Постоянный адрес в front — единственный доверенный прокси api (A83); edge — для порта.
     networks:
       front:

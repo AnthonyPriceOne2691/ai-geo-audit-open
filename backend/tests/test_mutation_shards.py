@@ -295,10 +295,27 @@ def test_a289_honest_nothing_in_a_shard_writes_zero_count(tmp_path: Path) -> Non
 FAKE_RECHECK = """#!/usr/bin/env bash
 case "$1" in
   results) printf '    pkg.x_f__mutmut_1: killed\\n    pkg.x_g__mutmut_1: killed\\n' ;;
-  run) [[ -z "${MARK:-}" ]] || { mkdir -p "$MARK"; echo "копия базы не создана: проба" \\
-    > "$MARK/pkg.x_f__mutmut_1.txt"; } ;;
 esac
 """
+#: Подделка python venv рядом с mutmut — прогонщик самопроверки (A1808): исход каждой порчи в файл
+#: `$2`; у `pkg.x_g__mutmut_1` — статус `OTHER`; `MARK` — метка сбоя копии базы, как у сессии.
+FAKE_RUNNER = """#!/usr/bin/env bash
+seen=$2; shift 2
+for name in "$@"; do
+  status=killed; [[ "$name" == pkg.x_g__mutmut_1 ]] && status=${OTHER:-killed}
+  printf '%s\\t%s\\n' "$status" "$name" >> "$seen"
+done
+[[ -z "${MARK:-}" ]] || { mkdir -p "$MARK"; echo "копия базы не создана: проба" \\
+  > "$MARK/pkg.x_f__mutmut_1.txt"; }
+"""
+
+
+def fake_tools(where: Path) -> Path:
+    """Подставные mutmut и прогонщик в `where`; путь подставного mutmut."""
+    for name, body in (("mutmut", FAKE_RECHECK), ("python", FAKE_RUNNER)):
+        (where / name).write_text(body, encoding="utf-8")
+        (where / name).chmod(0o755)
+    return where / "mutmut"
 
 
 @pytest.mark.parametrize("marked", [True, False], ids=["mark", "no-mark"])
@@ -306,9 +323,7 @@ def test_a285_a287_mark_written_during_recheck_stops_the_gate(tmp_path: Path, ma
     """A285, A287, находка проверяющей 2026-11-23T12:20Z: метки баз читаются и после самопроверки —
     сбой копии в её сессии даёт «гейт не просудил» с именем порчи, а не «живых нет» (код 3 упавшего
     начала сессии mutmut засчитывает убитым); без метки — прежний вердикт самопроверки."""
-    fake = tmp_path / "mutmut"
-    fake.write_text(FAKE_RECHECK, encoding="utf-8")
-    fake.chmod(0o755)
+    fake = fake_tools(tmp_path)
     runs = tmp_path / "mutants" / "db-copies"
     head = f'. "{LINT / "mutation_shard.sh"}"; yellow= reset= red=; RECHECK=10; RECHECK_SEC=120\n'
     head += f'MUTMUT="{fake}"; REPO_ROOT="{tmp_path}"; MUT_CWD=.; out="{tmp_path / "out"}"\n'
@@ -613,16 +628,6 @@ def test_a1794_recheck_alive_by_the_main_count(seen: list[tuple[str, str]], aliv
 
 
 #: Подделка mutmut: до `run` обе порчи убиты, после — вторая со сроком (метка `RAN`).
-FAKE_RECHECK_TIMEOUT = """#!/usr/bin/env bash
-case "$1" in
-  results) printf '    pkg.x_f__mutmut_1: killed\\n'
-    if [[ -f "$RAN" ]]; then echo '    pkg.x_g__mutmut_1: timeout'
-    else echo '    pkg.x_g__mutmut_1: killed'; fi ;;
-  run) : > "$RAN" ;;
-esac
-"""
-
-
 def stryker_report(*statuses: str) -> dict[str, Any]:
     """Отчёт Stryker на две порчи `frontend/src/x.ts` (места TS_KILLED и TS_OTHER) со статусами."""
     places = [((1, 7), (1, 9), "StringLiteral", '""'), ((2, 3), (2, 8), "BooleanLiteral", "true")]
@@ -650,10 +655,9 @@ def test_a1795_recheck_functions_do_not_confirm_a_timeout_or_compile_error(
     head = f'. "{LINT / "mutation_shard.sh"}"; yellow= reset= red=; RECHECK=10; RECHECK_SEC=120\n'
     head += 'TIMEOUT_BIN=; MUTATION_WORKERS=4; not_judged() { echo "не просудил"; exit 7; }\n'
     if half == "python":
-        fake = tmp_path / "mutmut"
-        fake.write_text(FAKE_RECHECK_TIMEOUT, encoding="utf-8")
+        fake = fake_tools(tmp_path)
         head += f'MUTMUT="{fake}"; REPO_ROOT="{tmp_path}"; MUT_CWD=.; out="{tmp_path / "out"}"\n'
-        head += f'killed=2; db_run="{tmp_path / "db-copies"}"; export RAN="{tmp_path / "ran"}"\n'
+        head += f'killed=2; db_run="{tmp_path / "db-copies"}"; export OTHER=timeout\n'
         code = head + block("db_marks() {", "mutation_py.sh") + block("py_recheck() {")
         code += "py_recheck\n"
         named = f"{PY_OTHER} — timeout"

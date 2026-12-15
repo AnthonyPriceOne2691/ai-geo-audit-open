@@ -9,7 +9,7 @@
 - **kind:** feature
 - **repro_test:** n/a reason=не bugfix
 - **diagnosis:** n/a reason=не bugfix
-- **phase:** verify
+- **phase:** handoff
   <!-- Новый режим (2026-12-14): критерии и тесты — spec.md и tasks.md, решения — decisions.md и
        описание PR. Ветка стоит на main `f87a5cb` (в нём Ч1.10а): открытие — перед тестами,
        код и тесты — как до переноса; гейт — с `--diff-base` этого main. -->
@@ -49,6 +49,6 @@
 - **baseline_growth_waiver:** no
 - **observability:** 1
 - **observe_signal:** первый прогон CI на main после слияния (`quality`): `frontend` — набор Vitest не меньше числа CI вливания перед сдачей, A800–A802, A805, A806, A809, A811 и A855 зелёные, оракул сборки `check:dist` — без узла сети; порчи — не в сигнале (L315)
-- **observe_until:** неделя после слияния — дату ставит сдача
+- **observe_until:** 2026-12-22 — неделя после слияния; днём слияния считала день сдачи; уедет — дату правлю при пересборке на main
 - **circuit_breakers:** max_loc_diff=6000 max_files_touched=60 max_runtime_paths=3 reason=новый режим: поставка — функция by=human:owner (подпись 14.12)
 - **waivers:** none

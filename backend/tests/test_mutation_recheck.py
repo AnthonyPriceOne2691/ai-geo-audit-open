@@ -323,13 +323,15 @@ def test_code_run_at_import_is_loaded_without_a_mutant(tmp_path: Path) -> None:
     assert [mutant for _, mutant in runs] == ["fail", KILLED, ""], out
 
 
-def test_tests_that_do_not_collect_prove_nothing(tmp_path: Path) -> None:
-    """К5: файл тестов не собирается и без порчи — код ≠ 0, причина названа, тесты не гоняются."""
+def test_failed_collection_is_not_an_empty_choice(tmp_path: Path) -> None:
+    """К5: файл тестов не собирается и без порчи — код ≠ 0 и свои слова, не «не доказала ничего»
+    пустой выборки; тесты не гоняются."""
     where = tree(tmp_path, {FN: [("test_add", 0.01)]})
     (where / "mutants" / "tests" / "test_calc.py").write_text("import pkg.gone\n", encoding="utf-8")
     code, seen, runs, out = recheck(where, KILLED)
     assert (code != 0, seen, runs) == (True, [], []), out
-    assert ("сбор тестов без порчи" in out, "не доказала ничего" in out) == (True, True), out
+    said = ("сбор тестов без порчи не прошёл" in out, "не доказала ничего" in out)
+    assert said == (True, False), out
 
 
 def test_threads_before_fork_prove_nothing(tmp_path: Path) -> None:

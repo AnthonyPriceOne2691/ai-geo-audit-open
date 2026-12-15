@@ -247,6 +247,8 @@ JOBS = {
 
 
 #: Доли порч ждут статистику, но упавшая её часть долей не снимает: доля Python назовёт номер части.
+SPLIT_STEP = "Порчи Python поделены без потерь"
+SPLIT_RUN = "python3 scripts/mutation_stats.py sum --dir reports/mutation/shards --count 12"
 SHARD_IF = "${{ !cancelled() && github.event_name == 'pull_request' }}"
 
 
@@ -303,6 +305,15 @@ def mutation_jobs_problems(workflow: dict[Any, Any]) -> list[str]:
         (summed.get("MUTATION_SUM") == "12", "сумма: не 12"),
         (summed.get("MIN_KILLED") == "60", "сумма: порог не 60 % — он судит здесь (A109)"),
         (set(summed) == {"MUTATION_SUM", "MIN_KILLED"}, f"сумма: лишнее в env {sorted(summed)}"),
+        (
+            step(total, SPLIT_STEP) == {"name": SPLIT_STEP, "run": SPLIT_RUN},
+            "сумма: деление порч не сверено — потерянную порчу порог не увидит",
+        ),
+        (
+            [s.get("name") for s in total.get("steps", [])][2:4]
+            == [SPLIT_STEP, "Mutation testing (сумма долей)"],
+            "сумма: сверка деления не перед порогом",
+        ),
     ]
     return [message for ok, message in checks if not ok]
 
@@ -740,6 +751,13 @@ COPIES = [
         r"\n {10}MUTATION_STATS: reports/mutation/stats",
         "",
         "доли: гейт не знает",
+    ),
+    ("A1927-sum-of-8", r"shards --count 12", "shards --count 8", "деление порч"),
+    (
+        "A1927-split-may-fail",
+        r"- name: Порчи Python поделены без потерь\n",
+        "- name: Порчи Python поделены без потерь\n        continue-on-error: true\n",
+        "сумма: деление порч",
     ),
     # Порчи TS (A386, A890): якорь — строка, единственная в тексте, или две строки целиком (L198).
     ("A890-kind-not-on-base", r"\n {8}kind: \[py\]", "", "доли TS: вид не у основы"),

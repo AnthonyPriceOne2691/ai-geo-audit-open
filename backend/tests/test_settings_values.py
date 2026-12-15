@@ -32,6 +32,7 @@ REGISTRY = [
     ("audits_parallel", "Аудитов одновременно", DEFAULT),
     ("audit_locales", "Страны и языки аудита", []),
     ("score_rule", "Правило оценки", RULE_ONE),
+    ("user_pause", "Пауза для Юзеров", True),
 ]
 WORDS = {name: word for name, word, _ in REGISTRY}
 PARALLEL = f"Аудитов одновременно — целое от {registry.PARALLEL_MIN} до {HIGH}"
@@ -39,6 +40,8 @@ COUNTRY = "Страны и языки аудита — страна — две �
 LANGUAGE = "Страны и языки аудита — язык — две латинские буквы ISO 639-1"
 PAIRS = "Страны и языки аудита — нужен список пар"
 REPEATED = "Страны и языки аудита — пара повторяется"
+#: Отказ выключателя «Пауза для Юзеров» (Ч3.5а, A1770): годятся только логические значения.
+USER_PAUSE = "Пауза для Юзеров — да или нет"
 ROWS = text("SELECT name, version, value FROM setting_versions ORDER BY name, version")
 #: Строка версии мимо `put_setting` — как правка базы руками (A235).
 RAW = text(
@@ -128,6 +131,22 @@ async def test_a232_default_is_not_written_and_true_in_the_base_is_not_one(
     await session.execute(RAW, {"name": "audits_parallel", "value": "true"})
     assert await values.put_setting(session, "audits_parallel", 1) == Versioned(1, 2)
     assert await values.current(session, "audits_parallel") == Versioned(1, 2)
+
+
+async def test_a1770_user_pause_takes_only_true_and_false(session: AsyncSession) -> None:
+    """A1770: `user_pause` — умолчание «да», версия 0; «да» ещё раз — без записи; «нет» —
+    версия 1; `1`, `"false"` и `null` — отказ словами реестра, таблица не тронута ими."""
+    first = await values.current(session, "user_pause")
+    same = await values.put_setting(session, "user_pause", True)
+    off = await values.put_setting(session, "user_pause", False)
+    refused = []
+    for value in (1, "false", None):
+        with pytest.raises(values.SettingRefused) as caught:
+            await values.put_setting(session, "user_pause", value)
+        refused.append(caught.value.args)
+    assert (first, same, off) == (Versioned(True, 0), Versioned(True, 0), Versioned(False, 1))
+    assert refused == [(USER_PAUSE,)] * 3
+    assert await rows(session) == [("user_pause", 1, False)]
 
 
 REFUSED = {

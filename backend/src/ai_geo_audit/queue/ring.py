@@ -6,18 +6,39 @@
 `ring-` и 32 знака из `secrets`: звонок во время работы такого же не получает отказа, как получил
 бы постоянный номер. Итог удачного не хранится (`result_ttl=0`), упавший — `FAILED_TTL_SECONDS`;
 срок — договора (L326). `queue` базы не знает (Р11).
+
+После фиксации действия с аудитом (Ч3.5а) звонит `after_commit`, когда исход говорит «звонок
+нужен»: освободился слот или появился ждущий. Исход — любой объект с номером и признаком звонка
+(`queue` слоем ниже `audits`). Redis недоступен — строка журнала сервиса без адреса и пароля:
+действие уже зафиксировано, ждущего возьмёт следующий звонок.
 """
 
 from __future__ import annotations
 
+import logging
 import secrets
+from typing import Final, Protocol
 
 from redis import Redis
+from redis.exceptions import RedisError
 from rq.job import Job
 
 from ai_geo_audit.queue.contract import FAILED_TTL_SECONDS, RUN_AUDIT, audit_queue
 
 RING_PREFIX = "ring-"
+NOT_SENT: Final = "звонок не ушёл: аудит № %s ждёт следующего события"
+
+log = logging.getLogger("ai_geo_audit.queue")
+
+
+class Rings(Protocol):
+    """Исход действия: номер аудита и нужен ли звонок."""
+
+    @property
+    def number(self) -> int: ...
+
+    @property
+    def ring(self) -> bool: ...
 
 
 def ring(connection: Redis) -> Job:
@@ -28,3 +49,15 @@ def ring(connection: Redis) -> Job:
         result_ttl=0,
         failure_ttl=FAILED_TTL_SECONDS,
     )
+
+
+def after_commit(connection: Redis, outcome: Rings) -> None:
+    """Звонок после фиксации, если исход его просит; сбой Redis — строка журнала без текста
+    ошибки (в нём адрес), класс ошибки — полем записи."""
+    if not outcome.ring:
+        return
+    try:
+        ring(connection)
+    except RedisError as error:
+        fields = {"event": "ring-not-sent", "error": type(error).__name__}
+        log.warning(NOT_SENT, outcome.number, extra=fields)

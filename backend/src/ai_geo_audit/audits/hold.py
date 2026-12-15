@@ -7,6 +7,11 @@
 (`populate_existing`): сессии — с `expire_on_commit=False`, и объект из карты сессии держал бы
 прежние статус и номер. Держит, если «в работе» и номер тот же. Транзакция —
 вызывающего: здесь нет фиксации, отката и своей транзакции, ошибки базы не перехватываются (L9).
+
+Ответ начатой попытки (Ч3.5а, вопрос владельца 2) сверяет `hold_answer`: ответ принадлежит
+попытке, не задаче, — номер задачи не сверяется; держат статусы `ANSWERED`, списком «кто держит».
+Замок — `FOR SHARE`: с паузой и отменой (`FOR NO KEY UPDATE`) не разминётся, ответы между собой не
+ждут.
 """
 
 from __future__ import annotations
@@ -26,6 +31,15 @@ NO_AUDIT: Final = "аудита № {} нет"
 NOT_RUNNING: Final = "аудит № {} сейчас «{}»"
 OTHER_JOB: Final = "аудит № {} держит другая задача"
 HELD: Final = "аудит № {} держит эта задача"
+ANSWER_HELD: Final = "аудит № {} принимает ответ начатой попытки"
+#: Статусы, что принимают ответ начатой попытки: аудит ещё продолжится. «Ждёт подтверждения»,
+#: «готов» и «отменён» не держат — данные под подтверждением и конечные не меняются.
+ANSWERED: Final = (
+    AuditStatus.QUEUED,
+    AuditStatus.RUNNING,
+    AuditStatus.PAUSED,
+    AuditStatus.FAILED,
+)
 
 
 class Held(NamedTuple):
@@ -55,3 +69,16 @@ async def hold(session: AsyncSession, audit_id: object, job_id: object) -> Held:
     if audit.job_id != job_id:
         return Held(False, OTHER_JOB.format(audit_id))
     return Held(True, HELD.format(audit_id))
+
+
+async def hold_answer(session: AsyncSession, audit_id: object) -> Held:
+    """Принимает ли аудит `audit_id` ответ начатой попытки — в транзакции вызывающего; замок
+    строки `FOR SHARE` — до её конца. Отказ — `AuditRefusedError` до запроса к базе."""
+    audit_id = checked_number(audit_id, BAD_AUDIT)
+    row = select(Audit.status).where(Audit.id == audit_id).with_for_update(read=True)
+    status = (await session.execute(row)).scalar()
+    if status is None:
+        return Held(False, NO_AUDIT.format(audit_id))
+    if status not in ANSWERED:
+        return Held(False, NOT_RUNNING.format(audit_id, WORDS[status]))
+    return Held(True, ANSWER_HELD.format(audit_id))

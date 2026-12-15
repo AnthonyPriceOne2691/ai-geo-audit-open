@@ -90,6 +90,8 @@ LANGUAGE_NEED = "язык — две латинские буквы ISO 639-1"
 PAIRS_NEED = "нужен список пар"
 RULE_NEED = "нужен объект с весами уровней и долей «Внимания»"
 _RULE_FIELDS = frozenset({"weights", "middle_share"})
+#: Выключатель «Пауза для Юзеров» (Ч3.5а) — логическое значение, умолчание «да» (З.4 (а2)).
+FLAG_NEED = "да или нет"
 #: Латинские буквы ASCII: проверка — до приведения регистра, иначе `str.upper` делает из `ß`, `ſ`
 #: и `ı` латинские буквы.
 _LATIN = frozenset(string.ascii_letters)
@@ -190,10 +192,23 @@ def _score_rule(value: object) -> dict[str, object]:
     return {"weights": weights, "middle_share": middle}
 
 
+def _on() -> object:
+    """Умолчание выключателя — включён."""
+    return True
+
+
+def _flag(value: object) -> bool:
+    """Только логическое «да» или «нет»: 1 и строка `"false"` — не логические (A1770)."""
+    if not isinstance(value, bool):
+        raise Unfit(FLAG_NEED)
+    return value
+
+
 SETTINGS: tuple[SettingSpec, ...] = (
     SettingSpec("audits_parallel", "Аудитов одновременно", _parallel_default, _parallel),
     SettingSpec("audit_locales", "Страны и языки аудита", list, _locales),
     SettingSpec("score_rule", "Правило оценки", _score_rule_default, _score_rule),
+    SettingSpec("user_pause", "Пауза для Юзеров", _on, _flag),
 )
 _SETTINGS = {spec.name: spec for spec in SETTINGS}
 

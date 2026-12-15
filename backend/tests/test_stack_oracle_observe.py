@@ -288,8 +288,9 @@ def test_a213_worker_exits_soft_restart_each_copy(
     не прочитаны — красное, и ни одного `docker restart`: перезапуск прервал бы идущий аудит на
     границе шага. Ноль — мягкий перезапуск копий по одной; у каждой — событие `die` с кодом 0 и
     одна запись «воркер: остановлен», то и другое — по Id копии и с секунды её перезапуска; окно
-    событий с концом — команда кончается сама. Выходы прежних `up` не судятся; копий нет —
-    красное, и в обеих строках — «0 из 0»."""
+    событий с концом на секунду позже «сейчас» — команда кончается сама, а `--until 0s` теряет
+    события текущей секунды (проба событий демона, 10:38Z). Выходы прежних `up` не судятся;
+    копий нет — красное, и в обеих строках — «0 из 0»."""
     journals = SOFT | changed
     problems, out, calls = worker_block(
         tmp_path, "observe-worker-exits", journals, COPIES=copies, REGISTRY=busy
@@ -307,9 +308,12 @@ def test_a213_worker_exits_soft_restart_each_copy(
     rows = iter(calls[2:])
     for copy in copies.split():
         assert next(rows) == f"docker restart {copy}"
-        tail = f" --until 0s --filter container={copy} --filter event=die --format {CODE}"
-        events = re.fullmatch(f"docker events --since ([0-9]+){re.escape(tail)}", next(rows))
+        tail = f" --filter container={copy} --filter event=die --format {CODE}"
+        events = re.fullmatch(
+            f"docker events --since ([0-9]+) --until ([0-9]+){re.escape(tail)}", next(rows)
+        )
         assert events, calls
+        assert int(events[2]) > int(events[1]), "конец окна — позже начала: секунда выхода в окне"
         journal = f"journalctl -t ai-geo-audit-worker CONTAINER_ID_FULL={copy} --since "
         assert next(rows) == f"{journal}@{events[1]} -o cat --no-pager"
     assert next(rows) == ""

@@ -3,7 +3,7 @@
 **Verifier:** agent:lead-session — приёмка по слову владельца 2026-12-14 (новый режим): тесты, CI
 и одно чтение рискованной части; числа прогонов, итог чтения и решения — строкой в описании PR.
 
-**asserts_reviewed_by:** deferred (reason=дайджест ниже ждёт чтения ведущей)
+**asserts_reviewed_by:** yes (by=agent:lead-session at=2026-12-15T09:54:06Z) — что прочла, у поля в `STATUS.md`
 
 ## Verdict
 

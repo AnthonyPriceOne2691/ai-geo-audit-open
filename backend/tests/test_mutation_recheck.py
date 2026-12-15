@@ -51,7 +51,7 @@ import pytest
 from pkg.calc import x_add
 
 FLAG = []
-if os.environ.get("MUTANT_UNDER_TEST") == "fail" and os.environ.get("SPAWN_THREAD"):
+if os.environ.get("SPAWN_THREAD"):
     threading.Thread(target=time.sleep, args=(30,), name="проба-поток", daemon=True).start()
 
 
@@ -312,9 +312,29 @@ def test_a1807_failure_left_by_a_neighbour_is_not_a_kill(tmp_path: Path) -> None
     ], out
 
 
+def test_code_run_at_import_is_loaded_without_a_mutant(tmp_path: Path) -> None:
+    """К5, К6: функцию выборки зовёт импорт модуля, как `audit = AuditSettings()` конфига. Первая
+    сессия родителя — сбор тестов без порчи, как у mutmut: `fail` роняет тест, а не импорт."""
+    where = tree(tmp_path, {FN: [("test_add", 0.01)]})
+    with (where / "mutants" / "src" / "pkg" / "calc.py").open("a", encoding="utf-8") as module:
+        module.write("\n\nREADY = x_add(1)\n")
+    code, seen, runs, out = recheck(where, KILLED)
+    assert (code, seen) == (0, [("killed", KILLED)]), out
+    assert [mutant for _, mutant in runs] == ["fail", KILLED, ""], out
+
+
+def test_tests_that_do_not_collect_prove_nothing(tmp_path: Path) -> None:
+    """К5: файл тестов не собирается и без порчи — код ≠ 0, причина названа, тесты не гоняются."""
+    where = tree(tmp_path, {FN: [("test_add", 0.01)]})
+    (where / "mutants" / "tests" / "test_calc.py").write_text("import pkg.gone\n", encoding="utf-8")
+    code, seen, runs, out = recheck(where, KILLED)
+    assert (code != 0, seen, runs) == (True, [], []), out
+    assert ("сбор тестов без порчи" in out, "не доказала ничего" in out) == (True, True), out
+
+
 def test_threads_before_fork_prove_nothing(tmp_path: Path) -> None:
-    """К8: в родителе до `fork` живёт второй поток (его пустил тест при `fail`) — код ≠ 0, порчи не
-    гоняются, поток назван."""
+    """К8: в родителе до `fork` живёт второй поток (его пустил модуль тестов при импорте) — код ≠ 0,
+    порчи не гоняются, поток назван."""
     where = tree(tmp_path, {FN: [("test_add", 0.01)]})
     code, seen, runs, out = recheck(where, KILLED, SPAWN_THREAD="1")
     assert (code != 0, seen, [mutant for _, mutant in runs]) == (True, [], ["fail"]), out
@@ -389,7 +409,7 @@ def events(log: Path) -> list[tuple[int, str, str]]:
 def test_a1809_one_template_in_the_parent_and_a_copy_per_session(
     tmp_path: Path, broken: str
 ) -> None:
-    """A1809: шаблон строит один раз родитель — первой сессией, стражем связи `fail`; копия — на
+    """A1809: шаблон строит один раз родитель — первой сессией, сбором тестов без порчи; копия — на
     каждую сессию, снос — в своей; уборка — в родителе на выходе, `report.txt` есть. Сбой копии у
     порчи — метка с её именем и не `killed`."""
     where = tree(tmp_path, {FN: [("test_add", 0.01)]})
@@ -401,16 +421,17 @@ def test_a1809_one_template_in_the_parent_and_a_copy_per_session(
     parent = rows[0][0]
     assert code == 0, out
     assert [row for row in rows if row[1] in {"build", "sweep"}] == [
-        (parent, "build", "fail"),
+        (parent, "build", "list_all_tests"),
         (parent, "sweep", ""),
     ], rows
     sessions = [(pid == parent, label) for pid, event, label in rows if event == "clone"]
+    mine = [(True, "list_all_tests"), (True, "fail")]
     if broken:
-        assert sessions == [(True, "fail"), (False, KILLED), (False, ALIVE)], rows
+        assert sessions == [*mine, (False, KILLED), (False, ALIVE)], rows
         assert seen[0][0] != "killed", seen
         assert read(run / "failed" / f"{KILLED}.txt").startswith("копия базы не создана"), out
     else:
-        assert sessions == [(True, "fail"), (False, KILLED), (False, ""), (False, ALIVE)], rows
+        assert sessions == [*mine, (False, KILLED), (False, ""), (False, ALIVE)], rows
         assert seen == [("killed", KILLED), ("survived", ALIVE)], out
     drops = [label for _, event, label in rows if event == "drop"]
     assert drops == [label for _, label in sessions if not broken or label != broken], rows

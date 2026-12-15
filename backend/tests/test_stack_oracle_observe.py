@@ -176,9 +176,13 @@ STOPPED = '{"message": "воркер: остановлен"}\n'
 EMPTY = "упавших задач в реестре: 0\n"
 #: Подставные `docker` и `journalctl`: вызов — в файл; ответы — из окружения и из файлов
 #: `$JOURNALS`: журнал копии — `<Id>`, без отбора по копии — `all`; события копии — `die-<Id>`.
+#: На вызове с началом `$CUT` — Ctrl-C: сигнал всей группе, как от терминала; с `$CATCH` клиент
+#: докера ловит его сам и выходит с кодом 130, без — умирает от сигнала.
 FAKES = {
     "docker": (
         'printf \'docker %s\\n\' "$*" >> "$CALLS"\n'
+        '[ -z "$CATCH" ] || trap "exit 130" INT\n'
+        '[ -z "$CUT" ] || case "$*" in "$CUT"*) kill -INT 0 ;; esac\n'
         'case "$*" in\n  events*) for arg in "$@"; do case "$arg" in container=*)\n'
         '    cat "$JOURNALS/die-${arg#*=}" 2>/dev/null ;; esac; done ;;\n'
         '  restart*) printf \'%s\\n\' "$2"; [ "$2" != "$STUCK" ] || exit 130 ;;\n'
@@ -217,7 +221,8 @@ def worker_block(
         (folder / copy).write_text(text, encoding="utf-8")
     calls, obs = tmp_path / "calls.txt", found(name)
     calls.touch()
-    body = f'set -u\nexec 2>&1\ndc() {{ docker compose "$@"; }}\n{obs.command}'
+    # `trap` — как у интерактивной оболочки: Ctrl-C прерывает команду, а не её саму.
+    body = f'set -u\ntrap : INT\nexec 2>&1\ndc() {{ docker compose "$@"; }}\n{obs.command}'
     body += '\ncode=$?\n: > "$KEPT"\nexit "$code"'
     env = {
         "KEPT": str(kept),
@@ -227,13 +232,21 @@ def worker_block(
     }
     env |= {
         "STUCK": "",
+        "CUT": "",
+        "CATCH": "",
         "EVERY": "",
         "COPIES": "",
         "REGISTRY": EMPTY,
         "JOURNALS": str(folder),
     } | said
     done = subprocess.run(
-        ["bash", "-c", body], env=env, capture_output=True, text=True, check=False, timeout=30
+        ["bash", "-c", body],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+        start_new_session=True,
     )
     out = done.stdout + done.stderr
     assert kept.exists(), f"блок закрыл оболочку оператора: {out}"
@@ -366,16 +379,28 @@ def test_a213_worker_exits_counts_a_stopped_copy(tmp_path: Path) -> None:
     assert "docker restart b2" in calls
 
 
-def test_a213_worker_exits_stops_at_a_failed_restart(tmp_path: Path) -> None:
-    """`docker restart` первой копии не удался или прерван (Ctrl-C: клиент докера выходит с кодом
-    130) — вторую копию блок не трогает и называет, отказ — словами, код не 0."""
+@pytest.mark.parametrize(
+    "said",
+    [
+        pytest.param({"STUCK": "a1"}, id="отказ"),
+        pytest.param({"CUT": "restart a1"}, id="Ctrl-C на перезапуске"),
+        pytest.param({"CUT": "events"}, id="Ctrl-C на чтении событий"),
+        pytest.param({"CUT": "restart a1", "CATCH": "1"}, id="Ctrl-C ловит клиент, перезапуск"),
+        pytest.param({"CUT": "events", "CATCH": "1"}, id="Ctrl-C ловит клиент, события"),
+    ],
+)
+def test_a213_worker_exits_stops_at_a_failed_restart(tmp_path: Path, said: dict[str, str]) -> None:
+    """Перезапуск первой копии не удался или прерван Ctrl-C, хоть и на чтении её исхода, — вторую
+    копию блок не трогает и называет, отказ — словами, код не 0. Клиент докера от сигнала и
+    выходит с кодом, и умирает: блок жив в обоих случаях."""
     problems, out, calls = worker_block(
-        tmp_path, "observe-worker-exits", SOFT, COPIES=WORKER_IDS, REGISTRY=FREE, STUCK="a1"
+        tmp_path, "observe-worker-exits", SOFT, COPIES=WORKER_IDS, REGISTRY=FREE, **said
     )
     assert problems, out
-    stop = "перезапуск копии a1 не удался или прерван — остальные не трогаю"
+    stop = "копия a1: перезапуск или чтение исхода не удались или прерваны — остальные не трогаю"
     assert out.splitlines() == [FREE, stop, "не перезапускались: b2"]
-    assert calls[1:] == [LISTED, "docker restart a1", ""]
+    assert calls[1:3] == [LISTED, "docker restart a1"]
+    assert "docker restart b2" not in calls
 
 
 def test_a213_memo_blocks_leave_the_operator_shell_open() -> None:

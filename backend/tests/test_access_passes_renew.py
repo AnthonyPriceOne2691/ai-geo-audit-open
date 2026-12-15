@@ -264,5 +264,6 @@ def test_aware_now_in_other_offset_is_the_same_moment(holder: Holder) -> None:
     _now, moment = second()
     plus_five = moment.astimezone(timezone(timedelta(hours=5)))
     issued = read_pass(issue_pass(holder, now=plus_five))
-    renewed = read_pass(renew_pass(issue_pass(holder), holder, now=plus_five))
+    # Первый пропуск — с тем же `now`: по часам он встал бы на секунду позже продления.
+    renewed = read_pass(renew_pass(issue_pass(holder, now=plus_five), holder, now=plus_five))
     assert (issued.issued_at, renewed.issued_at) == (moment, moment)

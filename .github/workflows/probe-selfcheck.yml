@@ -1,0 +1,87 @@
+name: probe-selfcheck
+
+# Проба, не сливается: замер самопроверки порч доли 2 запроса №7 (Python; прогон 49382253973 —
+# самопроверка не уложилась в 240 с). Потолок самопроверки 1200 с — только на замер; остальное —
+# как у джобы `mutation-shard` в quality.yml (у пробы quality.yml снят, чтобы шла одна джоба).
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  STRICT: "1"
+  LINT_BE_DIR: backend
+  LINT_FE_DIR: frontend
+  LINT_PY_SRC: "backend/src"
+  LINT_COV_PKG: "src/ai_geo_audit"
+  LINT_LENGTH_GLOBS: "*.py *.ts *.tsx *.mjs *.js"
+
+jobs:
+  probe-py-shard-2:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
+        env:
+          POSTGRES_USER: audit
+          POSTGRES_PASSWORD: audit  # pragma: allowlist secret
+          POSTGRES_DB: audit
+        ports:
+          - 127.0.0.1:5462:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U audit -d audit"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+      redis:
+        image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        command: redis-server --requirepass audit-dev-redis  # pragma: allowlist secret
+        env:
+          REDISCLI_AUTH: audit-dev-redis  # pragma: allowlist secret
+        ports:
+          - 127.0.0.1:6462:6379
+        options: >-
+          --health-cmd "redis-cli -h 127.0.0.1 -e ping"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Инструменты из замка
+        run: |
+          python -m pip install uv==0.11.26
+          cd backend && uv sync --frozen
+
+      - name: Mutation testing (доля 2, потолок самопроверки 1200 с)
+        env:
+          BASE: origin/${{ github.base_ref }}
+          LINT_PY_SRC: backend/src
+          MUTATION_SHARD: 2/4
+          MUTATION_WORKERS: "4"
+          MUTATION_RECHECK_SEC: "1200"
+          BUDGET_SEC: "3000"
+        run: bash scripts/lint/check_mutation_gate.sh
+
+      # Журнал сессий mutmut: время, start/end, копия базы, метка (фаза или имя порчи).
+      - name: Журнал сессий (copies.tsv) и длительности
+        if: always()
+        run: |
+          f=backend/mutants/db-copies/copies.tsv
+          if [ ! -f "$f" ]; then echo "нет $f"; exit 0; fi
+          echo "строк журнала: $(wc -l < "$f")"
+          echo "== сессии по порядку конца (секунды, метка); метка пустая — clean tests"
+          awk -F'\t' '$2 == "start" { t[$3] = $1; l[$3] = $4 }
+            $2 == "end" && ($3 in t) { printf "%s\t%8.1f\t%s\n", $1, $1 - t[$3], (l[$3] == "" ? "(clean tests)" : l[$3]); delete t[$3] }
+            END { for (k in t) printf "%s\tнезакрыта\t%s\n", t[k], (l[k] == "" ? "(clean tests)" : l[k]) }' "$f" | tail -40
+          echo "== хвост журнала"
+          tail -60 "$f"

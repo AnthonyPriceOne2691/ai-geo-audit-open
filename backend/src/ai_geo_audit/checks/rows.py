@@ -38,7 +38,8 @@ class Threshold(NamedTuple):
 
 @dataclass(frozen=True, slots=True)
 class CheckRow:
-    """Строка редакции для движка: код, блок, способ, охват, важность, область, доля, пороги."""
+    """Строка редакции для движка: код, блок, способ, охват, важность, область, доля, пороги и
+    текст рекомендации — его запись итога берёт у «Ошибки» и «Внимания»."""
 
     code: str
     block: str
@@ -48,6 +49,7 @@ class CheckRow:
     scope: Scope
     share_percent: Decimal | None
     thresholds: Mapping[str, Threshold]
+    recommendation: str
 
 
 async def check_rows(session: AsyncSession, audit_id: object) -> list[CheckRow]:
@@ -63,7 +65,7 @@ async def check_rows(session: AsyncSession, audit_id: object) -> list[CheckRow]:
     found = (
         await session.execute(
             select(check.id, check.code, check.block, check.method, check.coverage)
-            .add_columns(check.importance, check.scope, check.share_percent)
+            .add_columns(check.importance, check.scope, check.share_percent, check.recommendation)
             .where(check.revision_id == revision, check.code.in_(codes))
             .order_by(check.position)
         )
@@ -86,6 +88,7 @@ async def check_rows(session: AsyncSession, audit_id: object) -> list[CheckRow]:
             scope=item.scope,
             share_percent=item.share_percent,
             thresholds=thresholds[item.id],
+            recommendation=item.recommendation,
         )
         for item in found
     ]

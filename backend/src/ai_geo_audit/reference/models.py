@@ -27,6 +27,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from ai_geo_audit.config.importance import Importance
 from ai_geo_audit.storage.models import Base, enum_column
 
 
@@ -52,12 +53,6 @@ class Coverage(StrEnum):
     FULL = "full"
     PARTIAL = "partial"
     NO_DATA = "no_data"
-
-
-class Importance(StrEnum):
-    CRITICAL = "critical"
-    IMPORTANT = "important"
-    LOW = "low"
 
 
 class Scope(StrEnum):

@@ -1,4 +1,4 @@
-"""Реестр правил и сверка «порог — правило» (Ч2.1:203–205; Ч5.1, A739).
+"""Реестр правил и сверка «порог — правило» и «правило — область» (Ч2.1:203–205; Ч5.1, A739, A763).
 
 Правило — код, уровень (страница или сайт), суждение «факты, пороги → вывод», имена порогов, которые
 оно читает, и необязательная отметка специалиста (колонка аудита Ч3.1в). Боевой реестр `RULES`
@@ -16,11 +16,15 @@ from typing import Final
 
 from ai_geo_audit.checks.rows import CheckRow
 from ai_geo_audit.checks.verdict import Finding
+from ai_geo_audit.reference.models import Scope
 
 #: Строки сверки (Ч2.1:203–205): «пока не участвует» — метка экрана Ч2.4.
 IDLE: Final = "пока не участвует"
 WAITS: Final = "правило ждёт порог"
 ORPHAN: Final = "правило без строки"
+#: Правило не по области строки (A763): у строки «сайт» — правило страницы; у строки области
+#: страниц — правило сайта или с отметкой: такой итог не несёт счёта страниц.
+OFF_AREA: Final = "правило не по области строки"
 
 #: Суждение: факты страницы или сайта (у правила с отметкой — её значение) и пороги → вывод.
 Judge = Callable[[Mapping[str, object], Mapping[str, Decimal]], Finding]
@@ -47,8 +51,8 @@ RULES: Final[Mapping[str, Rule]] = MappingProxyType({})
 
 
 def reconcile(rows: Iterable[CheckRow], rules: Mapping[str, Rule]) -> list[str]:
-    """Сверка (A739): порог, который правило не читает; порог, которого правило ждёт, а строка
-    не даёт; правило без строки."""
+    """Сверка (A739, A763): порог, который правило не читает; порог, которого правило ждёт, а
+    строка не даёт; правило не по области строки; правило без строки."""
     lines: list[str] = []
     codes: set[str] = set()
     for row in rows:
@@ -57,4 +61,11 @@ def reconcile(rows: Iterable[CheckRow], rules: Mapping[str, Rule]) -> list[str]:
         wanted = () if rule is None else rule.thresholds
         lines += [f"{IDLE}: {row.code} · {name}" for name in row.thresholds if name not in wanted]
         lines += [f"{WAITS}: {row.code} · {name}" for name in wanted if name not in row.thresholds]
+        if rule is not None and _by_pages(rule) != (row.scope is not Scope.SITE):
+            lines.append(f"{OFF_AREA}: {row.code}")
     return lines + [f"{ORPHAN}: {code}" for code in rules if code not in codes]
+
+
+def _by_pages(rule: Rule) -> bool:
+    """Правило страниц: уровень «страница» и без отметки — его итог несёт счёт страниц."""
+    return rule.level is Level.PAGE and rule.mark is None

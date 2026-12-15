@@ -1,0 +1,128 @@
+"""Сводка аудита (A759): `summary` на настоящих фиксациях.
+
+Аудит A — как у записи итогов: № 1 на встроенном наборе при редакции 1 из Ф5, взятый захватом
+задачей `ring-…a`; итоги пишет этап (A754), аудит без итогов — № 2 рядом с ним. Правило оценки —
+версия 0 реестра настроек, набор `ONE` окружения тестов. Ожидание — `score` Ч5.1а над записанными
+статусами и важностью строк Ф5; тексты — литералами спеки (L36). Сверх примеров — общие блоки с
+именами не по алфавиту мест."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import params_sample
+import pytest
+import test_checks_score
+from checks_sample import F5, registry
+from reference_sample import insert_all
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from test_audits_claim import take
+from test_audits_create import SHIFT as CREATE_SHIFT
+from test_audits_create import builtin, execute, pairs, run
+from test_checks_record import FOUR, JOB_A, SHIFT, audit_a, fetch, judged, write
+from test_checks_stage import AreaSupplier, Work
+
+from ai_geo_audit.audits.domain import AuditRefusedError
+from ai_geo_audit.checks.score import Score, score
+from ai_geo_audit.checks.stage import Ending, run_checks
+from ai_geo_audit.checks.summary import Summary, summary
+from ai_geo_audit.checks.verdict import Status
+from ai_geo_audit.reference.models import Importance
+
+#: Общие блоки: первые шесть строк Ф5 — `zeta`, прочие — `alpha`: имена не по алфавиту мест.
+SHARED: list[dict[str, Any]] = [
+    item | {"block": "zeta" if place < 6 else "alpha"} for place, item in enumerate(F5)
+]
+
+
+async def summed(engine: AsyncEngine, number: object) -> Summary:
+    async with AsyncSession(engine) as session:
+        return await summary(session, number)
+
+
+async def written() -> dict[str, Status]:
+    """Статусы записанных итогов по коду — сырым чтением."""
+    found = await fetch("SELECT code, status FROM check_results")
+    return {item["code"]: Status(item["status"]) for item in found}
+
+
+async def after_a754(engine: AsyncEngine) -> int | None:
+    """Аудит A после этапа A754: реестр Т, поставщик П, этап `checks` — до «кончен»."""
+    number = await audit_a(engine)
+    assert number is not None
+    rules, _ = registry()
+    work = Work(engine, number, JOB_A)
+    assert await run_checks(work, rules=rules, facts=AreaSupplier()) is Ending.DONE
+    return number
+
+
+async def audit_with(engine: AsyncEngine, rows: list[dict[str, Any]]) -> int | None:
+    """Аудит A над редакцией 1 из `rows` вместо Ф5 — как `audit_a`."""
+    await execute(CREATE_SHIFT)
+    await insert_all([{"rows": rows, "number": 1}])
+    await pairs(engine)
+    await run(engine, await builtin())
+    await execute(SHIFT)
+    return (await take(engine, JOB_A, "checks")).number
+
+
+async def test_a759_the_summary_is_the_score_over_the_written_statuses(
+    committed: AsyncEngine, audit_params: params_sample.Sample
+) -> None:
+    """A759: после этапа A754 — счёт по статусам; оценка каждого блока и сайта и «проверено N из
+    M» — равны `score` над записанными статусами и важностью строк Ф5."""
+    number = await after_a754(committed)
+    statuses = await written()
+    rule = test_checks_score.rule(audit_params)
+    by_block = {
+        item["block"]: (Importance(item["importance"]), statuses[item["code"]]) for item in F5
+    }
+    found = await summed(committed, number)
+    counts = list(statuses.values())
+    assert (found.counts, list(found.blocks.items()), found.site) == (
+        {status: counts.count(status) for status in Status},
+        [(block, score([pair], rule)) for block, pair in by_block.items()],
+        score(by_block.values(), rule),
+    )
+    assert [type(status) for status in found.counts] == [Status] * len(Status)
+
+
+async def test_a759_an_audit_without_results_has_no_score(committed: AsyncEngine) -> None:
+    """A759: аудит без итогов (№ 2 рядом с аудитом A после этапа) — оценки нет, «проверено 0 из
+    12»."""
+    await after_a754(committed)
+    await run(committed, await builtin(), country="PL")
+    found = await summed(committed, 2)
+    assert (found.counts, found.site.value, found.site.words) == (
+        dict.fromkeys(Status, 0),
+        None,
+        "проверено 0 из 12",
+    )
+
+
+async def test_a759_a_number_beyond_bigint_is_refused(committed: AsyncEngine) -> None:
+    """A759: номер `2**63` — «номер аудита — целое»."""
+    with pytest.raises(AuditRefusedError) as refused:
+        await summed(committed, 2**63)
+    assert str(refused.value) == "номер аудита — целое"
+
+
+async def test_blocks_share_rows_and_go_in_the_order_of_their_first_place(
+    committed: AsyncEngine,
+) -> None:
+    """Сверх примеров: редакция с общими блоками — у блока все его строки, блоки — в порядке
+    первого места, не по алфавиту. Итоги `FOUR` — `record`: `91` «ОК» (Критично), `92` «Ошибка»,
+    `93` «Внимание», `94.2` «Нет данных»; у `zeta` 9 + 5 × 0,375 из 19 — 57, у `alpha` итогов нет.
+    """
+    number = await audit_with(committed, SHARED)
+    for code, supplier in FOUR.items():
+        await write(committed, number, JOB_A, await judged(committed, number, code, supplier))
+    found = await summed(committed, number)
+    assert (found, list(found.blocks)) == (
+        Summary(
+            counts=dict.fromkeys(Status, 1),
+            site=Score(57, 3, 12),
+            blocks={"zeta": Score(57, 3, 6), "alpha": Score(None, 0, 6)},
+        ),
+        ["zeta", "alpha"],
+    )

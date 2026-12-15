@@ -190,7 +190,12 @@ FAKES = {
         'for arg in "$@"; do\n  case "$arg" in CONTAINER_ID_FULL=*) file=${arg#*=} ;; esac\n'
         'done\ncat "$JOURNALS/$file" 2>/dev/null\n'
     ),
-    "sleep": 'printf \'sleep %s\\n\' "$*" >> "$CALLS"\n',
+    # Запись, что приходит после паузы: файл `late-<копия>` — в журнал копии.
+    "sleep": (
+        'printf \'sleep %s\\n\' "$*" >> "$CALLS"\n'
+        'for late in "$JOURNALS"/late-*; do [ -f "$late" ] || continue\n'
+        '  cat "$late" >> "$JOURNALS/${late##*/late-}"; rm "$late"; done\n'
+    ),
 }
 
 
@@ -199,8 +204,9 @@ def worker_block(
 ) -> tuple[list[str], str, list[str]]:
     """Команда наблюдения памятки под `bash`, как `memo.script`, но `dc` — подставной `docker
     compose` без каталога сервиса. Ответ — причины суда, вывод одним потоком и вызовы. Код
-    выхода — тот, что видит оператор: красное — не 0, даже когда суд строк уже красный."""
-    tools, folder = tmp_path / "bin", tmp_path / "journals"
+    выхода — тот, что видит оператор: красное — не 0, даже когда суд строк уже красный. Блок
+    вставляют в свою оболочку: после него она цела, строка за блоком исполняется."""
+    tools, folder, kept = tmp_path / "bin", tmp_path / "journals", tmp_path / "kept"
     tools.mkdir()
     folder.mkdir()
     for tool_name, body in FAKES.items():
@@ -211,12 +217,19 @@ def worker_block(
     calls, obs = tmp_path / "calls.txt", found(name)
     calls.touch()
     body = f'set -u\nexec 2>&1\ndc() {{ docker compose "$@"; }}\n{obs.command}'
-    env = {"PATH": f"{tools}:/usr/bin:/bin", "CALLS": str(calls), "LC_ALL": "C.UTF-8"}
+    body += '\ncode=$?\n: > "$KEPT"\nexit "$code"'
+    env = {
+        "KEPT": str(kept),
+        "PATH": f"{tools}:/usr/bin:/bin",
+        "CALLS": str(calls),
+        "LC_ALL": "C.UTF-8",
+    }
     env |= {"EVENTS": "", "COPIES": "", "REGISTRY": EMPTY, "JOURNALS": str(folder)} | said
     done = subprocess.run(
         ["bash", "-c", body], env=env, capture_output=True, text=True, check=False, timeout=30
     )
     out = done.stdout + done.stderr
+    assert kept.exists(), f"блок закрыл оболочку оператора: {out}"
     problems = memo.judge(obs, done.returncode, out)
     problems += [] if (done.returncode == 0) == (not problems) else ["код выхода не по суду"]
     return problems, out, calls.read_text(encoding="utf-8").split("\n")
@@ -253,11 +266,14 @@ def test_a213_database_counts_worker_task_connections() -> None:
 #: Id копий worker от `dc ps -q worker`.
 WORKER_IDS = "a1\nb2\n"
 
-#: Мягкий выход копии: событие `die` с кодом 0 и одна запись «воркер: остановлен».
-SOFT = {"die-a1": "0\n", "die-b2": "0\n", "a1": STOPPED, "b2": STOPPED}
+#: Мягкий перезапуск копии: событие `die` с кодом 0, одна запись «воркер: остановлен» и старт.
+SOFT = {"die-a1": "0\n", "die-b2": "0\n", "a1": STOPPED + STARTED, "b2": STOPPED + STARTED}
 #: Строки наблюдения выходов, у которых «все» сменяется на «k из n».
 ZERO = "копии worker с кодом выхода 0 после мягкого перезапуска: "
 ONCE = "копии worker с одной записью «воркер: остановлен»: "
+BACK = "копии worker снова слушают очередь: "
+#: Перечитываний журнала — старт копии после перезапуска, исходы звонка: раз в секунду, до предела.
+READS = 30
 #: Шаблон кода выхода в строке события докера.
 CODE = "{{.Actor.Attributes.exitCode}}"
 #: Задачи копий до перезапуска: свободны — первая строка блока; заняты или не прочитаны — она же
@@ -273,8 +289,10 @@ UNREAD = "задачи копий worker не прочитаны"
         (WORKER_IDS, {}, "", FREE + "\n"),
         (WORKER_IDS, {"die-b2": "137\n"}, ZERO + "1 из 2", FREE + "\n"),
         (WORKER_IDS, {"die-b2": ""}, ZERO + "1 из 2", FREE + "\n"),
-        (WORKER_IDS, {"a1": ""}, ONCE + "1 из 2", FREE + "\n"),
-        (WORKER_IDS, {"a1": STOPPED * 2}, ONCE + "1 из 2", FREE + "\n"),
+        (WORKER_IDS, {"a1": STARTED}, ONCE + "1 из 2", FREE + "\n"),
+        (WORKER_IDS, {"a1": STOPPED * 2 + STARTED}, ONCE + "1 из 2", FREE + "\n"),
+        (WORKER_IDS, {"b2": STOPPED}, BACK + "1 из 2", FREE + "\n"),
+        (WORKER_IDS, {"b2": STOPPED, "late-b2": STARTED}, "", FREE + "\n"),
         ("", {}, ZERO + "0 из 0", FREE + "\n"),
         (WORKER_IDS, {}, NOT_NOW, "задач в работе: 1, ждут в очереди: 0\n"),
         (WORKER_IDS, {}, NOT_NOW, "задач в работе: 0, ждут в очереди: 1\n"),
@@ -289,8 +307,10 @@ def test_a213_worker_exits_soft_restart_each_copy(
     границе шага. Ноль — мягкий перезапуск копий по одной; у каждой — событие `die` с кодом 0 и
     одна запись «воркер: остановлен», то и другое — по Id копии и с секунды её перезапуска; окно
     событий с концом на секунду позже «сейчас» — команда кончается сама, а `--until 0s` теряет
-    события текущей секунды (проба событий демона, 10:38Z). Выходы прежних `up` не судятся;
-    копий нет — красное, и в обеих строках — «0 из 0»."""
+    события текущей секунды (проба событий демона, 10:38Z). Выходы прежних `up` не судятся.
+    После всех перезапусков — каждая копия из списка, взятого до них, снова слушает очередь:
+    старт по её Id и с секунды её перезапуска, журнал перечитывается раз в секунду до предела.
+    Упавшая копия в новый `dc ps -q` не вошла бы. Копий нет — красное, во всех строках «0 из 0»."""
     journals = SOFT | changed
     problems, out, calls = worker_block(
         tmp_path, "observe-worker-exits", journals, COPIES=copies, REGISTRY=busy
@@ -303,9 +323,10 @@ def test_a213_worker_exits_soft_restart_each_copy(
         assert (out.splitlines(), calls[1:]) == ([busy.strip() or UNREAD, red], [""]), calls
         return
     assert out.splitlines()[0] == FREE, out
-    assert copies or ONCE + "0 из 0" in out.splitlines(), out
+    none = [line + "0 из 0" for line in (ZERO, ONCE, BACK)]
+    assert copies or out.splitlines()[1:] == none, out
     assert calls[1] == "docker compose ps -q worker"
-    rows = iter(calls[2:])
+    rows, again = iter(calls[2:]), list[str]()
     for copy in copies.split():
         assert next(rows) == f"docker restart {copy}"
         tail = f" --filter container={copy} --filter event=die --format {CODE}"
@@ -315,16 +336,26 @@ def test_a213_worker_exits_soft_restart_each_copy(
         assert events, calls
         assert int(events[2]) > int(events[1]), "конец окна — позже начала: секунда выхода в окне"
         journal = f"journalctl -t ai-geo-audit-worker CONTAINER_ID_FULL={copy} --since "
-        assert next(rows) == f"{journal}@{events[1]} -o cat --no-pager"
-    assert next(rows) == ""
+        again.append(f"{journal}@{events[1]} -o cat --no-pager")
+        assert next(rows) == again[-1]
+    reads = READS if red.startswith(BACK) else 1 + ("late-b2" in changed)
+    assert list(rows) == [*[*again, "sleep 1"] * (reads - 1), *again, ""], calls
+
+
+def test_a213_memo_blocks_leave_the_operator_shell_open() -> None:
+    """Команды памятки вставляют в свою оболочку root: `exit` и `set -e` в блоке без скобок закрыли
+    бы её. Блок с ними — целиком в `( … )`."""
+    blocks = re.findall(r"^```sh[^\n]*\n(.*?)^```$", real(), re.MULTILINE | re.DOTALL)
+    closes = re.compile(r"(?:^|[;&|({]|\bthen|\belse|\bdo)\s*(?:exit\b|set\s+-\w*e)", re.MULTILINE)
+    bare = [b for b in blocks if closes.search(b) and not re.fullmatch(r"\(\n.*\n\)\n", b, re.S)]
+    assert blocks
+    assert bare == []
 
 
 #: Журнал копий по тегу: старты двух копий и исходы звонка — по одному на старт.
 WHOLE = STARTED * 2 + IDLE * 2
 #: Строка исходов звонка, у которой «да» сменяется на «нет — i при стартах s».
 ENOUGH = "исходов «в очереди нет ждущих аудитов» не меньше стартов: "
-#: Перечитываний журнала по тегу, пока исходов меньше стартов: раз в секунду, до предела.
-READS = 30
 
 
 @pytest.mark.parametrize(

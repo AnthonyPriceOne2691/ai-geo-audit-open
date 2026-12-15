@@ -79,9 +79,9 @@ class Image:
 IMAGES = (
     Image("deploy/backend/Dockerfile", "backend", "debian", python=True),
     Image("deploy/web/Dockerfile", "web", "alpine", python=False),
+    Image("deploy/browser/Dockerfile", "browser", "debian", python=True),
 )
-IGNORE_FILE = ".trivyignore"
-OWNER = "by=human:owner"
+IGNORE_FILE, OWNER = ".trivyignore", "by=human:owner"
 #: У каждого вызова `trivy` (A129): без проверки версии и телеметрии; только уязвимости пакетов
 #: ОС и библиотек; свой предел времени у самого сканера.
 QUIET = ("--skip-version-check", "--disable-telemetry")

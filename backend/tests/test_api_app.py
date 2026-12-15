@@ -427,9 +427,10 @@ OPEN_IN_DEVELOPMENT = [
     "/api/openapi.json",
     "/api/redoc",
 ]
-#: Пути схемы `create_app()` (A51, правило списков): сеанс Ч1.9а, вход и смена пароля Ч1.9б,
-#: здоровье.
+#: Пути схемы `create_app()` (A51, правило списков): список Ч3.9а, сеанс Ч1.9а, вход и смена
+#: пароля Ч1.9б, здоровье.
 SCHEMA_PATHS = [
+    "/api/audits",
     "/api/auth/login",
     "/api/auth/logout",
     "/api/auth/me",
@@ -464,13 +465,13 @@ async def test_a51_schema_and_consoles_are_open_in_development(
     monkeypatch: pytest.MonkeyPatch, app_module: ModuleType, env: str
 ) -> None:
     """A51: `APP_ENV=dev` и `test`, `create_app()`; без пропуска схема — 200 `application/json`, в
-    `paths` ровно `/api/auth/login`, `/api/auth/logout`, `/api/auth/me`, `/api/auth/password`,
-    `/api/auth/renew` и `/api/health`, схема входа одна — `apiKey` заголовка `X-Access-Token`;
-    консоли — 200 `text/html`, обе ссылаются на `/api/openapi.json`, слова `oauth2RedirectUrl`
-    нет. Оба пути oauth2-redirect — 403 `signed-out` без пропуска и 404 `not-found` с ним;
-    `swagger_ui_oauth2_redirect_url` — `None` (проба 10). У приложения тестов с закрытой пробой
-    — одна схема входа, `apiKey` заголовка `X-Access-Token` (проба 11). Список открытых — ровно
-    здоровье, вход (Ч1.9б), схема и две консоли, у каждого — причина."""
+    `paths` ровно `/api/audits`, `/api/auth/login`, `/api/auth/logout`, `/api/auth/me`,
+    `/api/auth/password`, `/api/auth/renew` и `/api/health`, схема входа одна — `apiKey` заголовка
+    `X-Access-Token`; консоли — 200 `text/html`, обе ссылаются на `/api/openapi.json`, слова
+    `oauth2RedirectUrl` нет. Оба пути oauth2-redirect — 403 `signed-out` без пропуска и 404
+    `not-found` с ним; `swagger_ui_oauth2_redirect_url` — `None` (проба 10). У приложения тестов с
+    закрытой пробой — одна схема входа, `apiKey` заголовка `X-Access-Token` (проба 11). Список
+    открытых — ровно здоровье, вход (Ч1.9б), схема и две консоли, у каждого — причина."""
     monkeypatch.setenv("APP_ENV", env)
     fresh_config(monkeypatch)
     app = app_module.create_app(visitor_for=probes.known_pass)

@@ -1,0 +1,58 @@
+name: publish
+
+# Публикация образов: та джоба, что собрала образы и прогнала на них оракул, отправляет в реестр
+# ровно их — Id отправленного равен Id проверенного, пересборки нет; затем репетиция скрипта
+# выката скачивает оба образа по дайджесту из реестра и поднимает на них стек. Метка — SHA
+# коммита, плавающих нет. Правила файла держит тест backend/tests/test_ci_publish.py.
+on:
+  push:
+    branches: [main]
+
+# Сверху — только чтение; запись пакетов — только у джобы публикации.
+permissions:
+  contents: read
+
+# Прогон main не отменяется: группа — по хешу коммита.
+concurrency:
+  group: publish-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false  # токен не остаётся в .git/config
+      # Токен прогона — окружением и на вход `--password-stdin`, в аргументах его нет. Вход и
+      # себе, и root: репетиция поднимает стек от root, а пакеты до решения владельца закрыты.
+      - name: Вход в реестр токеном прогона
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$REGISTRY_TOKEN" \
+            | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          printf '%s' "$REGISTRY_TOKEN" \
+            | sudo docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      # После зелёного итога всех шагов оракул отправляет свои образы под меткой SHA коммита,
+      # пока они живы; дайджесты — строками итога джобы и выходом шага.
+      - name: Оракул стека и публикация проверенных образов
+        id: oracle
+        env:
+          ORACLE_PUBLISH: "1"
+        run: python3 scripts/stack_oracle.py
+      - name: Репетиция по реестру
+        env:
+          PUBLISHED_SHA: ${{ github.sha }}
+          BACKEND_DIGEST: ${{ steps.oracle.outputs.backend_digest }}
+          WEB_DIGEST: ${{ steps.oracle.outputs.web_digest }}
+        run: python3 scripts/registry_rehearsal.py
+      - name: Выход из реестра
+        if: always()
+        run: |
+          docker logout ghcr.io
+          sudo docker logout ghcr.io

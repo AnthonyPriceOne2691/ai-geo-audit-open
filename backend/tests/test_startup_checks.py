@@ -15,6 +15,7 @@ import redistools
 
 from ai_geo_audit import config
 from ai_geo_audit.config import startup_checks as sc
+from ai_geo_audit.settings import registry
 
 #: Роли процессов литералами: тест сверяет таблицу `startup_checks.DB_ROLES`, а не берёт её (A174).
 ROLE: dict[sc.Process, str] = {
@@ -656,13 +657,15 @@ def test_a192_token_is_a_secret_by_type(monkeypatch: pytest.MonkeyPatch) -> None
     assert BOT_TOKEN not in str(settings.model_dump())
 
 
-#: Ключи параметров аудита по процессам-читателям (A900): api судит ввод аудита, worker берёт
-#: одновременные; migrate и reference их не читают.
+#: Ключи параметров аудита по процессам-читателям (A900): api судит ввод аудита и отдаёт в списке
+#: число одновременных, worker по нему берёт аудиты; migrate и reference их не читают.
 API_KEYS = {
     "AUDIT_PAGE_LIMITS",
     "AUDIT_PAGE_LIMIT_DEFAULT",
     "AUDIT_PRIORITY_PAGES_MAX",
     "AUDIT_COMPETITORS_MAX",
+    "AUDIT_PARALLEL_DEFAULT",
+    "AUDIT_PARALLEL_MAX",
 }
 WORKER_KEYS = {"AUDIT_PARALLEL_DEFAULT", "AUDIT_PARALLEL_MAX"}
 
@@ -696,7 +699,7 @@ def test_a900_worker_without_the_parallel_ceiling_names_it(
 def test_a900_each_process_names_only_its_own_keys(
     monkeypatch: pytest.MonkeyPatch, master_key: str
 ) -> None:
-    """A900: бой без единого ключа параметров — api называет свои четыре, worker — свои два;
+    """A900: бой без единого ключа параметров — api называет свои шесть, worker — свои два;
     reference и migrate ключей параметров не требуют."""
     params_sample.unset(monkeypatch, *API_KEYS, *WORKER_KEYS)
     env = full_env(master_key)
@@ -704,6 +707,17 @@ def test_a900_each_process_names_only_its_own_keys(
     assert names(prod(monkeypatch, "worker", **env)) == WORKER_KEYS
     assert prod(monkeypatch, "reference", **env) == []
     assert prod(monkeypatch, "migrate", **env | {"DATABASE_URL": DSN_MIGRATE}) == []
+
+
+@pytest.mark.parametrize("spec", registry.SETTINGS, ids=lambda spec: spec.name)
+def test_api_reads_each_setting_with_only_its_own_keys(
+    monkeypatch: pytest.MonkeyPatch, spec: registry.SettingSpec
+) -> None:
+    """Каждая настройка реестра читается в api, когда в окружении из ключей параметров — только те,
+    что проверка старта требует от api: умолчание берётся и проходит свою проверку. Иначе старт
+    зелёный, а отказ — на первом запросе."""
+    params_sample.unset(monkeypatch, *(set(params_sample.KEYS) - sc.required("api")))
+    assert spec.fit(spec.default()) is not None
 
 
 def test_crawl_key_without_a_value_is_judged_by_the_same_rule(

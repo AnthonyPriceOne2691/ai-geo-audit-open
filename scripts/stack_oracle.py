@@ -33,6 +33,7 @@ from stack_oracle_compose import cleanup as stack_cleanup
 from stack_oracle_deploy import DEPLOY_STEPS
 from stack_oracle_docker import LIMITS, Docker
 from stack_oracle_hardening import HARDENING_STEPS
+from stack_oracle_publish import publish, publishing
 from stack_oracle_redis import REDIS_STEPS
 from stack_oracle_roles import ROLE_STEPS
 from stack_oracle_search import FINAL_SEARCH, LIVE_SEARCH
@@ -259,7 +260,8 @@ class Run:
 
 
 def plant(copy: Path, label: str) -> None:
-    """Канарейки с меткой прогона и подложенный файл данных пакета (A61, A62)."""
+    """Канарейки с меткой прогона и подложенный файл данных пакета (A61, A62); в прогоне публикации
+    файла пробы нет: его образ едет на сервер."""
     places = [copy, copy / "backend", copy / PACKAGE]
     files = [place / name for place in places for name in (".env", ".env.local", ".env.prod")]
     tops = [p for p in copy.iterdir() if p.is_dir() and p.name != "backend"]
@@ -268,7 +270,8 @@ def plant(copy: Path, label: str) -> None:
     for path in files:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f"{label}\n", encoding="utf-8")
-    (copy / PACKAGE / PROBE_DATA).write_text("данные пакета для пробы A62\n", encoding="utf-8")
+    if not publishing():
+        (copy / PACKAGE / PROBE_DATA).write_text("данные пакета для пробы A62\n", encoding="utf-8")
 
 
 def step_build(run: Run) -> str:
@@ -340,15 +343,16 @@ def step_image_files(run: Run) -> str:
 
 
 def step_package(run: Run) -> str:
-    """A62: файлы пакета в окружении образа — как в копии, с подложенным; в рабочем каталоге —
-    только `alembic.ini` и `migrations/` с теми же ревизиями."""
+    """A62: файлы пакета в окружении образа — как в копии, с подложенным, в прогоне публикации —
+    без него; в рабочем каталоге — только `alembic.ini` и `migrations/` с теми же ревизиями."""
     facts = run.facts["inspect"]
     migrations = {f"migrations/{n}" for n in files_under(run.copy / "backend/migrations")}
     package, workdir = without_cache(facts["package"]), without_cache(facts["workdir"])
     problems = compare("пакет", files_under(run.copy / PACKAGE), package)
     problems += compare("рабочий каталог", {"alembic.ini"} | migrations, workdir)
-    if PROBE_DATA not in facts["package"]:
-        problems.append(f"подложенного {PROBE_DATA} в образе нет")
+    if (probed := not publishing()) != (PROBE_DATA in facts["package"]):
+        where = "нет" if probed else "есть, а прогон публикации его не подкладывает"
+        problems.append(f"подложенного {PROBE_DATA} в образе {where}")
     if problems:
         raise StepError("; ".join(problems))
     return (
@@ -442,8 +446,8 @@ def run_steps(run: Run, steps: list[tuple[str, str, Callable[[Run], str], bool]]
 
 def finish(run: Run, steps: list[tuple[str, str, Callable[[Run], str], bool]] = STEPS) -> int:
     """Шаги под обвязкой (A74): сигнал — уборка одна и код 130 или 143; иначе — итог шагов и
-    остатка после уборки."""
-    stopped, red, left = guarded(lambda: run_steps(run, steps), run.cleanup)
+    остатка после уборки. Публикация (A180) — после шагов и до уборки, пока образы живы."""
+    stopped, red, left = guarded(lambda: publish(run, run_steps(run, steps)), run.cleanup)
     say("уборка: " + (f"осталось {left}" if left else "своего не осталось"))
     if stopped is not None:
         say(f"прервано сигналом — код {stopped}")

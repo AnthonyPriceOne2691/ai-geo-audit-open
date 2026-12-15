@@ -1,0 +1,157 @@
+// @vitest-environment node
+// A800: договор списка `GET /api/audits` — образцы и годные случаи — данные; каждая порча — ошибка
+// вида `not-service` со словами клиента; лишнее поле не мешает. Без номера — края сверх спеки
+// (L225, L269), путь запроса из разобранных значений, пустой `current` образцов и отмена сигналом.
+import { describe, expect, it } from 'vitest';
+
+import { answerQueue, CURRENT_PATH, EMPTY_CURRENT, L_cur, L_fin } from '../test/audits';
+import { answer, json, requests } from '../test/server';
+import { words } from '../words';
+
+import { type AuditList, fetchAuditList, isAuditList } from './audits';
+
+type Json = Record<string, unknown>;
+type Case = [what: string, path: string, value: unknown];
+
+const CURRENT = { view: 'current', page: 1, limit: 100 } as const;
+const NOT_SERVICE = {
+  name: 'ApiError',
+  kind: 'not-service',
+  message: words.api.notService,
+  status: 200,
+};
+
+/** Шаг пути в образце: имя поля или `#N` — строка № N. */
+function step(object: Json, name: string): Json {
+  const next = name.startsWith('#')
+    ? (object.items as Json[]).find((item) => `#${String(item.id)}` === name)
+    : object[name];
+  if (typeof next !== 'object' || next === null) throw new Error(`в образце нет «${name}»`);
+  return next as Json;
+}
+
+/** `L_cur` с одним полем по пути (`queue.limit`, `#21.status`); `undefined` — поля нет. */
+function changed(path: string, value: unknown): Json {
+  const list = structuredClone(L_cur) as unknown as Json;
+  const names = path.split('.');
+  const last = names.pop() ?? '';
+  names.reduce(step, list)[last] = value;
+  return list;
+}
+
+/** Ответ сервиса на запрос экрана — и чтение списка клиентом. */
+function read(body: unknown): Promise<AuditList> {
+  answer('GET', CURRENT_PATH, json(200, body));
+  return fetchAuditList(CURRENT, new AbortController().signal);
+}
+
+const VALID: readonly Case[] = [
+  ['«в работе» со `stage` `null`', '#21.stage', null],
+  ['`stage` с `title` `null`', '#21.stage', { name: 'render', title: null }],
+  ['`progress` 0', '#21.progress', 0],
+  ['`progress` 99', '#21.progress', 99],
+  ['`progress` `null`', '#21.progress', null],
+  ['`pause_reason` `limit`', '#9.pause_reason', 'limit'],
+  ['`duration` с обоими полями `null`', '#21.duration', { fact: null, forecast: null }],
+  ['`queue.limit` `null`', 'queue.limit', null],
+  ['лишнее поле `extra`', '#21.extra', 'x'],
+];
+
+const BROKEN: readonly Case[] = [
+  ['`status` "stopped"', '#21.status', 'stopped'],
+  ['`mode` "fast"', '#21.mode', 'fast'],
+  ['`progress` 101', '#21.progress', 101],
+  ['`progress` −1', '#21.progress', -1],
+  ['`progress` 2.5', '#21.progress', 2.5],
+  ['`place` 0', '#17.place', 0],
+  ['`id` 2^53', '#21.id', 2 ** 53],
+  ['действие "delete"', '#21.actions', ['pause', 'delete']],
+  ['`queue.limit` 0', 'queue.limit', 0],
+  ['`queue.actions` ["delete-queue"]', 'queue.actions', ['delete-queue']],
+  ['`queue.counts` без `review`', 'queue.counts.review', undefined],
+  ['`queue.waiting_max_id` 0', 'queue.waiting_max_id', 0],
+  ['`queue.user_pause` "yes"', 'queue.user_pause', 'yes'],
+  ['`stage` без `title`', '#21.stage', { name: 'crawl' }],
+  ['`duration` `null`', '#21.duration', null],
+  ['`created_at` без `Z`', '#21.created_at', '2026-12-10T15:02:00'],
+  ['`ready_at` без `Z`', '#21.ready_at', '2026-12-10T18:00:00'],
+  ['`language` "RU"', '#21.language', 'RU'],
+  ['`country` "ru"', '#21.country', 'ru'],
+  ['`after_hang` "no"', '#17.after_hang', 'no'],
+  ['`pause_reason` "auto"', '#9.pause_reason', 'auto'],
+  ['`items` не список', 'items', {}],
+];
+
+// Сверх спеки (L225, L269): край, который строки A800 не держат, и виды значений, которые
+// проверка формы ловит своей строкой.
+const EDGE_VALID: readonly Case[] = [['`id` 2^53 − 1', '#21.id', 2 ** 53 - 1]];
+
+const EDGE_BROKEN: readonly Case[] = [
+  ['`domain` числом', '#21.domain', 21],
+  ['`language` из трёх букв', '#21.language', 'rus'],
+  ['`country` из трёх букв', '#21.country', 'RUS'],
+  ['`language` списком', '#21.language', ['ru']],
+  ['время с долями секунды', '#21.created_at', '2026-12-10T15:02:00.000Z'],
+  ['время с лишним спереди', '#21.created_at', 'x2026-12-10T15:02:00Z'],
+  ['время с лишним сзади', '#21.created_at', '2026-12-10T15:02:00Zx'],
+  ['месяц 13', '#21.created_at', '2026-13-10T15:02:00Z'],
+  ['30 февраля', '#21.created_at', '2026-02-30T15:02:00Z'],
+];
+
+describe('A800: образцы и годные случаи — данные', () => {
+  it('A800: `L_cur` и `L_fin` — данные, в `L_fin` «готов» со 100 и без `finished_at`', async () => {
+    expect([isAuditList(L_cur), isAuditList(L_fin)]).toEqual([true, true]);
+    await expect(read(L_cur)).resolves.toEqual(L_cur);
+  });
+
+  it.each(VALID)('A800: годный случай — %s', async (_what, path, value) => {
+    const list = changed(path, value);
+    expect(isAuditList(list)).toBe(true);
+    await expect(read(list)).resolves.toEqual(list);
+  });
+});
+
+describe('A800: каждая порча — ответ не по договору', () => {
+  it.each(BROKEN)('A800: порча — %s', async (_what, path, value) => {
+    const list = changed(path, value);
+    expect(isAuditList(list)).toBe(false);
+    await expect(read(list)).rejects.toMatchObject(NOT_SERVICE);
+  });
+});
+
+describe('Сверх спеки: края проверки формы', () => {
+  it.each(EDGE_VALID)('край — данные: %s', (_what, path, value) => {
+    expect(isAuditList(changed(path, value))).toBe(true);
+  });
+
+  it.each(EDGE_BROKEN)('не по договору: %s', (_what, path, value) => {
+    expect(isAuditList(changed(path, value))).toBe(false);
+  });
+});
+
+describe('Запрос списка', () => {
+  it('вид, страница и размер — из разобранных значений; запрос один', async () => {
+    const path = '/api/audits?view=finished&page=2&limit=20';
+    answer('GET', path, json(200, L_fin));
+    const query = { view: 'finished', page: 2, limit: 20 } as const;
+    await expect(fetchAuditList(query, new AbortController().signal)).resolves.toEqual(L_fin);
+    expect(requests().map((seen) => `${seen.method} ${seen.path}`)).toEqual([`GET ${path}`]);
+  });
+
+  it('пустой вид `current` образцов — данные, ответ на запрос экрана «Аудиты»', async () => {
+    answerQueue();
+    const list = fetchAuditList(CURRENT, new AbortController().signal);
+    await expect(list).resolves.toEqual(EMPTY_CURRENT);
+  });
+
+  it('сигнал отменён до запроса — запроса нет, отмена как есть', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const error: unknown = await fetchAuditList(CURRENT, controller.signal).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(error).toBe(controller.signal.reason);
+    expect(requests()).toHaveLength(0);
+  });
+});

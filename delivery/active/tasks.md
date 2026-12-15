@@ -52,8 +52,8 @@
   запуска.
 - A51 — `test_api_app.py`: пути схемы и список открытых — с `/api/auth/login` и
   `/api/auth/password`.
-- A52 — `test_api_routes.py::test_a52_every_route_of_the_app_is_listed_or_gated`: 9 маршрутов и 24
-  запроса в `dev`, 6 и 12 в `prod`.
+- A52 — `test_api_routes.py::test_a52_every_route_of_the_app_is_listed_or_gated`: со списком
+  Ч3.9а в main — 10 маршрутов и 26 запросов в `dev`, 7 и 14 в `prod`.
 - A58 — `test_api_limits.py`: видов в коде двенадцать.
 - A687 — `test_hash_writers.py`: строка списка `password_change._change`.
 - F24 — `frontend/src/api/contract.test.ts`: образец `too-many-attempts` и строка `rate-limited`

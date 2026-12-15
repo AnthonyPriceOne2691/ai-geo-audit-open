@@ -1,6 +1,6 @@
 {
   "testRunner": "vitest",
-  "vitest": { "configFile": "frontend/vite.config.ts" },
+  "vitest": { "configFile": "frontend/vite.config.ts", "pool": "forks" },
   "mutate": [
     "frontend/src/**/*.{ts,tsx}",
     "!frontend/src/**/*.test.{ts,tsx}",

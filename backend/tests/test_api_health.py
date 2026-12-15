@@ -369,11 +369,17 @@ def test_a43_kinds_in_code_are_exactly_the_samples() -> None:
 #: Образцы видов Ч2.3 — ответы маршрутов справочника и наборов на данных: их судят A1195, A1196
 #: и A1216; `test_api_refusal_kinds.py` сверяет, что вместе с этим списком — каждый образец файла.
 CH23_KINDS = ("conflict", "rejected", "too-many-changes")
+#: Образец вида Ч3.11 — ответ маршрута формы на 201 действующий набор: его судит A1401.
+FORM_KINDS = ("too-many-sets",)
 
 
 @pytest.mark.parametrize(
     "kind",
-    [s["id"] for s in probes.SAMPLES["samples"] if s["id"] not in LOGIN_KINDS + CH23_KINDS],
+    [
+        s["id"]
+        for s in probes.SAMPLES["samples"]
+        if s["id"] not in LOGIN_KINDS + CH23_KINDS + FORM_KINDS
+    ],
 )
 async def test_a43_every_answer_is_its_sample(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
     """A43, A58: по каждому образцу — запрос из его `when`; ответ равен образцу: код, заголовки

@@ -5,6 +5,7 @@
 import { Button } from '@mantine/core';
 import { useQueryClient } from '@tanstack/react-query';
 
+import { FORM_KEY } from '../api/auditForm';
 import {
   failureOf,
   linesOf,
@@ -45,8 +46,12 @@ export interface Steps extends Write {
 export function useSteps(go: Go, here: View): Steps {
   const client = useQueryClient();
   const write = useWrite();
-  const stale = (): Promise<void> =>
-    client.invalidateQueries({ queryKey: SETS_KEY, refetchType: 'none' });
+  // Наборы перечитает новое место; форма создания аудита стоит на той же странице — открытая
+  // перечитывается сразу, и шаг её ответа не ждёт.
+  const stale = (): Promise<void> => {
+    void client.invalidateQueries({ queryKey: FORM_KEY });
+    return client.invalidateQueries({ queryKey: SETS_KEY, refetchType: 'none' });
+  };
   const step: Steps['step'] = (call, next) =>
     write.run(async () => {
       let view: View = { at: 'list' };

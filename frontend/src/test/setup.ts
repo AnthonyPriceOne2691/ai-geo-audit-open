@@ -1,5 +1,5 @@
-// Обвязка тестов: матчеры DOM, ожидание экрана, заглушки matchMedia и ResizeObserver, уборка после
-// теста.
+// Обвязка тестов: матчеры DOM, ожидание экрана, заглушки matchMedia, ResizeObserver и
+// scrollIntoView, уборка после теста.
 import '@testing-library/jest-dom/vitest';
 import {
   defaultScheduler,
@@ -47,6 +47,12 @@ if (typeof window !== 'undefined' && typeof window.ResizeObserver !== 'function'
       return undefined;
     }
   };
+}
+
+// jsdom не знает scrollIntoView, а список выбора Mantine при открытии прокручивает к выбранному
+// варианту (форма создания аудита, Ч3.11б). Заглушка не делает ничего: прокрутки в jsdom нет.
+if (typeof window !== 'undefined' && typeof Element.prototype.scrollIntoView !== 'function') {
+  Element.prototype.scrollIntoView = () => undefined;
 }
 
 // Тестовый сервер на каждый тест: запрос мимо записанных ответов — промах, а не сеть (F30).

@@ -381,12 +381,36 @@ DATABASE_URL="$stub" REDIS_URL="$silent" \
 ```
 
 Мягкий перезапуск копий worker по одной: `docker restart` с пределом остановки из файла compose.
-У каждой копии — событие докера `die` с кодом 0 и одна запись «воркер: остановлен» в её журнале.
-Событие и журнал — по Id копии и с секунды её перезапуска; окно событий с концом: команда
-кончается сама. Выходы прежних `up` не судятся: события докер отдаёт не за всё время. Копий нет —
-красное. Наблюдение снимают до первых аудитов.
+Сначала копия worker читает, без уборки, задачи в работе и ждущие в очереди аудитов: перезапуск
+занятой копии остановил бы аудит на границе шага. Не ноль или счёт не прочитан — красное, и ни
+одна копия не перезапущена. У каждой копии — событие докера `die` с кодом 0 и одна запись
+«воркер: остановлен» в её журнале. Событие и журнал — по Id копии и с секунды её перезапуска;
+окно событий с концом: команда кончается сама. Выходы прежних `up` не судятся: события докер
+отдаёт не за всё время. Копий нет — красное.
 
 ```sh id=observe-worker-exits
+busy=$(dc exec -T worker python - <<'EOF'
+from redis import Redis
+from rq import Queue
+from rq.registry import StartedJobRegistry
+
+from ai_geo_audit import config
+from ai_geo_audit.queue.contract import QUEUE_NAME
+
+url = config.storage.redis_url.get_secret_value()
+with Redis.from_url(url, socket_timeout=10) as client:
+    started = StartedJobRegistry(QUEUE_NAME, connection=client).get_job_count(cleanup=False)
+    waiting = Queue(QUEUE_NAME, connection=client).count
+print(started + waiting)
+EOF
+)
+case "$busy" in
+  '' | *[!0-9]*) echo "задачи копий worker не прочитаны — перезапуска нет"; exit 1 ;;
+esac
+if [ "$busy" != 0 ]; then
+  echo "задач в работе и в очереди: $busy — перезапуск копий не время"
+  exit 1
+fi
 all=0; soft=0; said=0
 for id in $(dc ps -q worker); do
   since=$(date -u +%s)

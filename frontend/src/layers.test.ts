@@ -3,7 +3,8 @@
 // дерево ветки — без нарушений, модулей больше нуля; каждая копия — ненулевой код и ровно свои
 // правила (находка 1 второй проверяющей: цикл прятал правило темы, помощников тестов не держало
 // ничто, `severity: 'warn'` проходил молча). Слой сеанса (Ч1.10а) — ниже страниц, выше API: копии с
-// двух его файлов, чтобы правило держало весь слой (L195).
+// двух его файлов, чтобы правило держало весь слой (L195). Экран справочника (Ч2.4, A1660) берёт
+// только себя, API, тему и слова: копии с трёх его файлов.
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -99,6 +100,21 @@ const COPIES: [string, (src: string) => void, string[]][] = [
     'клиент API берёт провайдер сеанса — копия спеки «Слои», она же цикл',
     (src) => append(src, 'api/client.ts', "import '../session/SessionProvider';"),
     ['api-below-pages', 'no-circular'],
+  ],
+  [
+    'экран справочника берёт страницу заглушки — правило экрана, цикла нет',
+    (src) => append(src, 'reference/words.ts', "import '../StubPage';"),
+    ['reference-screen'],
+  ],
+  [
+    'экран справочника берёт сеанс — права приходят пропсом из рамки',
+    (src) => append(src, 'reference/ReferencePage.tsx', "import '../session/rights';"),
+    ['reference-screen'],
+  ],
+  [
+    'правило правки справочника берёт имя сервиса — правило держит весь слой, а не один файл',
+    (src) => append(src, 'reference/edit.ts', "import '../brand';"),
+    ['reference-screen'],
   ],
 ];
 

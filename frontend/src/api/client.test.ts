@@ -391,6 +391,42 @@ describe('A695: срок 429 — из Retry-After', () => {
   });
 });
 
+// Причины `rejected` — по форме договора Ч2.3: по порядку, поле и текст как есть; хоть одна не по
+// форме — причин нет, отказ тот же (A1657).
+const REJECTED = sample('rejected').body;
+const reasons = (list: unknown) => json(400, { ...REJECTED, reasons: list });
+
+describe('A1657: причины отказа списком', () => {
+  it('A1657: 400 rejected — причины по порядку сервиса, поле и текст как есть', async () => {
+    const list = [
+      { field: null, text: 'Причина первая' },
+      { field: 'name', text: 'Причина <b>вторая</b>' },
+    ];
+    answer('GET', '/api/health', reasons(list));
+    const error = await failure(getHealth());
+    expect(error.reasons).toEqual(list);
+    expect([error.serverKind, error.message]).toEqual(['rejected', REJECTED.detail]);
+  });
+
+  it.each([
+    ['элемент без текста', [{ field: null }]],
+    ['текст не строка', [{ field: null, text: 1 }]],
+    ['поле не названо', [{ text: 'Причина' }]],
+    ['поле числом', [{ field: 1, text: 'Причина' }]],
+    ['элемент — null', [null]],
+    ['одна годная, одна нет', [{ field: null, text: 'Причина' }, { field: null }]],
+  ])('A1657: %s — причин нет, отказ тот же', async (_, list) => {
+    answer('GET', '/api/health', reasons(list));
+    const error = await failure(getHealth());
+    expect(error.reasons).toEqual([]);
+    expect([error.serverKind, error.message]).toEqual(['rejected', REJECTED.detail]);
+  });
+
+  it('A1657: сбой без ответа — причин нет', () => {
+    expect(new ApiError('no-response', 'нет').reasons).toEqual([]);
+  });
+});
+
 describe('F26–F28: обрыв, молчание, отмена', () => {
   afterEach(() => {
     vi.useRealTimers();

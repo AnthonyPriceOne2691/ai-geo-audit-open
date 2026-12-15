@@ -7,6 +7,7 @@ import {
   PasswordInput,
   Radio,
   SegmentedControl,
+  NativeSelect,
   Table,
   Text,
   TextInput,
@@ -275,5 +276,7 @@ export const theme = createTheme({
     // Поля ввода (A711) — одной функцией стилей у обоих: у пароля те же обёртка, подпись и ошибка.
     TextInput: TextInput.extend({ styles: fieldStyles }),
     PasswordInput: PasswordInput.extend({ styles: fieldStyles }),
+    // Список выбора (Ч2.4, A1660) — те же обёртка, подпись и ошибка, что у полей ввода.
+    NativeSelect: NativeSelect.extend({ styles: fieldStyles }),
   },
 });

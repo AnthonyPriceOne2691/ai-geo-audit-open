@@ -4,6 +4,8 @@ import { useEffect, useState, type ReactNode } from 'react';
 
 import { createQueryClient } from './api/cache';
 import { QueuePage } from './audits/QueuePage';
+import { ReferencePage } from './reference/ReferencePage';
+import { useRight } from './session/rights';
 import { SessionProvider } from './session/SessionProvider';
 import { StubPage } from './StubPage';
 import { installRipple } from './theme/ripple';
@@ -32,15 +34,27 @@ export function AppProviders({ children }: { children: ReactNode }) {
   );
 }
 
-/** Приложение — ворота сеанса: без пропуска на том же адресе вход (A697), с ним после «кто я»
- *  (A696) — экран «Аудиты», под ним заглушка; меню и смены адреса нет (A855). Тесты `App` с
- *  пропуском отвечают и на запрос списка. */
+/** Временная рамка до меню (A855, A1661): разделы — на главной странице после входа, без меню и
+ *  адреса; «Аудиты» первыми, под ними справочник — над заглушкой, заглушка — как была. Правка
+ *  справочника — тому, у кого право «Основные настройки» (`settings`, A1653). */
+function Workspace() {
+  const canEdit = useRight('settings');
+  return (
+    <>
+      <QueuePage />
+      <ReferencePage canEdit={canEdit} />
+      <StubPage />
+    </>
+  );
+}
+
+/** Приложение — ворота сеанса над рабочей областью: без пропуска на том же адресе вход (A697), с
+ *  ним — разделы после «кто я» (A696). Тесты `App` с пропуском отвечают на запросы каждого раздела. */
 export function App() {
   return (
     <AppProviders>
       <SessionProvider>
-        <QueuePage />
-        <StubPage />
+        <Workspace />
       </SessionProvider>
     </AppProviders>
   );

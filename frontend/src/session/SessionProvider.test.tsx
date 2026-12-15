@@ -2,7 +2,7 @@
 // клиента и событием хранилища, «кто я» при возврате во вкладку. Ожидания — литералами спеки (L36,
 // L317); «кэш пуст» — данных нет ни у одного запроса кэша (проба T0 3).
 import { focusManager, type QueryClient, useQueryClient } from '@tanstack/react-query';
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 
@@ -11,6 +11,7 @@ import { SERVICE_NAME } from '../brand';
 import { StubPage } from '../StubPage';
 import { answerQueue } from '../test/audits';
 import { reply, sample } from '../test/contract';
+import { answerReference } from '../test/reference';
 import { renderWithProviders } from '../test/render';
 import { answer, json, type Reply, requests, type Seen } from '../test/server';
 import { KEY, ME_A, ME_PATH, refusedFor, S, S2, signIn } from '../test/session';
@@ -29,7 +30,10 @@ const NOT_SERVICE =
   'Ответил не сервис: вместо данных пришло другое — проверьте, что адрес /api ведёт к сервису';
 const SERVER_OK = 'Сервер отвечает';
 
-const status = (): string | null => screen.getByRole('status').textContent;
+// Область состояния — внутри главной области страницы: разделы над заглушкой со своими областями
+// состояния (справочник) — вне её.
+const status = (): string | null =>
+  within(screen.getByRole('main')).getByRole('status').textContent;
 const retry = (): HTMLElement => screen.getByRole('button', { name: RETRY });
 const login = (): HTMLElement | null => screen.queryByRole('heading', { level: 1, name: TITLE });
 const app = (): Promise<HTMLElement> =>
@@ -91,10 +95,12 @@ function otherTab(newValue: string | null): void {
   window.dispatchEvent(new StorageEvent('storage', init));
 }
 
-// Тест, что рисует заглушку, называет ответ здоровья, а `App` со входом — и экрана «Аудиты» (F30).
+// Тест, что рисует заглушку, называет ответ здоровья, а `App` со входом — и экрана «Аудиты»
+// с разделом справочника (F30).
 beforeEach(() => {
   answer('GET', HEALTH, HEALTHY);
   answerQueue();
+  answerReference();
 });
 
 describe('A696–A698: старт с пропуском и без него', () => {

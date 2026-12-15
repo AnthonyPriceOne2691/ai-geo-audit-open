@@ -140,7 +140,7 @@ async def build_template(root=RUN):
 
 async def clone(root=RUN, pid=None):
     note("clone", mutation_db.phase())
-    if mutation_db.phase() == os.environ.get("DB_BROKEN"):
+    if os.environ["DB_BROKEN"] and mutation_db.phase() == os.environ["DB_BROKEN"]:
         raise RuntimeError("проба: копия не создана")
     return "audit_test_copy"
 

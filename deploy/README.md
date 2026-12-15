@@ -364,11 +364,15 @@ EOF
 пояс сеанса: UTC
 ```
 
-Разовый старт worker с заглушкой адреса базы:
+Разовый старт worker с заглушкой адреса базы. Очередь у разовой копии — неотвечающий адрес на
+петле контейнера: пропусти проверка старта заглушку, копия не возьмёт ждущие аудиты из настоящей
+очереди, а откажет «очередь не ответила».
 
 ```sh id=observe-worker-stub
 stub='postgresql+asyncpg://audit_app:CHANGE_ME@db:5432/audit'  # pragma: allowlist secret
-DATABASE_URL="$stub" dc run --rm -T --no-deps -e DATABASE_URL worker
+silent='redis://:observe-stub-queue-0123@127.0.0.1:1/0'  # pragma: allowlist secret
+DATABASE_URL="$stub" REDIS_URL="$silent" \
+  dc run --rm -T --no-deps -e DATABASE_URL -e REDIS_URL worker
 ```
 
 ```text id=observe-worker-stub code=!0
@@ -377,39 +381,56 @@ DATABASE_URL="$stub" dc run --rm -T --no-deps -e DATABASE_URL worker
 ```
 
 Коды выхода копий worker за последние 2 ч — по событиям докера. Окно с концом: команда кончается
-сама. Разовые контейнеры `ai-geo-audit-worker-run-…` не в счёт. Копии выходят, когда `up`
-пересоздаёт их или рецепт их останавливает; на первом выкате прежних копий нет, и наблюдение
-снимают после повторного `up`.
+сама. Разовые контейнеры `ai-geo-audit-worker-run-…` не в счёт. У каждого выхода — запись
+«воркер: остановлен» в журнале копий с теми же именами: копия вышла мягко. Копии выходят, когда
+`up` пересоздаёт их или рецепт их останавливает; на первом выкате прежних копий нет, и
+наблюдение снимают после повторного `up`.
 
 ```sh id=observe-worker-exits
 exits=$(docker events --since 2h --until 0s --filter event=die \
   --filter label=com.docker.compose.project=ai-geo-audit \
   --format '{{.Actor.Attributes.name}} {{.Actor.Attributes.exitCode}}' \
   | grep -E '^ai-geo-audit-worker-[0-9]+ ')
+count=$(printf '%s' "$exits" | grep -c .)
 bad=$(printf '%s\n' "$exits" | awk 'NF == 2 && $2 != "0"' | wc -l | tr -d ' ')
-echo "выходов копий worker за 2 ч: $([ -n "$exits" ] && echo есть || echo нет)"
+names=$(printf '%s\n' "$exits" | awk 'NF == 2 {print "CONTAINER_NAME=" $1}' | sort -u)
+stopped=$(journalctl -t ai-geo-audit-worker --since '2 hours ago' -o cat --no-pager $names \
+  | grep -c 'воркер: остановлен')
+same=$([ "$stopped" = "$count" ] && echo да || echo "нет — $stopped при выходах $count")
+echo "выходов копий worker за 2 ч: $([ "$count" -gt 0 ] && echo есть || echo нет)"
 echo "код выхода не 0 у копий worker: $bad"
-[ -n "$exits" ] && [ "$bad" = 0 ]
+echo "записей «воркер: остановлен» по числу выходов: $same"
+[ "$count" -gt 0 ] && [ "$bad" = 0 ] && [ "$same" = да ]
 ```
 
 ```text id=observe-worker-exits code=0
 выходов копий worker за 2 ч: есть
 код выхода не 0 у копий worker: 0
+записей «воркер: остановлен» по числу выходов: да
 ```
 
-Журнал копий worker за последние 2 ч: копии стартовали, звонок на старте без сбоя, его исход на
-пустой очереди — «в очереди нет ждущих аудитов». Реестр упавших задач rq читает копия worker,
-без уборки: наблюдение в Redis не пишет.
+Журнал копий worker за последние 2 ч. У каждой нынешней копии — по её Id — старт и звонок на
+старте без сбоя. Задачу звонка берёт любая слушающая копия, поэтому исход звонка на пустой
+очереди — «в очереди нет ждущих аудитов» — считается по всем копиям: таких строк не меньше, чем
+копий. Реестр упавших задач rq читает копия worker, без уборки: наблюдение в Redis не пишет.
 
 ```sh id=observe-worker-journal
-log=$(journalctl -t ai-geo-audit-worker --since '2 hours ago' -o cat --no-pager)
-seen() { printf '%s\n' "$log" | grep -c "$1"; }
-started=$(seen 'воркер: слушаю очередь')
-missed=$(seen 'воркер: звонок на старте не прошёл')
-idle=$(seen 'задача аудита: в очереди нет ждущих аудитов')
-echo "стартов копий worker за 2 ч: $([ "$started" -gt 0 ] && echo есть || echo нет)"
+all=0; started=0; missed=0
+for id in $(dc ps -q worker); do
+  log=$(journalctl -t ai-geo-audit-worker "CONTAINER_ID_FULL=$id" --since '2 hours ago' -o cat \
+    --no-pager)
+  all=$((all + 1))
+  if printf '%s\n' "$log" | grep -q 'воркер: слушаю очередь'; then started=$((started + 1)); fi
+  missed=$((missed + $(printf '%s\n' "$log" | grep -c 'воркер: звонок на старте не прошёл')))
+done
+idle=$(journalctl -t ai-geo-audit-worker --since '2 hours ago' -o cat --no-pager \
+  | grep -c 'задача аудита: в очереди нет ждущих аудитов')
+whole=$([ "$all" -gt 0 ] && [ "$started" = "$all" ] && echo все || echo "$started из $all")
+enough=$([ "$all" -gt 0 ] && [ "$idle" -ge "$all" ] && echo да \
+  || echo "нет — $idle при копиях $all")
+echo "копии worker со стартом за 2 ч: $whole"
 echo "звонок на старте не прошёл: $missed"
-echo "исход «в очереди нет ждущих аудитов»: $([ "$idle" -gt 0 ] && echo есть || echo нет)"
+echo "исходов «в очереди нет ждущих аудитов» не меньше копий: $enough"
 registry=$(dc exec -T worker python - <<'EOF'
 from redis import Redis
 from rq.registry import FailedJobRegistry
@@ -424,14 +445,14 @@ print(f"упавших задач в реестре: {failed}")
 EOF
 )
 echo "$registry"
-[ "$started" -gt 0 ] && [ "$missed" = 0 ] && [ "$idle" -gt 0 ] \
+[ "$whole" = все ] && [ "$missed" = 0 ] && [ "$enough" = да ] \
   && [ "$registry" = "упавших задач в реестре: 0" ]
 ```
 
 ```text id=observe-worker-journal code=0
-стартов копий worker за 2 ч: есть
+копии worker со стартом за 2 ч: все
 звонок на старте не прошёл: 0
-исход «в очереди нет ждущих аудитов»: есть
+исходов «в очереди нет ждущих аудитов» не меньше копий: да
 упавших задач в реестре: 0
 ```
 

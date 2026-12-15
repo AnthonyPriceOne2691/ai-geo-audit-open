@@ -61,7 +61,9 @@
   `report.txt` есть. Метки сбоя копий судит `db_marks`, как прежде.
 - К7. Срок порчи — формулой mutmut: CPU `ceil((Σ + c) × m × 2)` с — `setrlimit` в ребёнке; стена
   `(Σ + c) × m` с — в родителе, без потоков. Σ — сумма `duration_by_test` тестов порчи; `m` и `c` —
-  `timeout_multiplier` (15) и `timeout_constant` (1) из `[tool.mutmut]`. Вышел — статус срока.
+  `timeout_multiplier` (15) и `timeout_constant` (1) из `[tool.mutmut]`. Вышел — статус срока. Срок у
+  всех трёх прогонов один — по всем тестам порчи: `duration_by_test` — только тело теста, без
+  фикстур (`test_all_three_runs_have_the_time_of_the_whole_mutant`).
 - К8. До каждого `fork` в родителе один поток; иначе — код ≠ 0 и имена потоков
   (`test_threads_before_fork_prove_nothing`).
 - К9. Время — проба CI на выборке доли 2 той же пробы, числом в описании PR. Цель — сбор,

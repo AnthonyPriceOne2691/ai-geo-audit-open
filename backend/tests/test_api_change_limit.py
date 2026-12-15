@@ -113,6 +113,36 @@ async def test_a1216_two_writes_at_the_limit_at_once_pass_one(
     assert len(await journal(*ACTIONS)) == LIMIT
 
 
+async def test_a1216_a_reference_edit_and_a_set_step_at_once_pass_one(
+    people: dict[str, User],  # noqa: F811 -- фикстура
+) -> None:
+    """A1216: у `m` 59 записей в окне; правка справочника и шаг набора разом — замки данных у них
+    разные (`REFERENCE` и `CHECK_SETS`), друг за другом их ставит только замок строки учётки.
+    Строку `m` держит своя транзакция теста (`FOR NO KEY UPDATE`, как у предела); оба запроса ждут
+    её, затем замок снят — один 200, другой 429; записей правок — 60."""
+    await load()
+    m = people["m"]
+    set_id = await raw_set("Альфа", (1, "active", 0, ["91"]))
+    await seed(f"user:{m.id}", [100.0] * (LIMIT - 1))
+    holder = await asyncpg.connect(dbtools._raw(dbtools.own_url()))
+    try:
+        lock = holder.transaction()
+        await lock.start()
+        await holder.execute("SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE", m.id)
+        both = asyncio.gather(
+            post("/api/reference/changes", m, reference_edit(1, "20")),
+            post(f"/api/sets/{set_id}/description", m, {"description": "н"}),
+        )
+        waiting = await dbtools.row_waiters(2, timeout=5)
+        await lock.rollback()
+        answers: list[httpx.Response] = await both
+    finally:
+        await holder.close()
+    assert waiting == 2
+    assert sorted(answer.status_code for answer in answers) == [200, 429]
+    assert len(await journal(*ACTIONS)) == LIMIT
+
+
 async def test_a1217_preview_and_no_write_are_free_and_the_window_moves(
     people: dict[str, User],  # noqa: F811 -- фикстура
 ) -> None:

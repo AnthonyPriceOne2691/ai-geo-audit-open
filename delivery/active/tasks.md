@@ -60,6 +60,7 @@
 | A1214 | К9 | `backend/tests/test_api_change_journal.py::test_a1214_each_set_step_writes_its_own_entry_and_no_write_writes_none` |
 | A1215 | К9 | `backend/tests/test_migrations_change_actions.py::test_a1215_a_downgrade_over_a_change_entry_is_refused_in_words` |
 | A1215 | К9 | `backend/tests/test_migrations_change_actions.py::test_a1215_the_change_actions_revision_comes_up_and_goes_down_on_an_empty_journal` |
+| A1216 | К11 | `backend/tests/test_api_change_limit.py::test_a1216_a_reference_edit_and_a_set_step_at_once_pass_one` |
 | A1216 | К11 | `backend/tests/test_api_change_limit.py::test_a1216_other_actions_and_old_entries_do_not_count` |
 | A1216 | К11 | `backend/tests/test_api_change_limit.py::test_a1216_the_61st_write_in_an_hour_is_refused_with_retry_after` |
 | A1216 | К11 | `backend/tests/test_api_change_limit.py::test_a1216_two_writes_at_the_limit_at_once_pass_one` |
@@ -76,3 +77,9 @@
 и образцы видов — `contracts/api-refusals.json`, `frontend/src/api/contract.test.ts`,
 `frontend/src/test/contract.ts`. Номер ревизии — `dbtools.HEAD` и пробы ревизий
 `backend/tests/probe_revisions/` сдвигаются вместе с ревизией действий правок.
+
+По чтению риска четвёртой (2026-12-15): [П]1 — правка справочника и шаг набора одной учётки
+разом, их ставит друг за другом только замок строки учётки, — тест A1216 выше; [М]1 — замок
+строки учётки в крючке, не дождались — у обоих писателей 503 `busy` (К8) —
+`backend/tests/test_api_change_lock.py::test_the_account_row_held_past_the_wait_is_busy_for_both_writers`,
+без номера примера: примеры A1198 и A1210 называют замки справочника и наборов.

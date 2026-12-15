@@ -120,6 +120,9 @@ services:
       # Одновременные: число аудитов разом отдаёт список, настройку читают и api, и worker.
       AUDIT_PARALLEL_DEFAULT: ${AUDIT_PARALLEL_DEFAULT:-}
       AUDIT_PARALLEL_MAX: ${AUDIT_PARALLEL_MAX:-}
+      # Правило оценки версии 0: сводку с оценкой читает api, те же ключи — у worker.
+      AUDIT_SCORE_WEIGHTS: ${AUDIT_SCORE_WEIGHTS:-}
+      AUDIT_SCORE_MIDDLE_SHARE: ${AUDIT_SCORE_MIDDLE_SHARE:-}
     secrets:
       - master_key
     healthcheck:
@@ -158,8 +161,13 @@ services:
       # Одновременные аудиты — из файла сервера; пусто — «не задан»: в бою старт откажет с именем.
       AUDIT_PARALLEL_DEFAULT: ${AUDIT_PARALLEL_DEFAULT:-}
       AUDIT_PARALLEL_MAX: ${AUDIT_PARALLEL_MAX:-}
+      # Правило оценки версии 0 — из файла сервера; пусто — старт worker откажет с именем ключа.
+      AUDIT_SCORE_WEIGHTS: ${AUDIT_SCORE_WEIGHTS:-}
+      AUDIT_SCORE_MIDDLE_SHARE: ${AUDIT_SCORE_MIDDLE_SHARE:-}
       # Пауза экономного режима — из файла сервера; пусто — старт worker откажет с именем ключа.
       CRAWL_ECONOMY_PAUSE_SECONDS: ${CRAWL_ECONOMY_PAUSE_SECONDS:-}
+      # Предел разных href страницы — так же.
+      CRAWL_PAGE_HREFS_MAX: ${CRAWL_PAGE_HREFS_MAX:-}
     secrets:
       - master_key
     healthcheck:

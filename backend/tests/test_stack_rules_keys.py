@@ -36,9 +36,9 @@ def drop(service: str, name: str) -> Callable[[dict[str, Any]], None]:
 
 
 def test_keys_of_each_reader_stand_with_an_empty_substitution() -> None:
-    """У api — шесть ключей параметров, у worker — два; в верном стеке каждый — `${ИМЯ:-}`, и
-    правила нарушений не находят."""
-    assert {service: len(names) for service, names in READERS.items()} == {"api": 6, "worker": 2}
+    """У api — восемь ключей параметров, у worker — четыре: копии и запас роста; правило оценки — у
+    обоих; в верном стеке каждый — `${ИМЯ:-}`, и правила нарушений не находят."""
+    assert {service: len(names) for service, names in READERS.items()} == {"api": 8, "worker": 4}
     config = valid()
     for service, names in READERS.items():
         given = config["services"][service]["environment"]
@@ -58,6 +58,11 @@ SPOILS = [
         sr.Violation("required-vars", "api", "AUDIT_PARALLEL_MAX", UNLISTED),
     ),
     (
+        "api-без-правила-оценки",
+        drop("api", "AUDIT_SCORE_WEIGHTS"),
+        sr.Violation("required-vars", "api", "AUDIT_SCORE_WEIGHTS", UNLISTED),
+    ),
+    (
         "worker-без-ключа",
         drop("worker", "AUDIT_PARALLEL_MAX"),
         sr.Violation("required-vars", "worker", "AUDIT_PARALLEL_MAX", UNLISTED),
@@ -66,6 +71,11 @@ SPOILS = [
         "worker-без-паузы",
         drop("worker", params_sample.PAUSE),
         sr.Violation("required-vars", "worker", params_sample.PAUSE, UNLISTED),
+    ),
+    (
+        "worker-без-предела-ссылок",
+        drop("worker", params_sample.HREFS),
+        sr.Violation("required-vars", "worker", params_sample.HREFS, UNLISTED),
     ),
     (
         "ключ-api-у-worker",

@@ -46,6 +46,8 @@ OWNERS = (
     "AUDIT_COMPETITORS_MAX",
     "AUDIT_PARALLEL_DEFAULT",
     "AUDIT_PARALLEL_MAX",
+    "AUDIT_SCORE_WEIGHTS",
+    "AUDIT_SCORE_MIDDLE_SHARE",
 )
 REACHED = [f"{name} дошёл до api" for name in OWNERS]
 #: Число «общих» в снимке — чужие контейнеры машины записей.

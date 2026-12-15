@@ -3,6 +3,8 @@
 своих диапазонов. Тексты — строками спеки, целиком.
 
 Настройки чтения карт сайта Ч4.3б (A581): края трёх настроек с обеих сторон, умолчания без настроек.
+Предел разных `href` страницы Ч4.3в — ключ без умолчания: негодная запись — отказ без значения,
+годная — целое из цифр ASCII, пустая — не задан.
 
 Сверх примеров — без номера: адрес страницы о роботе, который не разбирает httpx, — отказ; обе
 настройки ниже требований RFC разом — обе причины; предел адреса по умолчанию — 60 с, но не меньше
@@ -318,3 +320,34 @@ def test_economy_pause_without_a_value_is_unset_and_the_ceiling_is_not_judged_by
     monkeypatch.setenv("CRAWL_MAX_DELAY_SECONDS", "1")
     settings = config.CrawlSettings()
     assert (settings.economy_pause_seconds, settings.max_delay_seconds) == (None, 1)
+
+
+#: Негодные записи предела разных `href`: отказ «имя — причина» без введённого значения.
+HREFS_BAD = {"один": "1", "ноль": "0", "дробь": "2.5", "знак": "+4", "не ASCII": "١٢", "буква": "x"}
+HREFS_REFUSAL = "CRAWL_PAGE_HREFS_MAX — не целое от двух: предел ссылок — половина ключа"
+
+
+@pytest.mark.parametrize("raw", HREFS_BAD.values(), ids=HREFS_BAD.keys())
+def test_bad_hrefs_limit_is_refused_by_name_without_the_value(
+    monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    """Без номера: негодная запись предела разных `href` — отказ сборки «имя — причина», значения
+    в тексте нет."""
+    monkeypatch.setenv("CRAWL_PAGE_HREFS_MAX", raw)
+    with pytest.raises(ValidationError) as caught:
+        config.CrawlSettings()
+    assert invalid_settings("worker", caught.value).split("\n")[1:] == [f"  {HREFS_REFUSAL}"]
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"), [(" 2 ", 2), ("0012", 12), ("", None)], ids=["края", "нули", "пусто"]
+)
+def test_hrefs_limit_reads_ascii_digits_and_empty_is_unset(
+    monkeypatch: pytest.MonkeyPatch, raw: str, expected: int | None
+) -> None:
+    """Без номера: годная запись — целое от двух, пробелы по краям не мешают; пустая — не задан, а
+    не отказ разбора."""
+    monkeypatch.setenv("CRAWL_PAGE_HREFS_MAX", raw)
+    settings = config.CrawlSettings()
+    read = None if settings.page_hrefs_max is None else config.need(settings, "page_hrefs_max")
+    assert read == expected

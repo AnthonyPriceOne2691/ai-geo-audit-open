@@ -57,7 +57,7 @@ def clean_url(url: str) -> str | None:
     cleaned = _CONTROL.sub(lambda found: f"%{ord(found.group()):02X}", cleaned)
     try:
         httpx.URL(cleaned)
-    except httpx.InvalidURL:
+    except (httpx.InvalidURL, UnicodeError):
         return None
     return cleaned
 

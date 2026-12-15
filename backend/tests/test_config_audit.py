@@ -19,7 +19,9 @@ from ai_geo_audit.refusal import invalid_settings
 #: Ключи параметров аудита — по набору, без обращения к модулю ключей при сборе: до кода тесты
 #: краснеют на проверке, а не на импорте.
 AUDIT_KEYS = [key for key in params_sample.KEYS if key.startswith("AUDIT_")]
-NUMBER_KEYS = [key for key in AUDIT_KEYS if key != "AUDIT_PAGE_LIMITS"]
+#: Ключи правила оценки — свой разбор (`test_config_score.py`): не числа и не варианты.
+SCORE_KEYS = ("AUDIT_SCORE_WEIGHTS", "AUDIT_SCORE_MIDDLE_SHARE")
+NUMBER_KEYS = [key for key in AUDIT_KEYS if key not in ("AUDIT_PAGE_LIMITS", *SCORE_KEYS)]
 
 
 def fields() -> dict[str, str]:
@@ -40,10 +42,10 @@ def refusal(invalid: ValidationError) -> list[str]:
     return invalid_settings("api", invalid).splitlines()[1:]
 
 
-def test_the_audit_keys_are_six_and_are_config_names() -> None:
-    """Ключей параметров аудита шесть, все — у полей `AuditSettings`; класс — в `DOMAINS`: имена
-    видят `env_names()` и сверка образца окружения."""
-    assert sorted(AUDIT_KEYS) == sorted(fields()) and len(fields()) == 6
+def test_the_audit_keys_are_config_names() -> None:
+    """Ключей параметров аудита восемь — шесть параметров и два правила оценки, все — у полей
+    `AuditSettings`; класс — в `DOMAINS`: имена видят `env_names()` и сверка образца окружения."""
+    assert sorted(AUDIT_KEYS) == sorted(fields()) and len(fields()) == 8
     assert config.AuditSettings in config.DOMAINS
     assert set(fields()) <= set(config.env_names())
 

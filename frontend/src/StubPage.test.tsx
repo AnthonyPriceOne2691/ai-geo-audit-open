@@ -13,6 +13,7 @@ import { StubPage } from './StubPage';
 import { reply, sample } from './test/contract';
 import { renderWithProviders } from './test/render';
 import { answer } from './test/server';
+import { signIn } from './test/session';
 import buttonClasses from './theme/button.module.css';
 import { cssVar } from './theme/tokens';
 import { words } from './words';
@@ -41,8 +42,11 @@ describe('заглушка', () => {
     expect(html).toContain(`<title>${SERVICE_NAME}</title>`);
   });
 
-  it('F9: тестовый рендер и App — одни провайдеры: тема и схема в документе совпадают', () => {
+  it('F9: тестовый рендер и App — одни провайдеры: тема и схема в документе совпадают', async () => {
+    // `App` — с пропуском: без него за воротами сеанса вход, и сверка шла бы не по заглушке.
+    signIn();
     render(<App />);
+    await screen.findByRole('heading', { level: 1, name: SERVICE_NAME });
     const app = themeTrace();
     cleanup();
     document.documentElement.removeAttribute('data-mantine-color-scheme');

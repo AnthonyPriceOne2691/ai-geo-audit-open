@@ -27,6 +27,13 @@ module.exports = {
       to: { path: '^frontend/src/', pathNot: '^frontend/src/(api/|words\\.ts$)' },
     },
     {
+      name: 'session-below-pages',
+      comment: 'сеанс не знает страниц: берёт только себя, API, тему и слова (Ч1.10а, «Слои»)',
+      severity: 'error',
+      from: { path: '^frontend/src/session/' },
+      to: { path: '^frontend/src/', pathNot: '^frontend/src/(session/|api/|theme/|words\\.ts$)' },
+    },
+    {
       name: 'no-test-helpers-in-app',
       comment: 'код приложения не берёт помощников тестов из src/test/',
       severity: 'error',

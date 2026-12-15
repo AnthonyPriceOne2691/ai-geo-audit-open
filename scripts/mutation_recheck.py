@@ -6,9 +6,10 @@ venv: `python scripts/mutation_recheck.py <файл исходов> <порча>
 подтверждена, `survived` — «ПРИБОР ВРЁТ», иной статус — «не подтвердила».
 
 Не `mutmut run <имена>`: mutmut 3.8.1 перед порчами безусловно гоняет чистый прогон объединения
-тестов выборки, и самопроверка доли в предел джобы не влезает. Здесь вместо него два стража по
-тестам самих порч: страж связи (`fail` роняет тест — прогон видит порчи) и страж чистоты (убивший
-тест без порчи проходит — падение от порчи, а не от соседа, L151).
+тестов выборки, и самопроверка доли в свой предел не влезает. Здесь вместо него — по тестам самих
+порч: страж связи (`fail` роняет тест — прогон видит порчи), страж чистоты (убивший тест без порчи
+проходит — падение от порчи, а не от соседа, L151) и повтор порчи (тот же тест падает снова —
+падение не разовое).
 
 Родитель — процесс mutmut для `backend/tests/mutation_db.py` (A281). Первая его сессия — сбор
 тестов выборки без порчи, как у mutmut: модули загружены и шаблон базы построен чистым кодом, уборка
@@ -18,12 +19,14 @@ venv: `python scripts/mutation_recheck.py <файл исходов> <порча>
 
 from __future__ import annotations
 
+import gc
 import json
 import math
 import os
 import resource
 import signal
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -50,6 +53,8 @@ CRASH = 255
 USAGE = 2
 POLL_SEC = 0.02
 STATS = Path("mutants") / "mutmut-stats.json"
+#: Сроки ребёнка: CPU и стена, секунды.
+Limits = tuple[int, float]
 
 
 class NotProvenError(Exception):
@@ -60,15 +65,35 @@ class NotCollectedError(Exception):
     """Тесты выборки не собираются и без порчи: судить порчи нечем."""
 
 
-class FirstFailure:
-    """Плагин pytest: первый упавший тест — в любой фазе (setup, call, teardown)."""
+class Report:
+    """Плагин pytest: что шло на деле. `ran` — тесты в порядке прогона (порядок доводов pytest может
+    сменить), `passed` — прошедшие (пропущенный — не прошёл), `failed` — первый упавший в любой
+    фазе: setup, call, teardown. Ребёнок отдаёт отчёт родителю файлом JSON."""
 
     def __init__(self) -> None:
-        self.nodeid = ""
+        self.failed = ""
+        self.ran: list[str] = []
+        self.passed: list[str] = []
+
+    def pytest_runtest_logstart(self, nodeid: str) -> None:
+        self.ran.append(nodeid)
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
-        if report.failed and not self.nodeid:
-            self.nodeid = report.nodeid
+        if report.failed and not self.failed:
+            self.failed = report.nodeid
+        if report.when == "call" and report.passed:
+            self.passed.append(report.nodeid)
+
+    def save(self, path: Path) -> None:
+        path.write_text(json.dumps(vars(self)), encoding="utf-8")
+
+    @classmethod
+    def load(cls, path: Path) -> Report:
+        """Отчёт ребёнка; файла нет (ребёнок вышел мимо pytest) — пустой."""
+        report = cls()
+        if path.is_file():
+            vars(report).update(json.loads(path.read_text(encoding="utf-8")))
+        return report
 
 
 class Stats:
@@ -87,7 +112,7 @@ class Stats:
         tests = self.tests_by_function.get(key, [])
         return sorted(tests, key=lambda test: (self.duration.get(test, 0.0), test))
 
-    def limits(self, tests: Sequence[str]) -> tuple[int, float]:
+    def limits(self, tests: Sequence[str]) -> Limits:
         """Сроки ребёнка формулой mutmut: CPU `ceil((Σ + c) × m × 2)` и стена `(Σ + c) × m`."""
         settings = config()
         span = sum(self.duration.get(test, 0.0) for test in tests) + settings.timeout_constant
@@ -102,21 +127,22 @@ def execute(args: list[str], plugins: Sequence[object] = ()) -> int:
         return int(pytest.ExitCode.USAGE_ERROR)
 
 
-def run_pytest(tests: Sequence[str], recorder: FirstFailure) -> int:
+def run_pytest(tests: Sequence[str], report: Report) -> int:
     """Прогон тестов с аргументами ребёнка mutmut."""
-    return execute(PytestRunner()._pytest_args_regular_run(tests), [recorder])
+    return execute(PytestRunner()._pytest_args_regular_run(tests), [report])
 
 
-def child(label: str, tests: Sequence[str], cpu: int, pipe: int) -> NoReturn:
-    """Ребёнок: предел CPU, порча (у стража чистоты — пустая), pytest; упавший тест — в трубу."""
+def child(label: str, tests: Sequence[str], cpu: int, said: Path) -> NoReturn:
+    """Ребёнок: предел CPU, порча (у стража чистоты — пустая), pytest; отчёт — в файл."""
     code = CRASH
     try:
         limit = cpu + int(time.process_time())
         resource.setrlimit(resource.RLIMIT_CPU, (limit, limit + 1))
         set_mutant_under_test(label)
-        recorder = FirstFailure()
-        code = run_pytest(tests, recorder)
-        os.write(pipe, recorder.nodeid.encode())
+        report = Report()
+        result = run_pytest(tests, report)
+        report.save(said)
+        code = result
     except BaseException:  # ребёнок не возвращается в код родителя: трасса в вывод, код CRASH
         traceback.print_exc()
     finally:
@@ -139,28 +165,24 @@ def wait(pid: int, wall: float) -> int | None:
         time.sleep(POLL_SEC)
 
 
-def forked(label: str, tests: Sequence[str], stats: Stats) -> tuple[int | None, str]:
-    """Прогон в ребёнке: код pytest (None — срок, -24 — предел CPU) и первый упавший тест."""
+def forked(label: str, tests: Sequence[str], limits: Limits) -> tuple[int | None, Report]:
+    """Прогон в ребёнке: код pytest (None — срок, -24 — предел CPU) и отчёт. Отчёт — файлом, а не
+    трубой: список тестов бывает больше её буфера, а читают его после выхода ребёнка. Снятый
+    ребёнок мог не дописать файл — отчёт читается только при кодах 0 и 1."""
     if threading.active_count() > 1:
         names = ", ".join(thread.name for thread in threading.enumerate())
         raise NotProvenError(f"до fork в родителе потоков {threading.active_count()}: {names}")
-    cpu, wall = stats.limits(tests)
-    read_end, write_end = os.pipe()
-    sys.stdout.flush()
-    sys.stderr.flush()
-    pid = os.fork()
-    if pid == 0:
-        os.close(read_end)
-        child(label, tests, cpu, write_end)
-    os.close(write_end)
-    code = wait(pid, wall)
-    os.set_blocking(read_end, False)
-    with os.fdopen(read_end, "rb") as pipe:
-        try:
-            failed = (pipe.read() or b"").decode()
-        except BlockingIOError:
-            failed = ""
-    return code, failed
+    cpu, wall = limits
+    with tempfile.TemporaryDirectory() as folder:
+        said = Path(folder) / "report.json"
+        sys.stdout.flush()
+        sys.stderr.flush()
+        pid = os.fork()
+        if pid == 0:
+            child(label, tests, cpu, said)
+        code = wait(pid, wall)
+        judged = code in {pytest.ExitCode.OK, pytest.ExitCode.TESTS_FAILED}
+        return code, Report.load(said) if judged else Report()
 
 
 def load_clean(sample: Sequence[tuple[str, list[str]]]) -> None:
@@ -183,9 +205,9 @@ def link_guard(sample: Sequence[tuple[str, list[str]]], stats: Stats) -> None:
     first = {tests[0] for _, tests in sample if tests}
     fastest = sorted(first, key=lambda test: (stats.duration.get(test, 0.0), test))
     set_mutant_under_test("fail")
-    recorder = FirstFailure()
-    code = run_pytest(fastest, recorder)
-    if code != pytest.ExitCode.TESTS_FAILED or not recorder.nodeid:
+    report = Report()
+    code = run_pytest(fastest, report)
+    if code != pytest.ExitCode.TESTS_FAILED or not report.failed:
         raise NotProvenError(
             f"страж связи: при `fail` из {len(fastest)} тестов не упал ни один (код pytest {code})"
         )
@@ -200,23 +222,47 @@ def status_of(code: int | None) -> str | None:
     return None if code == pytest.ExitCode.TESTS_FAILED else f"код {code}"
 
 
+def clean_guard(prefix: list[str], limits: Limits) -> str | None:
+    """Страж чистоты: те же тесты без порчи в том же порядке, убивший (последний) обязан пройти.
+    None — прошёл, иначе статус порчи."""
+    code, report = forked("", prefix, limits)
+    if code == pytest.ExitCode.TESTS_FAILED:
+        return f"страж чистоты: без порчи упал {report.failed or 'тест без имени'}"
+    if code != pytest.ExitCode.OK:
+        return f"страж чистоты: {status_of(code)}"
+    if report.ran != prefix:
+        return "страж чистоты: порядок тестов без порчи другой"
+    if prefix[-1] not in report.passed:
+        return f"страж чистоты: без порчи {prefix[-1]} не прошёл — пропущен"
+    return None
+
+
+def repeated(mutant: str, prefix: list[str], limits: Limits) -> str | None:
+    """Повтор порчи на тех же тестах: упасть обязан тот же тест — разовый сбой второй раз не
+    случится. None — упал он, иначе статус порчи."""
+    code, report = forked(mutant, prefix, limits)
+    if code == pytest.ExitCode.TESTS_FAILED and report.failed == prefix[-1]:
+        return None
+    if code == pytest.ExitCode.TESTS_FAILED:
+        return f"повтор порчи: упал другой тест — {report.failed or 'не назван'}"
+    return f"повтор порчи: {prefix[-1]} второй раз не упал ({status_of(code)})"
+
+
 def judge(mutant: str, tests: list[str], stats: Stats) -> str:
-    """Исход порчи: под порчей — её тесты; упал тест — тот же порядок до него без порчи."""
+    """Исход порчи: под порчей — её тесты; упал тест — всё, что шло до него, без порчи и ещё раз
+    под порчей. Срок у трёх прогонов один — по всем тестам порчи: mutmut пишет тесту только время
+    тела, без фикстур, и срок по короткому списку снимал бы здоровый прогон."""
     if not tests:
         return NO_TESTS
-    code, failed = forked(mutant, tests, stats)
+    limits = stats.limits(tests)
+    code, report = forked(mutant, tests, limits)
     status = status_of(code)
     if status is not None:
         return status
-    if failed not in tests:
-        return f"код 1 без упавшего теста из набора ({failed or 'не назван'})"
-    prefix = tests[: tests.index(failed) + 1]
-    guard, broken = forked("", prefix, stats)
-    if guard == pytest.ExitCode.OK:
-        return KILLED
-    if guard == pytest.ExitCode.TESTS_FAILED:
-        return f"страж чистоты: без порчи упал {broken or failed}"
-    return f"страж чистоты: {status_of(guard) or 'код 1'}"
+    if report.failed not in report.ran:
+        return f"код 1 без упавшего теста ({report.failed or 'не назван'})"
+    prefix = report.ran[: report.ran.index(report.failed) + 1]
+    return clean_guard(prefix, limits) or repeated(mutant, prefix, limits) or KILLED
 
 
 def run(seen: Path, names: Sequence[str]) -> None:
@@ -227,6 +273,8 @@ def run(seen: Path, names: Sequence[str]) -> None:
     sample = [(name, stats.tests_of(name)) for name in names]
     load_clean(sample)
     link_guard(sample, stats)
+    gc.collect()
+    gc.freeze()  # как `ForkRunner.startup` mutmut: мусор родителя ребёнок не собирает
     with seen.open("w", encoding="utf-8") as out:
         for name, tests in sample:
             status = " ".join(judge(name, tests, stats).split())

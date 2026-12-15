@@ -2,7 +2,7 @@
 
 Правило — код, уровень (страница или сайт), суждение «факты, пороги → вывод», имена порогов, которые
 оно читает, и необязательная отметка специалиста (колонка аудита Ч3.1в). Боевой реестр `RULES`
-пуст: правила — Ч5.3–Ч5.5; тесты дают свой.
+— в `checks/registry.py`: правила — Ч5.3–Ч5.5; тесты дают свой.
 """
 
 from __future__ import annotations
@@ -11,11 +11,10 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
-from types import MappingProxyType
 from typing import Final
 
 from ai_geo_audit.checks.rows import CheckRow
-from ai_geo_audit.checks.verdict import Finding
+from ai_geo_audit.checks.verdict import Basis, Finding, Status
 from ai_geo_audit.reference.models import Scope
 
 #: Строки сверки (Ч2.1:203–205): «пока не участвует» — метка экрана Ч2.4.
@@ -28,6 +27,9 @@ OFF_AREA: Final = "правило не по области строки"
 
 #: Суждение: факты страницы или сайта (у правила с отметкой — её значение) и пороги → вывод.
 Judge = Callable[[Mapping[str, object], Mapping[str, Decimal]], Finding]
+
+#: Факт `outcome` у страницы, которую обход прочитал; прочие исходы — запись без фактов разбора.
+READ: Final = "read"
 
 
 class Level(StrEnum):
@@ -46,8 +48,12 @@ class Rule:
     mark: str | None = None
 
 
-#: Боевой реестр: правила кладут Ч5.3–Ч5.5.
-RULES: Final[Mapping[str, Rule]] = MappingProxyType({})
+def on_read(judge: Judge, facts: Mapping[str, object], limits: Mapping[str, Decimal]) -> Finding:
+    """Суждение только о прочитанной странице: исход обхода есть и не `read` — «Нет данных»,
+    `not_collected`: тегов и текста такой страницы никто не видел (Ч5.5, п. 2)."""
+    if facts.get("outcome", READ) != READ:
+        return Finding(Status.NO_DATA, Basis.NOT_COLLECTED)
+    return judge(facts, limits)
 
 
 def reconcile(rows: Iterable[CheckRow], rules: Mapping[str, Rule]) -> list[str]:

@@ -199,6 +199,8 @@ JOBS = {
     "delivery",
     "tests",
     "tests-shard",
+    "tests-serial",
+    "tests-compare",
     "mutation-shard",
     "mutation",
     "stack",

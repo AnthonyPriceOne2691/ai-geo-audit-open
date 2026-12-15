@@ -42,7 +42,7 @@ from ai_geo_audit.storage.engine import build_engine
 from ai_geo_audit.worker import jobs, stages, stop
 from ai_geo_audit.worker.stages import Ended, Work
 
-pytestmark = pytest.mark.usefixtures("committed", "redis_url")
+pytestmark = pytest.mark.usefixtures("hang_dump", "committed", "redis_url")
 
 TASK = "ai-geo-audit:task"
 #: N — умолчание аудитов одновременно первого набора условных значений (автоприменение).

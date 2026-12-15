@@ -40,14 +40,10 @@ from ai_geo_audit.crawl.sitemap_read import (
     FOREIGN_MAP,
     HALTED,
     REPEAT,
-    FileRecord,
-    Outcome,
-    Page,
-    SitemapRecord,
-    Source,
     files_for_limit,
     read_sitemaps,
 )
+from ai_geo_audit.crawl.sitemap_record import FileRecord, Outcome, Page, SitemapRecord, Source
 
 NS = "http://www.sitemaps.org/schemas/sitemap/0.9"
 #: Ответы Сайта по имени файла на `site.example` или по «хост/путь»; байты — 200 с этим телом.
@@ -212,8 +208,9 @@ A575 = (
 async def test_a575_one_own_page_and_drops_by_reason(site: RobotsSite) -> None:
     """A575: карта из девяти адресов — страница одна, `https://www.site.example/a` с путём `/a`;
     `http://site.example/a` — «повтор», поддомен и `other.example` — `foreign`, `ftp` — `scheme`,
-    имя пользователя — `credentials`, порт 8080 — `port`, путь 2049 знаков — `too_long`,
-    `https://[broken/` — `unparsed`."""
+    имя пользователя — `credentials`, порт 8080 — `port`, путь 2049 знаков — «2048 знаков и
+    длиннее» (граница адреса записи, Ч4.1б: раньше `own` и его `too_long`), `https://[broken/` —
+    `unparsed`."""
     serve(site, {"s.xml": urlset(*A575)})
     record = await read(lines(S_XML))
     assert record.pages == (Page("https://www.site.example/a", "/a"),)
@@ -223,7 +220,7 @@ async def test_a575_one_own_page_and_drops_by_reason(site: RobotsSite) -> None:
         "scheme": 1,
         "credentials": 1,
         "port": 1,
-        "too_long": 1,
+        "2048 знаков и длиннее": 1,
         "unparsed": 1,
     }
 

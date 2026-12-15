@@ -594,8 +594,9 @@ def test_prod_rules_time_limit_with_the_container_left_is_not_untouched(ctx: Any
     assert rows(log)[-2:] == [NO_PREVIOUS, f"итог: отказ — {why}"]
 
 
-#: Сети, что заводит разовый старт на чистом сервере: migrate — data, api — ещё front.
-OURS = ["ai-geo-audit_data", "ai-geo-audit_front"]
+#: Сети, что заводит разовый старт на чистом сервере: migrate — data, api — ещё front,
+#: worker — ещё out.
+OURS = ["ai-geo-audit_data", "ai-geo-audit_front", "ai-geo-audit_out"]
 #: После разового старта отказ допускает и его следы: контейнер compose и снятие своих сетей.
 STARTS = (*RUNS, ("docker", "compose"), ("docker", "network", "rm"))
 
@@ -622,7 +623,8 @@ def test_first_start_of_migrate_api_and_worker_then_its_networks_dropped(ctx: An
     сервера на время старта не тронут; годность — по stdout (L184). Сети, что завёл старт, сняты —
     стек не тронут (решение ведущей 2026-11-30). Третий файл — наложение копий worker, что `up`
     пишет до первого compose; четвёртый — сброс `depends_on`: без него `run --no-deps` заводит том
-    базы (пробы Г и Д, решение ведущей 2026-12-02)."""
+    базы (пробы Г и Д, решение ведущей 2026-12-02). A536 (1): сеть `out` у worker старт заводит и
+    снимает с прочими."""
     before = ctx.paths.env_file.read_bytes()
     ctx.runner.watch = ctx.paths.env_file
     code, log = up(ctx, *GOOD)
@@ -665,7 +667,7 @@ def test_project_networks_that_were_there_stay(ctx: Any) -> None:
     dropped = [argv[3] for argv, _env in calls if argv[:3] == ("docker", "network", "rm")]
     assert dropped == OURS[1:]
     assert project_nets(ctx) == OURS[:1]
-    ctx.runner.networks.append(rec.network_line(OURS[1], "ai-geo-audit"))
+    ctx.runner.networks += [rec.network_line(name, "ai-geo-audit") for name in OURS[1:]]
     code, log = up(ctx, *GOOD)
     assert code == 0
     assert "сети разового старта: новых нет" in rows(log)
@@ -767,8 +769,9 @@ def test_first_start_time_limit_removes_the_container_then_networks(ctx: Any) ->
         for argv, _env in ctx.runner.calls
         if argv[:3] in (("docker", "rm", "-f"), ("docker", "network", "rm"))
     ]
+    # Старт встал на api, до worker не дошёл: сети out нет.
     assert tidy == [("docker", "rm", "-f", "ai-geo-audit-up-api")] + [
-        ("docker", "network", "rm", name) for name in OURS
+        ("docker", "network", "rm", name) for name in OURS[:2]
     ]
 
 

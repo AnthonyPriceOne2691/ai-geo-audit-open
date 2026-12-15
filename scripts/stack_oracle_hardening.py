@@ -1,5 +1,6 @@
 """Шаги оракула стека Ч1.5б — защита стека на поднятом compose: права контейнеров (A87), выход
-наружу и сети (A86), адрес клиента api через web и напрямую (A83, первая строка).
+наружу и сети (A86), адрес клиента api через web и напрямую (A83, первая строка); с Ч4.1б — выход
+наружу у worker и его отсутствие у db и redis (A532), защита адресов в контейнере worker (A533).
 
 Импорт в одну сторону: `stack_oracle.py` ставит эти шаги на живом стеке до шага A67.
 """
@@ -7,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -19,12 +21,23 @@ if TYPE_CHECKING:
 #: Сервисы стека: у каждого корень только для чтения (A87); у db запись — только в tmpfs (слово
 #: владельца 2026-11-23T14:12:15Z).
 SERVICES = ("db", "redis", "migrate", "api", "web")
+#: Сервисы пробы сетей (A86): и worker — у него свой допуск обычной сети (Ч4.1б).
+NETWORKED = (*SERVICES, "worker")
+#: Обычная сеть — только у этих сервисов, по одной у каждого (A86, Ч4.1б): у web — для
+#: опубликованного порта, у worker — для обхода.
+ORDINARY = ("web", "worker")
 TMPFS = {"db": ["/tmp", "/var/run/postgresql"]}  # noqa: S108 -- tmpfs контейнера, не файл машины
 NO_NEW_PRIVILEGES = "no-new-privileges:true"
 #: Адреса из диапазона документации (RFC 5737): не ведут ни в одну настоящую сеть.
 NOWHERE, SENT = "192.0.2.86:80", "198.51.100.83"
 #: Из web — по имени до базы и очереди (A86).
 INSIDE = ("db:5432", "redis:6379")
+#: Наружу из сетевого пространства db и redis — пробой образа backend, как у web (A532).
+SEALED = ("db", "redis")
+#: Адрес метаданных облака — внутренний: защита адресов отказывает ему до соединения (A533).
+METADATA = "169.254.169.254"
+#: Начало итога клиента обхода, когда защита адресов отказала (A533).
+REFUSED = "отказ защиты: "
 #: Номера запросов шага A83: по ним — свои строки доступа api.
 VIA_WEB, DIRECT = "oracle-request-a83-web", "oracle-request-a83-direct"
 #: Соединения изнутри контейнера: на каждую цель — цель, итог (`connected`, имя errno или
@@ -40,6 +53,43 @@ for target in sys.argv[2:]:
     except OSError as error:
         found = errno.errorcode.get(error.errno or 0, type(error).__name__)
     print(target, found, f"{time.monotonic() - started:.3f}")
+"""
+#: Маршрут наружу изнутри контейнера: UDP-соединение пакета не шлёт и судит только маршрут ядра —
+#: нет маршрута, `ENETUNREACH` сразу; вывод — как у `DIAL` (A532).
+ROUTE = """
+import errno, socket, sys, time
+for target in sys.argv[1:]:
+    host, port = target.rsplit(":", 1)
+    started = time.monotonic()
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect((host, int(port)))
+        found = "connected"
+    except OSError as error:
+        found = errno.errorcode.get(error.errno or 0, type(error).__name__)
+    finally:
+        probe.close()
+    print(target, found, f"{time.monotonic() - started:.3f}")
+"""
+#: Клиент обхода с защитой адресов изнутри контейнера: на каждый адрес — строка «адрес, таб,
+#: итог»: «отказ защиты: текст», «ошибка сети: имя исключения» или «ответ: код» (A533).
+GUARD = """
+import asyncio, sys
+from ai_geo_audit.net.addresses import UnsafeUrlError
+from ai_geo_audit.net.transport import guarded_client
+
+async def main():
+    async with guarded_client() as client:
+        for url in sys.argv[1:]:
+            try:
+                found = f"ответ: {(await client.get(url)).status_code}"
+            except UnsafeUrlError as error:
+                found = f"отказ защиты: {error}"
+            except Exception as error:
+                found = f"ошибка сети: {type(error).__name__}"
+            print(url, found, sep="\\t", flush=True)
+
+asyncio.run(main())
 """
 #: Запрос к api напрямую с присланным адресом клиента: код ответа и свой адрес в сети.
 ASK = """
@@ -89,14 +139,18 @@ def inside_problems(found: dict[str, tuple[str, float]]) -> list[str]:
 
 
 def network_problems(nets: dict[str, list[str]], internal: dict[str, bool]) -> list[str]:
-    """A86: у всех, кроме web, сети только внутренние; обычная сеть — только у web."""
-    return [
-        f"{name}: обычная сеть {net}"
-        for name, found in sorted(nets.items())
-        if name != "web"
-        for net in found
-        if not internal.get(net, False)
-    ]
+    """A86 (с Ч4.1б): обычная сеть — у web и worker, по одной; у прочих сети только внутренние;
+    worker не делит сетей с web. Сеть, о которой докер не сказал, — обычная."""
+    problems: list[str] = []
+    for name, found in sorted(nets.items()):
+        ordinary = [net for net in found if not internal.get(net, False)]
+        if name not in ORDINARY:
+            problems += [f"{name}: обычная сеть {net}" for net in ordinary]
+        elif len(ordinary) != 1:
+            listed = f": {', '.join(ordinary)}" if ordinary else ""
+            problems.append(f"{name}: обычных сетей {len(ordinary)}, положена одна{listed}")
+    shared = sorted(set(nets.get("web", ())) & set(nets.get("worker", ())))
+    return problems + [f"worker: общая сеть с web {net}" for net in shared]
 
 
 def clients(log: str) -> dict[str, str]:
@@ -125,7 +179,7 @@ def step_privileges(run: Run) -> str:
 
 def step_networks(run: Run) -> str:
     """A86: из api и разового migrate наружу — `ENETUNREACH` меньше чем за секунду; из web до db и
-    redis по имени соединения нет; обычная сеть — только у web."""
+    redis по имени соединения нет; обычная сеть — у web и worker, по одной (Ч4.1б)."""
     outward = {
         "api": compose(
             run, "exec", "-T", "api", "python", "-c", DIAL, "5", NOWHERE, limit="docker"
@@ -152,7 +206,7 @@ def step_networks(run: Run) -> str:
     flags = ["--rm", "--name", probe, "--network", f"container:{web}", "--entrypoint", "python"]
     inside = dialed(run.docker("run", *flags, run.image, "-c", DIAL, "2", *INSIDE))
     problems += inside_problems(inside)
-    nets = {name: list(inspect(run, name)["NetworkSettings"]["Networks"]) for name in SERVICES}
+    nets = {name: list(inspect(run, name)["NetworkSettings"]["Networks"]) for name in NETWORKED}
     names = sorted({net for found in nets.values() for net in found})
     shown = run.docker(
         "network", "inspect", "--format", "{{.Name}} {{.Internal}}", *names, limit="docker"
@@ -164,7 +218,88 @@ def step_networks(run: Run) -> str:
     if problems:
         raise StepError("; ".join(problems))
     kinds = ", ".join(f"{target} — {inside[target][0]}" for target in INSIDE)
-    return f"api и migrate наружу — ENETUNREACH; из web: {kinds}; обычная сеть только у web"
+    return f"api и migrate наружу — ENETUNREACH; из web: {kinds}; обычная сеть — у web и worker"
+
+
+def route_problems(found: dict[str, tuple[str, float]]) -> list[str]:
+    """A532 (1): у worker маршрут наружу есть — UDP-соединение с адресом из диапазона
+    документации успешно; иной итог или его нет — красное."""
+    got = found.get(NOWHERE)
+    if got and got[0] == "connected":
+        return []
+    return [f"worker → {NOWHERE} по UDP: {got[0] if got else 'итога нет'}"]
+
+
+def sealed_dial(run: Run, name: str) -> dict[str, tuple[str, float]]:
+    """Соединение наружу из сетевого пространства сервиса — разовым контейнером образа backend с
+    пределом в секунду, тем же приёмом, что у web (A86); контейнер — в учёте уборки."""
+    probe = f"{run.name}-a532-{name}"
+    run.docker.containers.append(probe)
+    own = f"container:{inspect(run, name)['Id']}"
+    flags = ["--rm", "--name", probe, "--network", own, "--entrypoint", "python"]
+    return dialed(run.docker("run", *flags, run.image, "-c", DIAL, "1", NOWHERE))
+
+
+def step_outward(run: Run) -> str:
+    """A532: у worker маршрут наружу есть; из сетевого пространства db и redis наружу —
+    `ENETUNREACH` меньше чем за секунду; api и migrate судит шаг A86."""
+    shown = compose(run, "exec", "-T", "worker", "python", "-c", ROUTE, NOWHERE, limit="docker")
+    problems = route_problems(dialed(shown))
+    for name in SEALED:
+        problems += outward_problems(name, sealed_dial(run, name))
+    if problems:
+        raise StepError("; ".join(problems))
+    return f"worker → {NOWHERE} по UDP: маршрут есть; db и redis наружу — ENETUNREACH"
+
+
+def guard_targets(gateway: str) -> dict[str, str]:
+    """A533: адрес запроса и вид текста отказа защиты: у имён db и redis — «ведёт на внутренний
+    адрес» (адрес не сверяется), у адреса метаданных и шлюза `out` — «внутренний адрес …
+    запрещён»."""
+    return {
+        "http://db:5432/": r"имя db ведёт на внутренний адрес \S+",
+        "http://redis:6379/": r"имя redis ведёт на внутренний адрес \S+",
+        f"http://{METADATA}/": re.escape(f"внутренний адрес {METADATA} запрещён"),
+        f"http://{gateway}/": re.escape(f"внутренний адрес {gateway} запрещён"),
+    }
+
+
+def guard_problems(text: str, gateway: str) -> list[str]:
+    """A533: у каждого адреса — отказ защиты до соединения текстом защиты; ответ, ошибка сети,
+    отказ не того вида или пропавший итог — красное. Строки не того вида пропускаются."""
+    rows = (line.split("\t") for line in text.splitlines())
+    said = {row[0]: row[1] for row in rows if len(row) == 2}
+    problems: list[str] = []
+    for url, wanted in guard_targets(gateway).items():
+        found = said.get(url, "итога нет")
+        reason = found.removeprefix(REFUSED)
+        if reason == found:
+            problems.append(f"{url}: {found}")
+        elif not re.fullmatch(wanted, reason):
+            problems.append(f"{url}: отказ не того вида — {reason}")
+    return problems
+
+
+def out_gateway(run: Run) -> str:
+    """Шлюз сети `out` стека — из состояния контейнера worker; сети или шлюза нет — красное."""
+    net = f"{run.name}_out"
+    found = inspect(run, "worker")["NetworkSettings"]["Networks"].get(net) or {}
+    gateway = str(found.get("Gateway") or "")
+    if not gateway:
+        raise StepError(f"у worker нет шлюза сети {net}")
+    return gateway
+
+
+def step_guard(run: Run) -> str:
+    """A533: из контейнера worker клиент обхода с защитой адресов к db, redis, адресу метаданных и
+    шлюзу `out` — у каждого отказ защиты до соединения, а не ошибка сети и не ответ."""
+    gateway = out_gateway(run)
+    urls = list(guard_targets(gateway))
+    shown = compose(run, "exec", "-T", "worker", "python", "-c", GUARD, *urls, limit="docker")
+    problems = guard_problems(shown, gateway)
+    if problems:
+        raise StepError("; ".join(problems))
+    return f"из worker — отказ защиты до соединения: db, redis, {METADATA}, шлюз out {gateway}"
 
 
 def front_net(run: Run) -> str:
@@ -208,5 +343,7 @@ def step_client_address(run: Run) -> str:
 HARDENING_STEPS: list[tuple[str, str, Callable[[Run], str], bool]] = [
     ("A87", "права и корень контейнеров", step_privileges, False),
     ("A86", "выход наружу и сети", step_networks, False),
+    ("A532", "выход наружу у worker, у db и redis его нет", step_outward, False),
+    ("A533", "защита адресов в контейнере worker", step_guard, False),
     ("A83", "адрес клиента api через web и напрямую", step_client_address, False),
 ]

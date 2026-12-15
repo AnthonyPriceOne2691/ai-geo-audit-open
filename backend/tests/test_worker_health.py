@@ -30,6 +30,8 @@ from ai_geo_audit import config
 from ai_geo_audit.queue.contract import QUEUE_NAME, audit_queue
 from ai_geo_audit.worker import health, service
 
+pytestmark = pytest.mark.usefixtures("hang_dump")
+
 NOT_REGISTERED = "воркер не зарегистрирован в очереди audits"
 STALE = "признак жизни воркера старше 120 с"
 NO_QUEUE = "очередь не ответила"

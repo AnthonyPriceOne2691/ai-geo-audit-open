@@ -151,7 +151,7 @@ services:
     read_only: true
     tmpfs:
       - /tmp
-    networks: [data]
+    networks: [data, out]
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -217,8 +217,9 @@ services:
       retries: 3
       start_period: 10s
 
-# data — db, redis, migrate, api, worker; front — api и web: обе без выхода наружу (A86). edge —
-# обычная сеть только у web: опубликованному порту нужна сеть с выходом.
+# data — db, redis, migrate, api, worker; front — api и web: обе без выхода наружу (A86). Обычные
+# сети — по одной у тех, кому нужен выход: edge — у web, опубликованному порту нужна сеть с
+# выходом; out — у worker, обходу нужны чужие сайты, а адреса проверяет защита в его процессе.
 networks:
   data:
     internal: true
@@ -228,6 +229,7 @@ networks:
       config:
         - subnet: ${FRONT_SUBNET:?задайте подсеть front — /28 вне пулов докера}
   edge:
+  out:
 
 volumes:
   db-data:

@@ -22,6 +22,7 @@ from ai_geo_audit.net.body import (
     INFLATE_STEP,
     CappedStream,
     answer_headers,
+    body_limit,
     bounded_accept,
     deadline_error,
     decoder_for,
@@ -93,7 +94,8 @@ class GuardedTransport(httpx.AsyncBaseTransport):
     """Транспорт защиты: каждый запрос, включая шаг перенаправления, — проверка адреса в потоке
     (пока система ищет имя одного сайта, остальные запросы процесса не стоят); один срок по часам
     цикла — `deadline` секунд — на проверку, соединение, заголовки и каждый кусок тела; тело — под
-    потолком `max_response_bytes` распакованных байт."""
+    потолком `max_response_bytes` распакованных байт, у ответа-перенаправления —
+    меньше (`body_limit`)."""
 
     def __init__(
         self,
@@ -127,12 +129,13 @@ class GuardedTransport(httpx.AsyncBaseTransport):
             if not limit.expired():
                 raise
             raise deadline_error(self.deadline, request) from None
+        ceiling = body_limit(response, self.max_response_bytes)
         # Шаг не больше потолка и не ноль: для zlib `max_length=0` — «без предела».
-        step = max(1, min(INFLATE_STEP, self.max_response_bytes))
+        step = max(1, min(INFLATE_STEP, ceiling))
         decoder = decoder_for(response, request.url, step)
         stream = CappedStream(
             cast(httpx.AsyncByteStream, response.stream),
-            limit=self.max_response_bytes,
+            limit=ceiling,
             decoder=decoder,
             deadline=(self.deadline, deadline_at),
             request=request,

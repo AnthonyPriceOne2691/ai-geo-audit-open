@@ -122,10 +122,14 @@ async def fetch_within(
     limit = config.crawl.page_seconds if seconds is None else seconds
     try:
         async with asyncio.timeout(limit):
-            return await client.get(url)
+            response = await client.get(url)
     except TimeoutError:
         shown = f"{limit:g}".replace(".", ",")
         raise ChainDeadlineError(f"адрес дольше {shown} с с перенаправлениями — оборван") from None
+    for step in (*response.history, response):
+        # Поток httpx держит ответ, ответ — поток: без разрыва тело ждёт сборщика циклов.
+        step.stream = httpx.ByteStream(b"")
+    return response
 
 
 async def read_robots(

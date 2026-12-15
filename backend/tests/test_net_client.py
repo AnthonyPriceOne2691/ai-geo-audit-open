@@ -1,15 +1,20 @@
-"""Клиент фабрики (A427 — клиент, A431, A432, A437): сбой распознавания — отказ без соединения,
-следующий запрос того же клиента проходит; настройки обхода с границами с обеих сторон и клиент
-при умолчаниях; набор ловушек тремя путями — внутрь ни одного соединения; белый список аргументов
-фабрики, `verify` доходит до TLS; окружение — ни прокси, ни корни сертификатов — не читают ни
-клиент, ни транспорт. Сверх примеров спеки: закрытый клиент закрывает соединения своего пула.
-Тексты — строками спеки, целиком."""
+"""Клиент фабрики (A427 — клиент, A431, A432, A437, A534): сбой распознавания — отказ без
+соединения, следующий запрос того же клиента проходит; настройки обхода с границами с обеих
+сторон и клиент при умолчаниях; набор ловушек тремя путями — внутрь ни одного соединения; белый
+список аргументов фабрики, `verify` доходит до TLS; окружение — ни прокси, ни корни сертификатов
+— не читают ни клиент, ни транспорт; ответ у потолка — по умолчанию и у границы 16 МиБ — целиком,
+пик чтения — около двух потолков. Сверх примеров спеки: закрытый клиент закрывает соединения
+своего пула. Тексты — строками спеки, целиком."""
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
+import gzip
+import random
 import ssl
+import tracemalloc
 from collections.abc import Callable
 from pathlib import Path
 
@@ -18,9 +23,11 @@ import httpx
 import pytest
 from net_fakes import Answer, FakeDns, InnerService, Router, Site, install_dns
 from pydantic import ValidationError
+from robots_fakes import crawl_env
 from test_net_addresses import FAILURES, INNER_ADDRESSES, SERVICE
 
 from ai_geo_audit import config
+from ai_geo_audit.crawl.robots_read import fetch_within
 from ai_geo_audit.net import addresses, transport
 from ai_geo_audit.net.addresses import NameNotResolvedError, UnsafeUrlError
 from ai_geo_audit.net.transport import NOT_OPENED, GuardedTransport, guarded_client
@@ -95,11 +102,11 @@ def test_a431_crawl_settings_defaults_and_env(monkeypatch: pytest.MonkeyPatch) -
 BAD = {
     "потолок 65535": (
         {"CRAWL_MAX_RESPONSE_BYTES": "65535"},
-        "CRAWL_MAX_RESPONSE_BYTES — от 65536 до 104857600 байт, а не 65535",
+        "CRAWL_MAX_RESPONSE_BYTES — от 65536 до 16777216 байт, а не 65535",
     ),
-    "потолок 104857601": (
-        {"CRAWL_MAX_RESPONSE_BYTES": "104857601"},
-        "CRAWL_MAX_RESPONSE_BYTES — от 65536 до 104857600 байт, а не 104857601",
+    "потолок 16777217": (
+        {"CRAWL_MAX_RESPONSE_BYTES": "16777217"},
+        "CRAWL_MAX_RESPONSE_BYTES — от 65536 до 16777216 байт, а не 16777217",
     ),
     "операция 0,5": (
         {"CRAWL_TIMEOUT_SECONDS": "0.5"},
@@ -125,7 +132,7 @@ BAD = {
 }
 GOOD = {
     "потолок 65536": {"CRAWL_MAX_RESPONSE_BYTES": "65536"},
-    "потолок 104857600": {"CRAWL_MAX_RESPONSE_BYTES": "104857600"},
+    "потолок 16777216": {"CRAWL_MAX_RESPONSE_BYTES": "16777216"},
     "операция 1": {"CRAWL_TIMEOUT_SECONDS": "1"},
     "операция 120": {"CRAWL_TIMEOUT_SECONDS": "120", "CRAWL_DEADLINE_SECONDS": "120"},
     "ответ 1 при операции 1": {"CRAWL_TIMEOUT_SECONDS": "1", "CRAWL_DEADLINE_SECONDS": "1"},
@@ -335,3 +342,36 @@ async def test_a437_allowed_arguments_pass(dns: FakeDns, site: Site) -> None:
         response = await client.get("https://site.example/moved")
     assert (response.status_code, response.text) == (302, "привет")
     assert site.requests[0].headers["Accept-Language"] == "en"
+
+
+MIB = 1024 * 1024
+#: A534: потолок ответа — умолчание и верхняя граница (К5); тело у потолка — сжатое gzip и нет.
+CEILINGS = {
+    "умолчание 10 МиБ": (10 * MIB, False),
+    "умолчание 10 МиБ, gzip": (10 * MIB, True),
+    "граница 16 МиБ": (16 * MIB, False),
+    "граница 16 МиБ, gzip": (16 * MIB, True),
+}
+
+
+@pytest.mark.parametrize(("ceiling", "packed"), list(CEILINGS.values()), ids=list(CEILINGS))
+async def test_a534_ceiling_holds_worker_copy(
+    dns: FakeDns, site: Site, monkeypatch: pytest.MonkeyPatch, ceiling: int, packed: bool
+) -> None:
+    """A534: клиент защиты читает ответ ровно у потолка — по умолчанию и у верхней границы 16 МиБ,
+    сжатый и нет, кусками сети по 64 КиБ подменой транспорта: тело целиком, без «обрезан»; пик
+    `tracemalloc` чтения — не выше 2,25 потолка (замер Ч4.1б — 2,0: тело и склейка). Копия worker у
+    верхней границы — проба К13 в контейнере."""
+    crawl_env(monkeypatch, MAX_RESPONSE_BYTES=str(ceiling))
+    raw = base64.b64encode(random.Random(1).randbytes(ceiling * 3 // 4 + 3))[:ceiling]
+    site.routes["site.example/r"] = (200, {"Content-Encoding": "gzip"} if packed else {})
+    site.body, site.piece = (gzip.compress(raw, mtime=0) if packed else raw), 64 * 1024
+    tracemalloc.start()
+    try:
+        async with guarded_client() as client:
+            got = await fetch_within(client, "https://site.example/r", seconds=60)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert got.content == raw
+    assert ("guard_truncated" in got.extensions, peak <= 2.25 * ceiling) == (False, True)

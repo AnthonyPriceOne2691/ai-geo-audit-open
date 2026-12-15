@@ -27,6 +27,8 @@ from rq.utils import now
 from ai_geo_audit.queue.contract import audit_queue
 from ai_geo_audit.worker import service, stop
 
+pytestmark = pytest.mark.usefixtures("hang_dump")
+
 LOGGER = "ai_geo_audit.worker"
 PASSED_ON = "воркер: просьба остановиться передана задаче {job} (процесс {pid})"
 NO_TASK = "воркер: просьба остановиться, задачи нет — выхожу"

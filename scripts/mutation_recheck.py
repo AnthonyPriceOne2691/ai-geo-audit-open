@@ -10,8 +10,10 @@ venv: `python scripts/mutation_recheck.py <файл исходов> <порча>
 тестам самих порч: страж связи (`fail` роняет тест — прогон видит порчи) и страж чистоты (убивший
 тест без порчи проходит — падение от порчи, а не от соседа, L151).
 
-Родитель — процесс mutmut для `backend/tests/mutation_db.py` (A281): страж связи — первая сессия,
-она строит шаблон базы и ставит уборку на выход родителя; дети — `fork` и `os._exit`.
+Родитель — процесс mutmut для `backend/tests/mutation_db.py` (A281). Первая его сессия — сбор
+тестов выборки без порчи, как у mutmut: модули загружены и шаблон базы построен чистым кодом, уборка
+поставлена на выход родителя. Страж связи — вторая: под `fail` первой она роняла бы не тест, а
+импорт (`audit = AuditSettings()` конфига). Дети — `fork` и `os._exit`.
 """
 
 from __future__ import annotations
@@ -41,6 +43,8 @@ KILLED, SURVIVED, TIMEOUT = "killed", "survived", "timeout"
 NO_TESTS = "тестов нет в статистике"
 #: Код «не доказала ничего»: страж связи не упал, выборка пуста, потоки до `fork`.
 NOT_PROVEN = 3
+#: Код сбоя сбора: тесты выборки не собираются и без порчи — не то же, что пустая выборка.
+NOT_COLLECTED = 4
 #: Код ребёнка, у которого исключение вышло мимо pytest, — как `-1` у mutmut.
 CRASH = 255
 USAGE = 2
@@ -50,6 +54,10 @@ STATS = Path("mutants") / "mutmut-stats.json"
 
 class NotProvenError(Exception):
     """Самопроверка не доказала ничего: суд гейта — «не просудил», не вердикт о порчах."""
+
+
+class NotCollectedError(Exception):
+    """Тесты выборки не собираются и без порчи: судить порчи нечем."""
 
 
 class FirstFailure:
@@ -86,13 +94,17 @@ class Stats:
         return math.ceil(span * settings.timeout_multiplier * 2), span * settings.timeout_multiplier
 
 
-def run_pytest(tests: Sequence[str], recorder: FirstFailure) -> int:
-    """pytest, как у ребёнка mutmut: его аргументы, `pytest_add_cli_args` из `[tool.mutmut]`."""
-    runner = PytestRunner()
+def execute(args: list[str], plugins: Sequence[object] = ()) -> int:
+    """pytest вызовом mutmut: `--rootdir=.`, `pytest_add_cli_args` из `[tool.mutmut]`."""
     try:
-        return runner.execute_pytest(runner._pytest_args_regular_run(tests), plugins=[recorder])
+        return PytestRunner().execute_pytest(args, plugins=list(plugins))
     except BadTestExecutionCommandsException:
         return int(pytest.ExitCode.USAGE_ERROR)
+
+
+def run_pytest(tests: Sequence[str], recorder: FirstFailure) -> int:
+    """Прогон тестов с аргументами ребёнка mutmut."""
+    return execute(PytestRunner()._pytest_args_regular_run(tests), [recorder])
 
 
 def child(label: str, tests: Sequence[str], cpu: int, pipe: int) -> NoReturn:
@@ -151,15 +163,25 @@ def forked(label: str, tests: Sequence[str], stats: Stats) -> tuple[int | None, 
     return code, failed
 
 
+def load_clean(sample: Sequence[tuple[str, list[str]]]) -> None:
+    """Первая сессия родителя — сбор файлов тестов выборки без порчи, фаза mutmut `list_all_tests`:
+    модули и шаблон базы — чистым кодом, дети получают их через `fork`."""
+    if not sample:
+        raise NotProvenError("выборка пуста")
+    files = sorted({test.partition("::")[0] for _, tests in sample for test in tests})
+    if not files:
+        raise NotProvenError(f"ни у одной из {len(sample)} порч выборки нет тестов в статистике")
+    set_mutant_under_test("list_all_tests")
+    code = execute(["-x", "-q", "--collect-only", *files])
+    if code != pytest.ExitCode.OK:
+        raise NotCollectedError(f"сбор тестов без порчи не прошёл: код pytest {code}")
+
+
 def link_guard(sample: Sequence[tuple[str, list[str]]], stats: Stats) -> None:
-    """Страж связи — в родителе, первой сессией: при `fail` быстрый тест каждой функции выборки
+    """Страж связи — в родителе, после чистого сбора: при `fail` быстрый тест каждой функции выборки
     с `-x`; хоть один обязан упасть, иначе прогон порч не видит."""
     first = {tests[0] for _, tests in sample if tests}
     fastest = sorted(first, key=lambda test: (stats.duration.get(test, 0.0), test))
-    if not sample:
-        raise NotProvenError("выборка пуста")
-    if not fastest:
-        raise NotProvenError(f"ни у одной из {len(sample)} порч выборки нет тестов в статистике")
     set_mutant_under_test("fail")
     recorder = FirstFailure()
     code = run_pytest(fastest, recorder)
@@ -203,6 +225,7 @@ def run(seen: Path, names: Sequence[str]) -> None:
     os.environ["PY_IGNORE_IMPORTMISMATCH"] = "1"
     os.chdir("mutants")
     sample = [(name, stats.tests_of(name)) for name in names]
+    load_clean(sample)
     link_guard(sample, stats)
     with seen.open("w", encoding="utf-8") as out:
         for name, tests in sample:
@@ -225,6 +248,9 @@ def main(argv: Sequence[str]) -> int:
     except NotProvenError as exc:
         print(f"mutation_recheck: самопроверка не доказала ничего — {exc}", file=sys.stderr)
         return NOT_PROVEN
+    except NotCollectedError as exc:
+        print(f"mutation_recheck: {exc}", file=sys.stderr)
+        return NOT_COLLECTED
     return 0
 
 

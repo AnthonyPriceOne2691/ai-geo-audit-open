@@ -36,9 +36,9 @@ def drop(service: str, name: str) -> Callable[[dict[str, Any]], None]:
 
 
 def test_keys_of_each_reader_stand_with_an_empty_substitution() -> None:
-    """У api — четыре ключа параметров, у worker — два; в верном стеке каждый — `${ИМЯ:-}`, и
+    """У api — шесть ключей параметров, у worker — два; в верном стеке каждый — `${ИМЯ:-}`, и
     правила нарушений не находят."""
-    assert {service: len(names) for service, names in READERS.items()} == {"api": 4, "worker": 2}
+    assert {service: len(names) for service, names in READERS.items()} == {"api": 6, "worker": 2}
     config = valid()
     for service, names in READERS.items():
         given = config["services"][service]["environment"]
@@ -51,6 +51,11 @@ SPOILS = [
         "api-без-ключа",
         drop("api", "AUDIT_COMPETITORS_MAX"),
         sr.Violation("required-vars", "api", "AUDIT_COMPETITORS_MAX", UNLISTED),
+    ),
+    (
+        "api-без-одновременных",
+        drop("api", "AUDIT_PARALLEL_MAX"),
+        sr.Violation("required-vars", "api", "AUDIT_PARALLEL_MAX", UNLISTED),
     ),
     (
         "worker-без-ключа",
@@ -69,8 +74,8 @@ SPOILS = [
     ),
     (
         "ключ-worker-у-api",
-        put(env("api"), "AUDIT_PARALLEL_DEFAULT", "${AUDIT_PARALLEL_DEFAULT:-}"),
-        sr.Violation("foreign-secret", "api", "AUDIT_PARALLEL_DEFAULT", FOREIGN),
+        put(env("api"), params_sample.PAUSE, f"${{{params_sample.PAUSE}:-}}"),
+        sr.Violation("foreign-secret", "api", params_sample.PAUSE, FOREIGN),
     ),
 ]
 

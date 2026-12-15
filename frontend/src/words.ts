@@ -71,4 +71,35 @@ export const words = {
     unexpected: (code: number) =>
       `Сервер ответил ${code}: такого ответа экран не ждёт — сообщите администратору`,
   },
+  // Экран «Аудиты» (Ч3.12а): заголовок, колонки, слова статусов и режимов, строки ячейки «Статус»,
+  // пустой вид и повтор запроса. Слова статусов — те же, что у сервера, с прописной.
+  audits: {
+    title: 'Аудиты',
+    columns: {
+      id: '№',
+      site: 'Сайт',
+      mode: 'Режим',
+      status: 'Статус',
+      ready: 'Готов к',
+      created: 'Создан',
+    },
+    statuses: {
+      queued: 'В очереди',
+      running: 'В работе',
+      paused: 'На паузе',
+      review: 'Ждёт подтверждения',
+      done: 'Готов',
+      cancelled: 'Отменён',
+      failed: 'Остановлен сбоем',
+    },
+    modes: { urgent: 'Срочный', economy: 'Экономный' },
+    empty: 'Сейчас ничего не идёт и не ждёт',
+    retry: 'Повторить запрос',
+    late: (moment: string) => `${moment} — задерживается`,
+    place: (place: number) => `${place}-й в очереди`,
+    byLimit: 'по лимиту расходов',
+    afterHang: 'Вернулся после зависания',
+    progress: (id: number) => `Ход аудита № ${id}`,
+    percent: (progress: number) => `${progress} %`,
+  },
 } as const;

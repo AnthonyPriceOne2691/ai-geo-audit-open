@@ -3,6 +3,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { useEffect, useState, type ReactNode } from 'react';
 
 import { createQueryClient } from './api/cache';
+import { QueuePage } from './audits/QueuePage';
 import { SessionProvider } from './session/SessionProvider';
 import { StubPage } from './StubPage';
 import { installRipple } from './theme/ripple';
@@ -31,12 +32,14 @@ export function AppProviders({ children }: { children: ReactNode }) {
   );
 }
 
-/** Приложение — ворота сеанса над заглушкой: без пропуска на том же адресе вход (A697), с ним —
- *  заглушка после «кто я» (A696); её тесты F9 и F34 рисуют `App` с пропуском. */
+/** Приложение — ворота сеанса: без пропуска на том же адресе вход (A697), с ним после «кто я»
+ *  (A696) — экран «Аудиты», под ним заглушка; меню и смены адреса нет (A855). Тесты `App` с
+ *  пропуском отвечают и на запрос списка. */
 export function App() {
   return (
     <AppProviders>
       <SessionProvider>
+        <QueuePage />
         <StubPage />
       </SessionProvider>
     </AppProviders>

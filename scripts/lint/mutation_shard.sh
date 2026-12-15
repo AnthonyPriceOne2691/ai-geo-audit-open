@@ -108,13 +108,22 @@ recheck_pick() {
 }
 
 # Вердикт самопроверки: $1 — размер выборки, $2 — код перепрогона, $3 — что перепрогон
-# сказал о выборке («статус<TAB>мутант», строка на мутанта). Живой бьёт всё: он доказан
-# и без конца перепрогона. Выборка, названная не целиком, не доказала ничего — иначе
-# непрогнанный мутант числился бы «убитым снова».
+# сказал о выборке («статус<TAB>мутант», строка на мутанта). Статус судится правилом
+# основного счёта своей половины (mutation_verdict.sh, mutation_ts.sh); половины различает
+# регистр: mutmut пишет строчными, Stryker — с заглавной. Живой — survived, no tests,
+# Survived, NoCoverage — бьёт всё: он доказан и без конца перепрогона. Подтверждает только
+# убийство — killed, Killed, Timeout; иной статус (timeout mutmut, CompileError, Ignored…)
+# основной счёт не судит, и самопроверка с ним не доказала ничего. Выборка, названная не
+# целиком, — тоже: иначе непрогнанный мутант числился бы «убитым снова».
+# Адаптация (scripts/lint/adapted.json): в каноне живы только survived/Survived/NoCoverage,
+# а прочие статусы при коде 0 проходили «убитыми снова».
 recheck_judge() {
-  local alive found
-  alive=$(printf '%s\n' "$3" | awk -F'\t' '$1 ~ /^(survived|Survived|NoCoverage)$/ {
+  local alive unsure found
+  alive=$(printf '%s\n' "$3" | awk -F'\t' '$1 ~ /^(survived|no tests|Survived|NoCoverage)$/ {
     sub(/^[^\t]*\t/, ""); gsub(/\t/, " "); print }')
+  unsure=$(printf '%s\n' "$3" | awk -F'\t' 'NF > 1 &&
+    $1 !~ /^(killed|Killed|Timeout|survived|no tests|Survived|NoCoverage)$/ {
+    status = $1; sub(/^[^\t]*\t/, ""); gsub(/\t/, " "); print $0 " — " status }')
   found=$(printf '%s\n' "$3" | grep -c .)
   if [[ -n "$alive" ]]; then
     printf '%s✗ mutation: ПРИБОР ВРЁТ — %s из %s убитых при параллельном прогоне ЖИВЫ\n' \
@@ -136,6 +145,14 @@ recheck_judge() {
   if (( $2 != 0 || found < $1 )); then
     printf '%s⚠ mutation: самопроверка не доказала ничего — код %s, названо %s из %s (вывод выше).%s\n' \
       "$yellow" "$2" "$found" "$1" "$reset"
+    not_judged
+  fi
+  if [[ -n "$unsure" ]]; then
+    printf '%s⚠ mutation: самопроверка не подтвердила %s из %s — статус не «убит» и не «жив»\n' \
+      "$yellow" "$(printf '%s\n' "$unsure" | grep -c .)" "$1"
+    printf 'по правилу основного счёта своей половины:\n'
+    sed -n '1,10s/^/  /p' <<< "$unsure"
+    printf 'Перепрогони; повторится — разбери мутанта по выводу выше.%s\n' "$reset"
     not_judged
   fi
   printf 'mutation: самопроверка — %s убитых перепрогнаны последовательно, живых нет\n' "$1"

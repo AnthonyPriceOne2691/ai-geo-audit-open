@@ -13,6 +13,7 @@ import json
 import logging
 import math
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any, NamedTuple
@@ -144,13 +145,11 @@ class Verdict(NamedTuple):
     stop: bool = False
 
 
-#: Причины Google из `error.details[].reason`.
-_REASONS = {
-    "API_KEY_INVALID": Verdict(Kind.KEY, "ключ PageSpeed не принят Google", stop=True),
-    "SERVICE_DISABLED": Verdict(
-        Kind.KEY, "API PageSpeed Insights не включён в проекте Google ключа", stop=True
-    ),
-}
+#: Причины Google из `error.details[].reason`. С приставкой `API_KEY_` — всё про сам ключ: негодный
+#: или с ограничением по адресу, сервису, сайту, приложению; следующий запрос откажет так же.
+_KEY_REASON = "API_KEY_"
+_KEY_REFUSED = Verdict(Kind.KEY, "ключ PageSpeed не принят Google", stop=True)
+_API_OFF = Verdict(Kind.KEY, "API PageSpeed Insights не включён в проекте Google ключа", stop=True)
 #: Лимиты квоты по имени в тексте ошибки: решает имя, а не код ответа.
 _QUOTAS = {
     "minute": Verdict(Kind.QUOTA, "квота PageSpeed в минуту исчерпана", retry=True),
@@ -231,8 +230,10 @@ def _verdict(status: int, body: bytes, key: str) -> Verdict:
     raw = error.get("message")
     message = said(raw, key) if isinstance(raw, str) else ""
     for reason in _reasons(error):
-        if reason in _REASONS:
-            return _REASONS[reason]
+        if reason.startswith(_KEY_REASON):
+            return _KEY_REFUSED
+        if reason == "SERVICE_DISABLED":
+            return _API_OFF
     if quota := _QUOTA_LIMIT.search(message):
         return _QUOTAS[quota.group(1)]
     if lighthouse := _LIGHTHOUSE_CODE.search(message):
@@ -274,16 +275,18 @@ def _form(url: str, strategy: str, error: _FormError) -> SpeedRead:
 
 def _scrub(data: object, key: str) -> None:
     """Обходом без рекурсии: снимок экрана (`data:image/…`) — меткой, ключ — меткой в каждой
-    строке и в имени поля. Глубина, которую принял разбор, обходу не страшна."""
+    строке и в имени поля. Глубина, которую принял разбор, обходу не страшна. Список и словарь
+    обходятся на месте, без копии: у плотного ответа копия пар заняла бы больше самого ответа.
+    Имена меняются до обхода, в обходе — только значения, поэтому размер словаря прежний."""
     stack: list[Any] = [data] if isinstance(data, dict | list) else []
     while stack:
         node = stack.pop()
         if isinstance(node, dict):
             for name in [name for name in node if key in name]:
                 node[name.replace(key, KEY_LABEL)] = node.pop(name)
-            places: list[tuple[Any, Any]] = list(node.items())
+            places: Iterable[tuple[Any, Any]] = node.items()
         else:
-            places = list(enumerate(node))
+            places = enumerate(node)
         for place, value in places:
             if isinstance(value, str):
                 shot = value.startswith("data:image/")

@@ -240,11 +240,17 @@ def answer(user: User, now: datetime) -> Entered:
 def client_address(request: Request) -> str:
     """Адрес клиента после слоя прокси uvicorn. Пустой или не адрес — 500 `internal` и строка ERROR
     с номером запроса до места в окне: общее окно неразобранных закрыло бы вход всем, а повтор без
-    починки прокси не поможет."""
+    починки прокси не поможет. В бою адрес самого доверенного прокси — строка ERROR без отказа:
+    клиента он не назвал, окно адреса у всех одно, но вход с самой машины идёт так же."""
     host = request.client.host if request.client else ""
     if not is_address(host):
         log.error("вход: адрес клиента не разобран — запрос отклонён, пароль не сверялся")
         raise Refusal("internal")
+    if config.app.env == "prod" and is_trusted_proxy(host):
+        log.error(
+            "вход: адрес клиента — доверенный прокси, X-Forwarded-For без адреса клиента; окно"
+            " попыток по адресу одно на всех"
+        )
     return host
 
 
@@ -255,6 +261,12 @@ def is_address(host: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+def is_trusted_proxy(host: str) -> bool:
+    """`host` — адрес из `API_TRUSTED_PROXIES`, сам или в сети списка."""
+    address = ipaddress.ip_address(host)
+    return any(address in ipaddress.ip_network(item) for item in config.api.trusted_proxies)
 
 
 def invalid(loc: tuple[str, str], code: str) -> RequestValidationError:

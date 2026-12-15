@@ -32,6 +32,7 @@ from test_login import LOCKED_TODO, checks, outbox, quick  # noqa: F401 -- фи�
 from ai_geo_audit.access import password_change, passwords
 from ai_geo_audit.access.models import User
 from ai_geo_audit.access.rights import Right
+from ai_geo_audit.logs import setup as log_setup
 
 P, T = authtools.P, authtools.T
 AD1 = authtools.AD1
@@ -293,6 +294,28 @@ async def test_a683_two_changes_at_once_one_wins(
         ("password_changed", mark(user), mark(user), {"address": AD1}),
     ]
     assert found["failed_in_row"] == 0
+
+
+async def test_a_change_leaves_no_password_and_no_pass_in_the_log_or_the_journal(
+    accounts: dict[str, User],  # noqa: F811 -- фикстура
+    redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Смена с неверным `current`, затем удачная; логгеры процесса — под перехватом: ни `current`,
+    ни `new`, ни присланного, ни выданного пропуска нет ни в логе, ни в журнале действий. То же,
+    что A673 держит у входа."""
+    sent = authtools.pass_of(accounts["u"])
+    app = authtools.app()
+    log_setup.setup_logging(fmt="json")
+    capsys.readouterr()
+    async with entrytools.running(app) as http:
+        wrong = await entrytools.change(http, sent, WRONG, P3)
+        changed = await entrytools.change(http, sent, P, P2)
+    given = changed.json()["pass"]["token"]
+    said, kept = capsys.readouterr().err, repr(await entries())
+    assert (wrong.status_code, changed.status_code) == (422, 200)
+    secrets = [P, P2, P3, WRONG, given, *sent.values()]
+    assert [s for s in secrets if s in said or s in kept] == []
 
 
 @pytest.mark.parametrize("closed", [{"failed_in_row": 100}, {"is_active": False}])

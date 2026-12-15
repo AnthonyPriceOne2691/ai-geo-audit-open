@@ -29,6 +29,7 @@ from test_accounts import NOT_EMAILS
 from test_api_session import ME_KEYS, entries, moment_of
 from test_login import checks, quick  # noqa: F401 -- фикстуры по именам
 
+from ai_geo_audit import config
 from ai_geo_audit.access.models import User
 from ai_geo_audit.access.passes import read_pass
 from ai_geo_audit.logs import setup as log_setup
@@ -360,3 +361,43 @@ async def test_a689_an_empty_or_unparsed_address_closes_the_sign_in_before_the_w
     assert errors == [
         ("вход: адрес клиента не разобран — запрос отклонён, пароль не сверялся", number)
     ]
+
+
+@pytest.mark.parametrize(
+    ("env", "address", "said"),
+    [
+        ("prod", "10.9.9.9", True),
+        ("prod", "10.8.0.7", True),
+        ("prod", AD1, False),
+        ("dev", "10.9.9.9", False),
+    ],
+)
+async def test_a_proxy_that_names_no_client_is_an_error_line_and_the_sign_in_goes_on(
+    accounts: dict[str, User],  # noqa: F811 -- фикстура
+    redis_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    env: str,
+    address: str,
+    said: bool,
+) -> None:
+    """Адрес клиента в бою — сам доверенный прокси, адресом или в сети списка: прокси не прислал
+    `X-Forwarded-For`, окно адреса одно на всех — строка ERROR с номером запроса, вход идёт. Чужой
+    адрес и разработка — без строки."""
+    proxies = {"API_TRUSTED_PROXIES": "10.9.9.9, 10.8.0.0/24"}
+    app = authtools.app()
+    monkeypatch.setattr(config, "api", config.ApiSettings.model_validate(proxies))
+    monkeypatch.setattr(config, "app", config.app.model_copy(update={"env": env}))
+    log_setup.setup_logging(fmt="json")
+    capsys.readouterr()
+    async with entrytools.running(app, address=address) as http:
+        response = await entrytools.sign_in(http, "a@example.test", P)
+    records = authtools.json_records(capsys.readouterr().err)
+    line = (
+        "вход: адрес клиента — доверенный прокси, X-Forwarded-For без адреса клиента; окно попыток"
+        " по адресу одно на всех"
+    )
+    assert response.status_code == 200
+    assert [(r["message"], r["request_id"]) for r in records if r["level"] == "ERROR"] == (
+        [(line, response.headers["x-request-id"])] if said else []
+    )

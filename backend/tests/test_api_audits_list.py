@@ -2,7 +2,8 @@
 параметров, 422 на каждый негодный, параметры адреса в чтении, форма ответа и поля элемента до
 своих сдач. Доступ судит A950 — настоящей
 проверкой и пропусками Ч1.9; в остальных вошедшего даёт подмена зависимости `working_user`.
-Аудиты ставят сырые вставки с фиксацией; движок процесса смотрит в базу копии."""
+Аудиты ставят сырые вставки с фиксацией, у A952 и A956 — без журнала смен статуса (Ч3.9б);
+движок процесса смотрит в базу копии."""
 
 from __future__ import annotations
 
@@ -160,7 +161,7 @@ async def test_last_fit_value_of_an_edge_is_an_empty_page(
 async def test_a952_finished_items_carry_results_none(api: httpx.AsyncClient) -> None:
     """A952: элемент вида `finished` — с `results` `null` и `finished_at` `null`; у `current` поля
     `results` нет."""
-    await insert_committed(*BASE, row(1, "done"), row(2, "queued"))
+    await insert_committed(*BASE, row(1, "done"), row(2, "queued"), journal=False)
     finished = (await api.get("/api/audits?view=finished")).json()["items"]
     current = (await api.get("/api/audits")).json()["items"]
     assert [(i["id"], i["results"], i["finished_at"]) for i in finished] == [(1, None, None)]
@@ -188,6 +189,7 @@ async def test_a956_item_fields_before_their_deliveries(
         *BASE,
         row(1, "running", domain="xn--80aikifvh.example", stage="crawl", started_at=CREATED),
         row(2, "paused"),
+        journal=False,
     )
     first = (await api.get("/api/audits")).json()["items"]
     monkeypatch.setitem(stage_names.TITLES, "crawl", "Обход сайта")

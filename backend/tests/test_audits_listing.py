@@ -2,7 +2,7 @@
 REPEATABLE READ READ ONLY — страница вида, `total`, место по всей очереди, числа по статусам, N из
 настройки, процент и `repeat`. Аудиты ставят сырые вставки с фиксацией, номера и время — явно.
 Раскладка A951 держит и A952, A958, A959: в ней три набора — 10 (активная версия), 11 (активная и
-архивная версии) и 12 (только архивная)."""
+архивная версии) и 12 (только архивная); она — без журнала смен статуса (A952, Ч3.9б)."""
 
 from __future__ import annotations
 
@@ -79,7 +79,7 @@ async def read(
 
 @pytest.fixture
 async def a951(committed: AsyncEngine) -> AsyncEngine:
-    await insert_committed(*BASE, *SETS, *A951)
+    await insert_committed(*BASE, *SETS, *A951, journal=False)
     return committed
 
 

@@ -1,7 +1,8 @@
 // @vitest-environment node
-// F21–F23, F25–F29, F48, A691–A695: клиент API на подменном `fetch` тестового сервера — путь,
-// заголовки и режимы запроса, пропуск и тело; отказы по коду и по признаку, срок 429; обрыв,
-// молчание и отмена; ответ не сервиса; ряд 3xx. Пропуск — в подменном хранилище (`memoryStorage`).
+// F21–F23, F25–F29, F48, A691–A695, A808: клиент API на подменном `fetch` тестового сервера —
+// путь, заголовки и режимы запроса, пропуск и тело; отказы по коду и по признаку, срок 429 и
+// отказа с повтором; обрыв, молчание и отмена; ответ не сервиса; ряд 3xx. Пропуск — в подменном
+// хранилище (`memoryStorage`).
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { reply, sample } from '../test/contract';
@@ -424,6 +425,42 @@ describe('A1657: причины отказа списком', () => {
 
   it('A1657: сбой без ответа — причин нет', () => {
     expect(new ApiError('no-response', 'нет').reasons).toEqual([]);
+  });
+});
+
+const BUSY = sample('busy').body;
+const HTTP_DATE = 'Thu, 10 Dec 2026 16:21:00 GMT';
+
+describe('A808: срок у отказа с повтором — из Retry-After', () => {
+  it.each([
+    ['20', 20],
+    ['1', 1],
+    ['3600', 3600],
+    ['0', null],
+    ['3601', null],
+    ['soon', null],
+    [HTTP_DATE, null],
+  ] as const)('A808: 503 busy, Retry-After %s — срок %s', async (header, seconds) => {
+    answer('GET', '/api/health', json(503, BUSY, { 'retry-after': header }));
+    expect((await failure(getHealth())).retryAfter).toBe(seconds);
+  });
+
+  it('409 in-progress с повтором, Retry-After: 5 — срок 5', async () => {
+    const body = { detail: 'Аудит уже в работе', kind: 'in-progress', retry: true };
+    answer('GET', '/api/health', json(409, body, { 'retry-after': '5' }));
+    expect((await failure(getHealth())).retryAfter).toBe(5);
+  });
+
+  it('503 busy без заголовка — срока нет', async () => {
+    answer('GET', '/api/health', json(503, BUSY));
+    expect((await failure(getHealth())).retryAfter).toBeNull();
+  });
+
+  it('отказ без повтора с Retry-After: 30 — срока нет', async () => {
+    const body = sample('invalid').body;
+    answer('GET', '/api/health', json(422, body, { 'retry-after': '30' }));
+    const error = await failure(getHealth());
+    expect([error.retry, error.retryAfter]).toEqual([false, null]);
   });
 });
 

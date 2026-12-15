@@ -1,7 +1,14 @@
 // Образцы Ч3.12 («Acceptance examples»): `L_cur` — вид `current`, `L_fin` — вид `finished` по
 // правилу строки № N, пустой `current` и ответ на запрос экрана «Аудиты». Номера и время создания
 // нарочно не по порядку: экран держит порядок ответа и сам не сортирует.
-import type { AuditItem, AuditList, AuditMode, AuditQueue, AuditStatus } from '../api/audits';
+import type {
+  AuditCard,
+  AuditItem,
+  AuditList,
+  AuditMode,
+  AuditQueue,
+  AuditStatus,
+} from '../api/audits';
 
 import { answer, json } from './server';
 
@@ -147,6 +154,99 @@ export const EMPTY_CURRENT: AuditList = {
     ...QUEUE,
     counts: { queued: 0, running: 0, paused: 0, review: 0, failed: 0, done: 50, cancelled: 7 },
     waiting_max_id: null,
+  },
+};
+
+const ITEM_21 = L_cur.items[0] as AuditItem;
+
+/** `C(running)`: строка № 21 из `L_cur` и поля карточки. */
+const RUNNING: AuditCard = {
+  ...ITEM_21,
+  set: { id: 3, name: 'Базовый', version: 2 },
+  page_limit: 340,
+  priority_pages: ['/', '/price?from=main'],
+  queries: ['аудит сайта', 'проверка сайта'],
+  competitors: ['b.example.test', 'c.example.test'],
+  ignore_robots: true,
+  sc_sitemap_submitted: true,
+  sc_video_indexed: false,
+  logs_ai_bots: 'served',
+  launched_by: { role: 'manager', email: null },
+  started_at: dec('10T15:05'),
+  reason: null,
+};
+
+const FAILED: AuditCard = {
+  ...RUNNING,
+  status: 'failed',
+  progress: 35,
+  ready_at: null,
+  duration: { fact: 1800, forecast: 7200 },
+  priority_pages: ['/%3Cb%3Ex%3C/b%3E'],
+  queries: ['<img src=x onerror=alert(1)>'],
+  ignore_robots: false,
+  sc_sitemap_submitted: null,
+  sc_video_indexed: null,
+  logs_ai_bots: null,
+  reason: 'Этап «Обход сайта»: сбой — подробности в журнале сервиса',
+  actions: ['retry', 'repeat'],
+};
+
+const DONE: AuditCard = {
+  ...RUNNING,
+  status: 'done',
+  progress: 100,
+  ready_at: null,
+  created_at: dec('10T12:00'),
+  started_at: dec('10T12:10'),
+  finished_at: dec('10T14:15'),
+  duration: { fact: 7500, forecast: 7200 },
+  actions: ['repeat'],
+};
+
+/** `C(s)` — `card` № 21 со статусом `s`; `retry` — ответ на «Продолжить» после сбоя. `actions` —
+ *  как у строк `L_cur` с тем же статусом. */
+export const CARDS: Readonly<Record<AuditStatus | 'retry', AuditCard>> = {
+  running: RUNNING,
+  failed: FAILED,
+  retry: {
+    ...FAILED,
+    status: 'queued',
+    place: 1,
+    ready_at: dec('10T19:00'),
+    started_at: null,
+    reason: null,
+    actions: ['pause', 'cancel'],
+  },
+  queued: {
+    ...RUNNING,
+    status: 'queued',
+    place: 1,
+    stage: null,
+    progress: null,
+    ready_at: dec('10T19:30'),
+    duration: { fact: null, forecast: 7200 },
+    started_at: null,
+    queries: [],
+    competitors: [],
+    logs_ai_bots: 'blocked',
+  },
+  paused: {
+    ...RUNNING,
+    status: 'paused',
+    pause_reason: 'person',
+    ready_at: null,
+    actions: ['resume', 'cancel'],
+  },
+  review: { ...RUNNING, status: 'review', progress: 99, ready_at: null, actions: [] },
+  done: DONE,
+  cancelled: {
+    ...DONE,
+    status: 'cancelled',
+    progress: 40,
+    finished_at: dec('10T13:00'),
+    duration: { fact: 3000, forecast: 7200 },
+    launched_by: null,
   },
 };
 

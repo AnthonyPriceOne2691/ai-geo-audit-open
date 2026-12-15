@@ -54,6 +54,24 @@
   --audit-glare-light: 0.38;
   --audit-glare-dark: 0.38;
   --audit-white: oklch(100% 0 0);
+  /* Тени карточки и выбранного положения переключателя — по образцу вида, свои у каждой схемы
+     (A816). Здесь, а не в блоках схем: там F11 считает ровно 20 цветов. Кромка бегунка — `line`
+     своей схемы. */
+  --audit-shadow-card-light:
+    0 0 0 1px rgb(20 50 110 / 0.06), 0 1px 1px rgb(20 50 110 / 0.04),
+    0 6px 14px -4px rgb(20 50 110 / 0.08), 0 18px 36px -12px rgb(20 50 110 / 0.1);
+  --audit-shadow-card-dark:
+    0 0 0 1px oklch(31% 0.018 255), inset 0 1px 0 rgb(255 255 255 / 0.05),
+    0 14px 30px -12px rgb(0 0 0 / 0.5);
+  --audit-shadow-segment-light: 0 0 0 1px oklch(90% 0.01 250), 0 1px 2px rgb(0 0 0 / 0.08);
+  --audit-shadow-segment-dark: 0 0 0 1px oklch(31% 0.018 255), 0 1px 2px rgb(0 0 0 / 0.08);
+  /* Шапка таблицы (A850): кегль и разрядка подписей колонок. */
+  --audit-table-head-size: 12px;
+  --audit-table-head-tracking: 0.04em;
+  /* Экран «Аудиты» на телефоне (A850): кегль подписи значения в ярусе; домен в «Сайте» — не шире
+     этого, лишнее — «…» (A810). */
+  --audit-tier-label-size: 11px;
+  --audit-site-width: 260px;
 }
 
 :root[data-mantine-color-scheme='light'] {

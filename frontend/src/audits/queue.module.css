@@ -1,0 +1,81 @@
+/* Экран «Аудиты» (Ч3.12б2; A810, A850). Домен в «Сайте» — одной строкой не шире токена, лишнее
+   — «…», на любой ширине; целиком он — в карточке: исключение к ширине колонки по содержимому
+   (`UI_RULES.md`, «Таблицы»); перенос в карточке — `card.module.css`. На
+   телефоне — до точки `sm` Mantine, 48em, — строка ярусами: номер и сайт сверху, ниже значения
+   парами с подписью колонки из `data-label`, «Действия» во всю ширину. Выравнивание по центру
+   тема ставит ячейке стилем элемента; ярусы с ним не спорят: пара раздвинута по краям, значение
+   — одним блоком. */
+
+.domain {
+  max-width: var(--audit-site-width);
+  margin-inline: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Сообщение строкой во всю ширину — «пусто» и сбой с «Повторить запрос» — переносится: запрет
+   темы (`.cell`) растянул бы ячейку по тексту, и карточка обрезала бы кнопку. */
+.table td[colspan] {
+  white-space: normal;
+}
+
+@media (max-width: 48em) {
+  .table thead {
+    display: none;
+  }
+
+  .table tbody {
+    display: block;
+  }
+
+  /* Строка — гибкая с переносом: ячейка — во всю строку, и строка без подписи тоже. */
+  .table tr {
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  .table td {
+    flex: 1 0 100%;
+    white-space: normal;
+  }
+
+  .table td[data-label] {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: var(--mantine-spacing-md);
+  }
+
+  /* Подпись значения — как шапка, кеглем меньше; одной строкой, переносится только значение. */
+  .table td[data-label]::before {
+    content: attr(data-label);
+    color: var(--audit-faint);
+    font-size: var(--audit-tier-label-size);
+    font-weight: 600;
+    letter-spacing: var(--audit-table-head-tracking);
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  /* Номер — по своей ширине; сайт — остаток строки и сжимается: домен обрезается по месту. */
+  .table td.lead {
+    display: block;
+    flex: 0 0 auto;
+  }
+
+  .table td.lead + td.lead {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .table td.lead::before,
+  .table td.action::before {
+    content: none;
+  }
+
+  .table td.action > *,
+  .table td.action button {
+    width: 100%;
+  }
+}

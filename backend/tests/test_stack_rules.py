@@ -32,12 +32,15 @@ def keys(*names: str) -> dict[str, str]:
     return {name: f"${{{name}:-}}" for name in names}
 
 
-#: Ключи параметров аудита, что читает api, и ключи одновременных, что читает worker.
+#: Ключи параметров аудита, что читает api — и одновременные: N отдаёт список аудитов, — и ключи
+#: одновременных, что читает worker.
 API_KEYS = (
     "AUDIT_PAGE_LIMITS",
     "AUDIT_PAGE_LIMIT_DEFAULT",
     "AUDIT_PRIORITY_PAGES_MAX",
     "AUDIT_COMPETITORS_MAX",
+    "AUDIT_PARALLEL_DEFAULT",
+    "AUDIT_PARALLEL_MAX",
 )
 WORKER_KEYS = ("AUDIT_PARALLEL_DEFAULT", "AUDIT_PARALLEL_MAX")
 

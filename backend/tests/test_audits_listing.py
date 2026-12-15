@@ -13,6 +13,7 @@ from typing import Any
 
 import asyncpg
 import dbtools
+import params_sample
 import pytest
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
@@ -21,6 +22,7 @@ from test_audits_models import AUDIT, BASE, PUBLISHED, insert_committed
 from ai_geo_audit.audits.listing import Listing, ListRequest, read_list
 from ai_geo_audit.audits.models import AuditMode, AuditStatus
 from ai_geo_audit.audits.ordering import View
+from ai_geo_audit.config import startup_checks
 from ai_geo_audit.settings import values
 
 SETS = (
@@ -162,6 +164,27 @@ async def test_a955_counts_waiting_max_and_live_limit(committed: AsyncEngine) ->
     await dbtools.truncate(committed)
     await insert_committed(*BASE, row(9, "running", t(4)))
     assert (await read(committed)).queue.waiting_max_id is None
+
+
+@pytest.mark.parametrize("saved", [None, 4], ids=["из-окружения", "из-базы"])
+async def test_list_reads_the_limit_with_only_the_keys_of_api(
+    committed: AsyncEngine, monkeypatch: pytest.MonkeyPatch, saved: int | None
+) -> None:
+    """В окружении — только ключи, что проверка старта требует от api: список читается, N — из
+    настройки, а без её строки — из умолчания окружения. Общая фикстура ставит ключи всех
+    процессов разом и нехватку ключа у api прячет."""
+    sample = params_sample.ONE
+    params_sample.unset(monkeypatch, *(set(params_sample.KEYS) - startup_checks.required("api")))
+    await insert_committed(*BASE, row(1, "queued", t(1)))
+    if saved is not None:
+        async with AsyncSession(committed) as session:
+            await values.put_setting(session, "audits_parallel", saved)
+            await session.commit()
+    found = await read(committed)
+    assert (found.queue.limit, [i.id for i in found.items]) == (
+        saved or sample.parallel_default,
+        [1],
+    )
 
 
 async def test_a955_unfit_limit_is_none_with_a_log_line(

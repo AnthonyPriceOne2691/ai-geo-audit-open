@@ -1,6 +1,6 @@
 """Вход API (A32–A35, A37, A51, A57): настройки входа, сборка приложения, настройки uvicorn, его
 журналы и пакеты без лишнего; отказ входа процесса при негодной настройке — словами; остановка
-закрывает движок процесса; схема и консоли — только в разработке."""
+закрывает клиента Redis входа (Ч1.9б) и движок процесса; схема и консоли — только в разработке."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ import tomllib
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
+from urllib.parse import urlsplit, urlunsplit
 
 import api_probes as probes
 import asyncpg
@@ -23,6 +24,7 @@ import dbtools
 import httpx
 import params_sample
 import pytest
+import redistools
 import uvicorn
 from pydantic import ValidationError
 
@@ -385,16 +387,54 @@ async def test_a37_shutdown_closes_the_process_engine(monkeypatch: pytest.Monkey
     assert (read.status_code, before, after) == (200, ["idle"], [])
 
 
+def login_connections(name: str, done: Callable[[int], bool]) -> int:
+    """Соединений с именем `name` на сервере Redis теста — опросом до 2 с, пока не выполнится
+    условие: список клиентов общий на весь сервер, в имени — база сессии."""
+    deadline = time.monotonic() + 2
+    while True:
+        found = redistools.client(redistools.session_db()).client_list()
+        count = sum(1 for one in found if one.get("name") == name)
+        if done(count) or time.monotonic() > deadline:
+            return count
+        time.sleep(0.05)
+
+
+async def test_shutdown_closes_the_login_redis_client(
+    monkeypatch: pytest.MonkeyPatch, redis_url: str
+) -> None:
+    """Ч1.9б, критерий 9, без номера: клиента Redis входа заводит запуск приложения, закрывает
+    остановка. Адрес Redis теста — с именем клиента; после запуска `PING` клиента приложения — на
+    настоящем Redis одно соединение с этим именем, не позже 2 с после остановки — ни одного. Без
+    `aclose()` в lifespan соединение живёт до конца процесса — тест красный."""
+    name = f"ai-geo-audit-login-test-{redistools.session_db()}"
+    named = urlunsplit(urlsplit(redis_url)._replace(query=f"client_name={name}"))
+    probes.use_database(monkeypatch, dbtools.own_url(), redis=named)
+    app = probes.build()
+    async with app.router.lifespan_context(app):
+        pong = await app.state.login_redis.ping()
+        before = login_connections(name, lambda count: count == 1)
+    after = login_connections(name, lambda count: count == 0)
+    assert (pong, before, after) == (True, 1, 0)
+
+
 PASS = {"X-Access-Token": probes.PASS}
 CONSOLES = ("/api/docs", "/api/redoc")
 REDIRECTS = ("/api/docs/oauth2-redirect", "/docs/oauth2-redirect")
-OPEN_IN_DEVELOPMENT = ["/api/docs", "/api/health", "/api/openapi.json", "/api/redoc"]
-#: Пути схемы `create_app()` (A51, правило списков): список Ч3.9а, маршруты сеанса Ч1.9а и
-#: здоровье.
+OPEN_IN_DEVELOPMENT = [
+    "/api/auth/login",
+    "/api/docs",
+    "/api/health",
+    "/api/openapi.json",
+    "/api/redoc",
+]
+#: Пути схемы `create_app()` (A51, правило списков): список Ч3.9а, сеанс Ч1.9а, вход и смена
+#: пароля Ч1.9б, здоровье.
 SCHEMA_PATHS = [
     "/api/audits",
+    "/api/auth/login",
     "/api/auth/logout",
     "/api/auth/me",
+    "/api/auth/password",
     "/api/auth/renew",
     "/api/health",
 ]
@@ -425,13 +465,13 @@ async def test_a51_schema_and_consoles_are_open_in_development(
     monkeypatch: pytest.MonkeyPatch, app_module: ModuleType, env: str
 ) -> None:
     """A51: `APP_ENV=dev` и `test`, `create_app()`; без пропуска схема — 200 `application/json`, в
-    `paths` ровно `/api/audits`, `/api/auth/logout`, `/api/auth/me`, `/api/auth/renew` и
-    `/api/health`, схема входа одна — `apiKey` заголовка `X-Access-Token`; консоли — 200
-    `text/html`, обе ссылаются на `/api/openapi.json`, слова `oauth2RedirectUrl` нет. Оба пути
-    oauth2-redirect — 403 `signed-out` без пропуска и 404 `not-found` с ним;
-    `swagger_ui_oauth2_redirect_url` — `None` (проба 10). У приложения тестов с закрытой пробой —
-    одна схема входа, `apiKey` заголовка `X-Access-Token` (проба 11). Список открытых — ровно
-    здоровье, схема и две консоли, у каждого — причина."""
+    `paths` ровно `/api/audits`, `/api/auth/login`, `/api/auth/logout`, `/api/auth/me`,
+    `/api/auth/password`, `/api/auth/renew` и `/api/health`, схема входа одна — `apiKey` заголовка
+    `X-Access-Token`; консоли — 200 `text/html`, обе ссылаются на `/api/openapi.json`, слова
+    `oauth2RedirectUrl` нет. Оба пути oauth2-redirect — 403 `signed-out` без пропуска и 404
+    `not-found` с ним; `swagger_ui_oauth2_redirect_url` — `None` (проба 10). У приложения тестов с
+    закрытой пробой — одна схема входа, `apiKey` заголовка `X-Access-Token` (проба 11). Список
+    открытых — ровно здоровье, вход (Ч1.9б), схема и две консоли, у каждого — причина."""
     monkeypatch.setenv("APP_ENV", env)
     fresh_config(monkeypatch)
     app = app_module.create_app(visitor_for=probes.known_pass)
@@ -468,7 +508,7 @@ async def test_a51_no_schema_or_console_in_production(
     """A51: `APP_ENV=prod`, настройки боя заданы, как в A32: восемь путей схемы и консолей — без
     пропуска 403 `signed-out`, с пропуском 404 `not-found`: в бою схемы и консоли нет. У
     приложения `openapi_url`, `docs_url`, `redoc_url` и `swagger_ui_oauth2_redirect_url` —
-    `None`; список открытых — одно `/api/health`."""
+    `None`; список открытых — `/api/health` и вход `/api/auth/login` (Ч1.9б)."""
     probes.prod_settings(monkeypatch, tmp_path)
     app = app_module.create_app(visitor_for=probes.known_pass)
     async with probes.client(app) as http:
@@ -477,4 +517,4 @@ async def test_a51_no_schema_or_console_in_production(
     assert (refused(bare, "signed-out"), refused(passed, "not-found")) == ([], [])
     urls = (app.openapi_url, app.docs_url, app.redoc_url, app.swagger_ui_oauth2_redirect_url)
     assert urls == (None, None, None, None)
-    assert list(app.state.open_paths) == ["/api/health"]
+    assert list(app.state.open_paths) == ["/api/health", "/api/auth/login"]

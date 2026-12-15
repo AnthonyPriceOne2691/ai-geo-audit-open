@@ -20,11 +20,16 @@ import redis_fakes
 import redistools
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from ai_geo_audit.api import contract, health
 from ai_geo_audit.logs import setup as log_setup
 
 UNAVAILABLE = probes.sample("unavailable")
+#: Виды входа (Ч1.9б): ответ — из приложения в области запуска, с базой и Redis теста.
+LOGIN_KINDS = ("bad-credentials", "too-many-attempts")
+#: Неверный пароль входа почтой без учётки.
+WRONG = "wrong-guess-7f3a9c"
 
 
 @dataclass
@@ -361,20 +366,53 @@ def test_a43_kinds_in_code_are_exactly_the_samples() -> None:
     assert set(contract.KINDS) == ids
 
 
-@pytest.mark.parametrize("kind", [s["id"] for s in probes.SAMPLES["samples"]])
+@pytest.mark.parametrize(
+    "kind", [s["id"] for s in probes.SAMPLES["samples"] if s["id"] not in LOGIN_KINDS]
+)
 async def test_a43_every_answer_is_its_sample(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
     """A43, A58: по каждому образцу — запрос из его `when`; ответ равен образцу: код, заголовки
     договора (и `retry-after` у `busy`), тело. У `internal` — номер по `header_patterns` и
     `detail_pattern`, номер в `detail` равен `x-request-id`; у `invalid` ключи записей `errors` —
-    ровно `errors_item_keys`."""
+    ровно `errors_item_keys`. Виды входа — следующим тестом."""
+    is_its_sample(kind, await answer(kind, monkeypatch))
+
+
+async def login_answer(kind: str) -> httpx.Response:
+    """Неверный вход почтой без учётки: один — `bad-credentials`, одиннадцатый — 429."""
+    app = probes.build()
+    body = {"email": "nobody@example.test", "password": WRONG}
+    async with app.router.lifespan_context(app), probes.client(app) as http:
+        for _ in range(10 if kind == "too-many-attempts" else 0):
+            await http.post("/api/auth/login", json=body)
+        return await http.post("/api/auth/login", json=body)
+
+
+@pytest.mark.parametrize("kind", LOGIN_KINDS)
+async def test_a43_login_answers_are_their_samples(
+    monkeypatch: pytest.MonkeyPatch, committed: AsyncEngine, redis_url: str, kind: str
+) -> None:
+    """A43, A672: виды входа Ч1.9б — запрос из `when` образца в области запуска приложения (клиент
+    Redis входа заводит запуск); ответ равен образцу, `retry-after` у 429 — по `header_patterns`."""
+    probes.use_database(monkeypatch, dbtools.own_url())
+    is_its_sample(kind, await login_answer(kind))
+
+
+def is_its_sample(kind: str, response: httpx.Response) -> None:
+    """Ответ равен образцу `kind`: код, заголовки договора, тело; заголовки из `header_patterns`
+    — шаблоном, номер `internal` в `detail` — равен `x-request-id`."""
     sample = probes.sample(kind)
-    response = await answer(kind, monkeypatch)
-    headers = {k: response.headers[k] for k in CONTRACT_HEADERS if k in response.headers}
+    patterns = sample.get("header_patterns", {})
+    headers = {
+        k: response.headers[k]
+        for k in CONTRACT_HEADERS
+        if k in response.headers and k not in patterns
+    }
     assert (response.status_code, headers) == (sample["status"], sample["headers"])
+    for name, pattern in patterns.items():
+        assert re.fullmatch(pattern, response.headers.get(name, "")), (name, response.headers)
     body = response.json()
     if kind == "internal":
         number = response.headers["x-request-id"]
-        assert re.fullmatch(sample["header_patterns"]["x-request-id"], number)
         found = re.fullmatch(sample["detail_pattern"], body["detail"])
         assert found and found.group(1) == number
         assert {**body, "detail": sample["body"]["detail"]} == sample["body"]

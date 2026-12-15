@@ -18,10 +18,14 @@ from ai_geo_audit.config.domains import (
     StorageSettings,
     WorkerSettings,
 )
+from ai_geo_audit.config.login import LoginSettings
 
 app = AppSettings()
 storage = StorageSettings()
 access = AccessSettings()
+#: Настройки входа — `sign_in`, а не `login`: имя `login` у пакета — его модуль `config/login.py`,
+#: и экземпляр с тем же именем подменил бы модуль у `import ai_geo_audit.config.login as …`.
+sign_in = LoginSettings()
 keys = KeySettings()
 logs = LogSettings()
 api = ApiSettings()
@@ -34,6 +38,7 @@ DOMAINS: tuple[type[Settings], ...] = (
     AppSettings,
     StorageSettings,
     AccessSettings,
+    LoginSettings,
     KeySettings,
     LogSettings,
     ApiSettings,
@@ -59,6 +64,7 @@ __all__ = [
     "CrawlSettings",
     "KeySettings",
     "LogSettings",
+    "LoginSettings",
     "NotSetError",
     "Settings",
     "StorageSettings",
@@ -73,6 +79,7 @@ __all__ = [
     "keys",
     "logs",
     "need",
+    "sign_in",
     "storage",
     "worker",
 ]

@@ -30,3 +30,33 @@ class NoRightError(AccessRefusal):
     """Учётке это действие не положено; права — Ч1.7в."""
 
     kind = "permission"
+
+
+class LoginRefused(AccessRefusal):
+    """Отказ входа одними словами на любую причину: неверный пароль, учётки нет, отключена,
+    разовый пароль истёк, закрыта до сброса; причина — только в записи журнала (Ч1.8б)."""
+
+    kind = "bad-credentials"
+
+    def __init__(self) -> None:
+        super().__init__("Неверная почта или пароль")
+
+
+class TooManyAttempts(AccessRefusal):
+    """Окно попыток переполнено: пароль не сверялся; `pause` — секунд до конца самого долгого из
+    переполненных окон, не меньше 1 (Ч1.8б)."""
+
+    kind = "too-many-attempts"
+
+    def __init__(self, pause: int) -> None:
+        super().__init__("Слишком много попыток входа — попробуйте позже")
+        self.pause = pause
+
+
+class LoginUnavailable(AccessRefusal):
+    """Redis не ответил: вход закрыт, а не открыт без предела; пароль не сверялся (Ч1.8б)."""
+
+    kind = "unavailable"
+
+    def __init__(self) -> None:
+        super().__init__("Вход временно недоступен")

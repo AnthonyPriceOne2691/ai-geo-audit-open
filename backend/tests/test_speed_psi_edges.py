@@ -155,6 +155,44 @@ async def test_details_without_reason_are_skipped(google: Google) -> None:
     assert bare(await measured()) == failed(Kind.API, "[1]", retry=False)
 
 
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "API_KEY_IP_ADDRESS_BLOCKED",
+        "API_KEY_SERVICE_BLOCKED",
+        "API_KEY_HTTP_REFERRER_BLOCKED",
+        "API_KEY_ANDROID_APP_BLOCKED",
+        "API_KEY_IOS_APP_BLOCKED",
+    ],
+)
+async def test_restricted_key_stops_the_stage(google: Google, reason: str) -> None:
+    """Ключ с ограничением — по адресу, сервису, сайту, приложению — отказ ключа со стопом, как
+    негодный: слова свои, адреса сервера из текста Google в причине нет."""
+    message = "The provided API key has an IP address restriction: 192.0.2.10"
+    google.serve(refused(403, google_error(403, "PERMISSION_DENIED", message, reason)))
+    read = bare(await measured())
+    assert read == failed(Kind.KEY, "ключ PageSpeed не принят Google", retry=False, stop=True)
+
+
+async def test_long_list_and_dict_are_cleaned_in_place(google: Google) -> None:
+    """Длинный список и словарь в ответе: ключ и снимки — метками на своих местах, прочее — как
+    пришло, порядок полей прежний; вложенное в них вычищено тоже."""
+    shot, size = "data:image/jpeg;base64,AAAA", 3000
+    data = answer_l()
+    data["rows"] = [[n, f"{n} {K}", shot, {"deep": K}][n % 4] for n in range(size)]
+    data["named"] = {f"f{n}": [n, f"{n} {K}", shot, [K, n]][n % 4] for n in range(size)}
+    google.serve(ok(data))
+    copy = (await measured()).copy
+    assert copy is not None
+    saved = json.loads(gzip.decompress(copy))
+    assert saved["rows"] == [
+        [n, f"{n} ключ", "снимок снят", {"deep": "ключ"}][n % 4] for n in range(size)
+    ]
+    assert list(saved["named"].items()) == [
+        (f"f{n}", [n, f"{n} ключ", "снимок снят", ["ключ", n]][n % 4]) for n in range(size)
+    ]
+
+
 @pytest.mark.parametrize(("code", "retry"), [("PROTOCOL_TIMEOUT", True), ("NO_ERROR", None)])
 async def test_runtime_codes(google: Google, code: str, retry: bool | None) -> None:
     """`PROTOCOL_TIMEOUT` — повтор; `NO_ERROR` — удача, замер «измерена»; у ответа 200 с ошибкой

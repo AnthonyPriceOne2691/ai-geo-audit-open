@@ -1,0 +1,440 @@
+"""A1800–A1809: самопроверка Python по одной порче — прогонщик `scripts/mutation_recheck.py`.
+
+Дерево `mutants/` подставное: порчи — ветки функции по `MUTANT_UNDER_TEST`, как трамплин mutmut,
+статистика — `mutmut-stats.json` теста, тесты пишут журнал прогона. `py_recheck` гейта — с
+подставными mutmut и прогонщиком. Базы нет: правило копий A281 судит настоящий `mutation_db.py`
+под подставным conftest, у которого подменён только ввод-вывод базы.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import envguard
+import pytest
+
+RUNNER = envguard.ROOT / "scripts" / "mutation_recheck.py"
+LINT = envguard.ROOT / "scripts" / "lint"
+HERE = Path(__file__).resolve().parent
+FN = "pkg.calc.x_add"
+KILLED, ALIVE, LOOP = (f"{FN}__mutmut_{n}" for n in (1, 2, 3))
+T = "tests/test_calc.py::"
+
+CALC = """import os
+import time
+
+
+def x_add(a):
+    mode = os.environ.get("MUTANT_UNDER_TEST", "")
+    if mode == "fail":
+        raise RuntimeError("mutmut: fail")
+    if mode == "pkg.calc.x_add__mutmut_1":
+        return a + 2
+    if mode == "pkg.calc.x_add__mutmut_3":
+        while True:
+            time.sleep(0.05)
+    return a + 1
+"""
+
+TESTS = """import os
+import resource
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from pkg.calc import x_add
+
+FLAG = []
+if os.environ.get("SPAWN_THREAD"):
+    threading.Thread(target=time.sleep, args=(30,), name="проба-поток", daemon=True).start()
+
+
+def log(name):
+    with open(os.environ["RUN_LOG"], "a", encoding="utf-8") as out:
+        out.write(name + "\\t" + os.environ.get("MUTANT_UNDER_TEST", "-") + "\\n")
+
+
+@pytest.fixture
+def one():
+    assert x_add(0) == 1
+    return 1
+
+
+def test_add():
+    log("test_add")
+    assert x_add(1) == 2
+
+
+def test_slow():
+    log("test_slow")
+    assert x_add(2) == 3
+
+
+def test_swallow():
+    log("test_swallow")
+    try:
+        x_add(1)
+    except Exception:
+        pass
+
+
+def test_broken():
+    log("test_broken")
+    x_add(1)
+    raise AssertionError("падает и без порчи")
+
+
+def test_set():
+    log("test_set")
+    x_add(1)
+    FLAG.append(1)
+
+
+def test_needs_clean():
+    log("test_needs_clean")
+    x_add(1)
+    assert not FLAG, "сосед оставил состояние"
+
+
+def test_fixture(one):
+    log("test_fixture")
+    assert one == 1
+
+
+def test_limit():
+    log("test_limit")
+    Path(os.environ["LIMIT_LOG"]).write_text(str(resource.getrlimit(resource.RLIMIT_CPU)[0]))
+    assert x_add(1) == 2
+"""
+
+#: Подставной conftest базы: настоящий `mutation_db.py` (правило A281 — кто строит шаблон, копия на
+#: сессию, уборка в главном процессе), `dbtools` — заглушка, ввод-вывод базы — журнал событий.
+CONFTEST_DB = """import hashlib
+import json
+import os
+import sys
+import types
+from pathlib import Path
+
+LOG = Path(os.environ["DB_LOG"])
+RUN = Path(os.environ["DB_RUN"])
+stub = types.ModuleType("dbtools")
+stub.PREFIX = "audit_test_"
+stub.ROOT = stub.BACKEND = RUN
+stub.ACTIVE = []
+stub.named = lambda key: "audit_test_" + hashlib.sha256(key.encode()).hexdigest()[:10]
+sys.modules["dbtools"] = stub
+sys.path.insert(0, os.environ["DB_TESTS"])
+import mutation_db  # noqa: E402
+
+
+def note(*event):
+    with LOG.open("a", encoding="utf-8") as out:
+        out.write(json.dumps([os.getpid(), *event]) + "\\n")
+
+
+async def build_template(root=RUN):
+    note("build", mutation_db.phase())
+
+
+async def clone(root=RUN, pid=None):
+    note("clone", mutation_db.phase())
+    if os.environ["DB_BROKEN"] and mutation_db.phase() == os.environ["DB_BROKEN"]:
+        raise RuntimeError("проба: копия не создана")
+    return "audit_test_copy"
+
+
+async def drop(name, root=RUN, pid=None):
+    note("drop", mutation_db.phase())
+
+
+async def sweep(root=RUN):
+    note("sweep")
+    return []
+
+
+async def remains(root=RUN):
+    return 0, False
+
+
+mutation_db.build_template, mutation_db.clone, mutation_db.drop = build_template, clone, drop
+mutation_db.sweep, mutation_db.remains = sweep, remains
+
+
+def pytest_sessionstart(session):
+    mutation_db.session_start(run_dir=RUN)
+
+
+def pytest_unconfigure(config):
+    mutation_db.session_end(run_dir=RUN)
+"""
+
+
+def tree(where: Path, stats: dict[str, list[tuple[str, float]]], mutmut: str = "") -> Path:
+    """Каталог прогона mutmut: `pyproject.toml` с `[tool.mutmut]` и `mutants/` с порчами, тестами
+    и статистикой; тесты функции — имена тестов и их длительности."""
+    package = where / "mutants" / "src" / "pkg"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "calc.py").write_text(CALC, encoding="utf-8")
+    tests = where / "mutants" / "tests"
+    tests.mkdir()
+    (tests / "test_calc.py").write_text(TESTS, encoding="utf-8")
+    data = {
+        "tests_by_mangled_function_name": {
+            key: [T + name for name, _ in found] for key, found in stats.items()
+        },
+        "duration_by_test": {T + name: s for found in stats.values() for name, s in found},
+        "stats_time": 1.0,
+    }
+    (where / "mutants" / "mutmut-stats.json").write_text(json.dumps(data), encoding="utf-8")
+    config = f'[tool.mutmut]\nsource_paths = ["src"]\n{mutmut}'
+    (where / "pyproject.toml").write_text(config, encoding="utf-8")
+    return where
+
+
+def recheck(
+    where: Path, *names: str, **env: str
+) -> tuple[int, list[tuple[str, str]], list[tuple[str, str]], str]:
+    """Прогонщик из каталога прогона: код, исходы «статус, имя», журнал тестов «тест, порча»."""
+    seen, log = where / "seen.tsv", where / "run.log"
+    environ = {key: value for key, value in os.environ.items() if key != "MUTANT_UNDER_TEST"}
+    environ |= {"RUN_LOG": str(log), "PYTHONDONTWRITEBYTECODE": "1", **env}
+    done = subprocess.run(
+        [sys.executable, str(RUNNER), str(seen), *names],
+        cwd=where,
+        env=environ,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    pairs = [line.split("\t", 1) for line in read(seen).splitlines()]
+    runs = [line.split("\t", 1) for line in read(log).splitlines()]
+    out = done.stdout + done.stderr
+    return done.returncode, [(a, b) for a, b in pairs], [(a, b) for a, b in runs], out
+
+
+def read(path: Path) -> str:
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+
+def test_a1800_killed_mutant_with_a_clean_guard_is_killed(tmp_path: Path) -> None:
+    """A1800: порча роняет тест, тот же тест без порчи проходит — `killed`, код 0."""
+    code, seen, runs, out = recheck(tree(tmp_path, {FN: [("test_add", 0.01)]}), KILLED)
+    assert (code, seen) == (0, [("killed", KILLED)]), out
+    assert runs[-2:] == [("test_add", KILLED), ("test_add", "")], out
+
+
+def test_a1801_living_mutant_is_survived(tmp_path: Path) -> None:
+    """A1801: под порчей тесты проходят — `survived`, суд скажет «ПРИБОР ВРЁТ»."""
+    code, seen, _, out = recheck(tree(tmp_path, {FN: [("test_add", 0.01)]}), ALIVE)
+    assert (code, seen) == (0, [("survived", ALIVE)]), out
+
+
+def test_a1802_failed_clean_guard_is_not_a_kill(tmp_path: Path) -> None:
+    """A1802: убивший тест падает и без порчи — статус стража, не `killed`."""
+    code, seen, _, out = recheck(tree(tmp_path, {FN: [("test_broken", 0.01)]}), KILLED)
+    assert code == 0, out
+    assert [(status.startswith("страж чистоты"), name) for status, name in seen] == [
+        (True, KILLED)
+    ], out
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["no-key", "empty-list"])
+def test_a1803_function_without_tests_in_stats(tmp_path: Path, listed: bool) -> None:
+    """A1803: функции порчи нет в статистике или её список пуст — свой статус, прочие порчи идут."""
+    stats = {FN: [("test_add", 0.01)]} | ({"pkg.calc.x_gone": []} if listed else {})
+    gone = "pkg.calc.x_gone__mutmut_1"
+    code, seen, _, out = recheck(tree(tmp_path, stats), KILLED, gone)
+    assert (code, seen) == (0, [("killed", KILLED), ("тестов нет в статистике", gone)]), out
+
+
+def test_a1804_link_guard_that_passes_proves_nothing(tmp_path: Path) -> None:
+    """A1804: при `fail` тест глотает исключение и проходит — код ≠ 0, порчи не гоняются."""
+    code, seen, runs, out = recheck(tree(tmp_path, {FN: [("test_swallow", 0.01)]}), KILLED)
+    assert (code != 0, seen, [mutant for _, mutant in runs]) == (True, [], ["fail"]), out
+    assert ("страж связи" in out, "не доказала ничего" in out) == (True, True), out
+
+
+@pytest.mark.parametrize("names", [(), ("pkg.calc.x_gone__mutmut_1",)], ids=["empty", "no-tests"])
+def test_a1805_empty_choice_proves_nothing(tmp_path: Path, names: tuple[str, ...]) -> None:
+    """A1805: выборка пуста или ни у одной порчи нет тестов — код ≠ 0, тесты не гоняются."""
+    code, _, runs, out = recheck(tree(tmp_path, {FN: [("test_add", 0.01)]}), *names)
+    assert (code != 0, runs, "не доказала ничего" in out) == (True, [], True), out
+
+
+def test_a1806_looping_mutant_meets_the_wall_limit(tmp_path: Path) -> None:
+    """A1806: порча зацикливает тест сном — предел CPU не сработает, срок стены `(Σ + c) × m` = 1 с
+    снимает ребёнка, статус `timeout`."""
+    where = tree(tmp_path, {FN: [("test_add", 0.0)]}, "timeout_multiplier = 1.0\n")
+    code, seen, _, out = recheck(where, LOOP)
+    assert (code, seen) == (0, [("timeout", LOOP)]), out
+
+
+def test_a1806_child_runs_under_the_cpu_limit_of_mutmut(tmp_path: Path) -> None:
+    """A1806: у ребёнка предел CPU — `ceil((Σ + c) × m × 2)` с по умолчаниям mutmut (15 и 1)."""
+    limit = tmp_path / "limit.txt"
+    where = tree(tmp_path, {FN: [("test_limit", 0.01)]})
+    code, seen, _, out = recheck(where, KILLED, LIMIT_LOG=str(limit))
+    assert (code, seen) == (0, [("killed", KILLED)]), out
+    assert 31 <= int(read(limit)) <= 33, read(limit)
+
+
+def test_a1807_fast_tests_first_and_the_guard_reruns_the_same_order(tmp_path: Path) -> None:
+    """A1807: тесты функции — быстрые первыми; `-x` останавливает на первом упавшем; страж чистоты
+    гонит тот же порядок до него без порчи."""
+    stats = {FN: [("test_slow", 0.5), ("test_add", 0.01)]}
+    code, seen, runs, out = recheck(tree(tmp_path, stats), KILLED)
+    assert (code, seen) == (0, [("killed", KILLED)]), out
+    assert runs[1:] == [("test_add", KILLED), ("test_add", "")], out
+
+
+def test_a1807_failure_in_fixture_setup_is_judged_by_the_guard(tmp_path: Path) -> None:
+    """A1807: порча роняет фикстуру в setup — тот же тест без порчи проходит, `killed`."""
+    code, seen, _, out = recheck(tree(tmp_path, {FN: [("test_fixture", 0.01)]}), KILLED)
+    assert (code, seen) == (0, [("killed", KILLED)]), out
+
+
+def test_a1807_failure_left_by_a_neighbour_is_not_a_kill(tmp_path: Path) -> None:
+    """A1807, L151: тест падает только после соседа — страж в том же порядке падает тоже."""
+    stats = {FN: [("test_set", 0.01), ("test_needs_clean", 0.02)]}
+    code, seen, _, out = recheck(tree(tmp_path, stats), ALIVE)
+    assert code == 0, out
+    assert [(status.startswith("страж чистоты"), name) for status, name in seen] == [
+        (True, ALIVE)
+    ], out
+
+
+def test_code_run_at_import_is_loaded_without_a_mutant(tmp_path: Path) -> None:
+    """К5, К6: функцию выборки зовёт импорт модуля, как `audit = AuditSettings()` конфига. Первая
+    сессия родителя — сбор тестов без порчи, как у mutmut: `fail` роняет тест, а не импорт."""
+    where = tree(tmp_path, {FN: [("test_add", 0.01)]})
+    with (where / "mutants" / "src" / "pkg" / "calc.py").open("a", encoding="utf-8") as module:
+        module.write("\n\nREADY = x_add(1)\n")
+    code, seen, runs, out = recheck(where, KILLED)
+    assert (code, seen) == (0, [("killed", KILLED)]), out
+    assert [mutant for _, mutant in runs] == ["fail", KILLED, ""], out
+
+
+def test_failed_collection_is_not_an_empty_choice(tmp_path: Path) -> None:
+    """К5: файл тестов не собирается и без порчи — свой код 4 и свои слова, не «не доказала ничего»
+    пустой выборки; тесты не гоняются."""
+    where = tree(tmp_path, {FN: [("test_add", 0.01)]})
+    (where / "mutants" / "tests" / "test_calc.py").write_text("import pkg.gone\n", encoding="utf-8")
+    code, seen, runs, out = recheck(where, KILLED)
+    assert (code, seen, runs) == (4, [], []), out
+    said = ("сбор тестов без порчи не прошёл" in out, "не доказала ничего" in out)
+    assert said == (True, False), out
+
+
+def test_threads_before_fork_prove_nothing(tmp_path: Path) -> None:
+    """К8: в родителе до `fork` живёт второй поток (его пустил модуль тестов при импорте) — код ≠ 0,
+    порчи не гоняются, поток назван."""
+    where = tree(tmp_path, {FN: [("test_add", 0.01)]})
+    code, seen, runs, out = recheck(where, KILLED, SPAWN_THREAD="1")
+    assert (code != 0, seen, [mutant for _, mutant in runs]) == (True, [], ["fail"]), out
+    assert ("проба-поток" in out, "не доказала ничего" in out) == (True, True), out
+
+
+#: Подделка mutmut для `py_recheck`: `results` — две убитые порчи, `run` — метка `RAN`.
+FAKE_MUTMUT = """#!/usr/bin/env bash
+case "$1" in
+  results) printf '    pkg.x_f__mutmut_1: killed\\n    pkg.x_g__mutmut_1: killed\\n' ;;
+  run) : > "$RAN" ;;
+esac
+"""
+#: Подделка python venv: прогонщик — путь в `CALLED`, исходы `SEEN` в файл, метка базы, код.
+FAKE_PYTHON = """#!/usr/bin/env bash
+echo "$1" > "$CALLED"
+printf "$SEEN" "$3" "$4" > "$2"
+[[ -z "${MARK:-}" ]] || { mkdir -p "$MARK"; echo "копия базы не создана: проба" > "$MARK/$3.txt"; }
+exit "${CODE:-0}"
+"""
+
+
+def block(start: str, part: str) -> str:
+    """Кусок части гейта от строки `start` до закрывающей скобки функции."""
+    text = (LINT / part).read_text(encoding="utf-8")
+    begin = text.index(start)
+    return text[begin : text.index("\n}\n", begin) + 3]
+
+
+@pytest.mark.parametrize(
+    ("seen", "code", "marked", "said"),
+    [
+        ("killed\\t%s\\nkilled\\t%s\\n", "0", False, "2 убитых перепрогнаны последовательно"),
+        ("killed\\t%s\\nsurvived\\t%s\\n", "0", False, "ПРИБОР ВРЁТ"),
+        ("killed\\t%s\\nkilled\\t%s\\n", "124", False, "не уложилась"),
+        ("killed\\t%s\\nkilled\\t%s\\n", "0", True, "копия базы не создана: проба"),
+    ],
+    ids=["killed", "alive", "timeout", "mark"],
+)
+def test_a1808_py_recheck_runs_the_runner_not_mutmut_run(
+    tmp_path: Path, seen: str, code: str, marked: bool, said: str
+) -> None:
+    """A1808: `py_recheck` гонит выборку прогонщиком, а не `mutmut run`; исходы — в суд «Суда
+    самопроверки», код 124 — «не уложилась», метка базы — «не просудил» (`db_marks`)."""
+    for name, body in (("mutmut", FAKE_MUTMUT), ("python", FAKE_PYTHON)):
+        (tmp_path / name).write_text(body, encoding="utf-8")
+        (tmp_path / name).chmod(0o755)
+    runs = tmp_path / "mutants" / "db-copies"
+    head = f'. "{LINT / "mutation_shard.sh"}"; yellow= reset= red=; RECHECK=10; RECHECK_SEC=120\n'
+    head += f'MUTMUT="{tmp_path / "mutmut"}"; REPO_ROOT="{tmp_path}"; MUT_CWD=.\n'
+    head += f'out="{tmp_path / "out"}"; killed=2; MUTATION_WORKERS=4; TIMEOUT_BIN=\n'
+    head += f'db_run="{runs}"; export RAN="{tmp_path / "ran"}" CALLED="{tmp_path / "called"}"\n'
+    head += f'export SEEN="{seen}" CODE={code}\n'
+    head += f'export MARK="{runs / "failed"}"\n' if marked else ""
+    head += 'not_judged() { echo "не просудил"; exit 7; }\n'
+    script = head + block("db_marks() {", "mutation_py.sh")
+    script += block("py_recheck() {", "mutation_verdict.sh") + "py_recheck\n"
+    done = subprocess.run(
+        ["bash", "-c", script], capture_output=True, text=True, timeout=30, check=False
+    )
+    out = done.stdout + done.stderr
+    assert (said in out, (tmp_path / "ran").exists()) == (True, False), out
+    assert read(tmp_path / "called").strip() == f"{tmp_path}/scripts/mutation_recheck.py", out
+
+
+def events(log: Path) -> list[tuple[int, str, str]]:
+    rows = [json.loads(line) for line in read(log).splitlines()]
+    return [(row[0], row[1], row[2] if len(row) > 2 else "") for row in rows]
+
+
+@pytest.mark.parametrize("broken", ["", KILLED], ids=["copies", "broken-copy"])
+def test_a1809_one_template_in_the_parent_and_a_copy_per_session(
+    tmp_path: Path, broken: str
+) -> None:
+    """A1809: шаблон строит один раз родитель — первой сессией, сбором тестов без порчи; копия — на
+    каждую сессию, снос — в своей; уборка — в родителе на выходе, `report.txt` есть. Сбой копии у
+    порчи — метка с её именем и не `killed`."""
+    where = tree(tmp_path, {FN: [("test_add", 0.01)]})
+    (where / "mutants" / "tests" / "conftest.py").write_text(CONFTEST_DB, encoding="utf-8")
+    run, log = tmp_path / "db-run", tmp_path / "db.log"
+    env = {"DB_LOG": str(log), "DB_RUN": str(run), "DB_TESTS": str(HERE), "DB_BROKEN": broken}
+    code, seen, _, out = recheck(where, KILLED, ALIVE, **env)
+    rows = events(log)
+    parent = rows[0][0]
+    assert code == 0, out
+    assert [row for row in rows if row[1] in {"build", "sweep"}] == [
+        (parent, "build", "list_all_tests"),
+        (parent, "sweep", ""),
+    ], rows
+    sessions = [(pid == parent, label) for pid, event, label in rows if event == "clone"]
+    mine = [(True, "list_all_tests"), (True, "fail")]
+    if broken:
+        assert sessions == [*mine, (False, KILLED), (False, ALIVE)], rows
+        assert seen[0][0] != "killed", seen
+        assert read(run / "failed" / f"{KILLED}.txt").startswith("копия базы не создана"), out
+    else:
+        assert sessions == [*mine, (False, KILLED), (False, ""), (False, ALIVE)], rows
+        assert seen == [("killed", KILLED), ("survived", ALIVE)], out
+    drops = [label for _, event, label in rows if event == "drop"]
+    assert drops == [label for _, label in sessions if not broken or label != broken], rows
+    assert read(run / "report.txt").startswith("базы гейта:"), out

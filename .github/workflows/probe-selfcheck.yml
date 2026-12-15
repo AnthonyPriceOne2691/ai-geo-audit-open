@@ -1,7 +1,8 @@
 name: probe-selfcheck
 
-# Проба, не сливается: замер самопроверки порч доли 2 запроса №7 (Python; прогон 49382253973 —
-# самопроверка не уложилась в 240 с). Потолок самопроверки 1200 с — только на замер; остальное —
+# Проба, не сливается: замер самопроверки порч доли 2 запроса №7 (Python) прогонщиком по одной
+# порче (`scripts/mutation_recheck.py`, ветка ci-recheck-per-mutant). Прежний перепрогон
+# `mutmut run` шёл 624,8 с (прогон 49507904266). Потолок 1200 с — только на замер; остальное —
 # как у джобы `mutation-shard` в quality.yml (у пробы quality.yml снят, чтобы шла одна джоба).
 on:
   pull_request:
@@ -88,9 +89,11 @@ jobs:
           f=backend/mutants/db-copies/copies.tsv
           if [ ! -f "$f" ]; then echo "нет $f"; exit 0; fi
           echo "строк журнала: $(wc -l < "$f")"
-          echo "== сессии по порядку конца (секунды, метка); метка пустая — clean tests"
+          echo "== сессии по порядку конца (секунды, метка); метка пустая — прогон без порчи"
           awk -F'\t' '$2 == "start" { t[$3] = $1; l[$3] = $4 }
-            $2 == "end" && ($3 in t) { printf "%s\t%8.1f\t%s\n", $1, $1 - t[$3], (l[$3] == "" ? "(clean tests)" : l[$3]); delete t[$3] }
-            END { for (k in t) printf "%s\tнезакрыта\t%s\n", t[k], (l[k] == "" ? "(clean tests)" : l[k]) }' "$f" | tail -40
+            $2 == "end" && ($3 in t) { printf "%s\t%8.1f\t%s\n", $1, $1 - t[$3], (l[$3] == "" ? "(без порчи)" : l[$3]); delete t[$3] }
+            END { for (k in t) printf "%s\tнезакрыта\t%s\n", t[k], (l[k] == "" ? "(без порчи)" : l[k]) }' "$f" | tail -60
           echo "== хвост журнала"
           tail -60 "$f"
+          echo "== report.txt — уборка баз родителя самопроверки"
+          cat backend/mutants/db-copies/report.txt || echo "нет report.txt"

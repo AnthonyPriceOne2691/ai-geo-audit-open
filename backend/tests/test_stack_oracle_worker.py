@@ -80,10 +80,11 @@ def clock_at(start: float = 100.0) -> SimpleNamespace:
 
 
 class Stack(docker_mod.Docker):
-    """Подставной Docker стека: три копии worker и сервис пробы. Ответ — из модели на часах шага
-    (L344): SIGKILL копии 1 — `restarting` при `Running` true 1 с, затем новая жизнь, регистрация
-    через 3 с и healthy через 21 с; удержание — соединение с 1-й по 6-ю с; задача пробы — шаг за
-    5 с. Незнакомая команда — KeyError (L84). `spoil` — одна поломка."""
+    """Подставной Docker стека: три копии worker (`one` — одна, как в стеке без числа копий) и
+    сервис пробы. Ответ — из модели на часах шага (L344): SIGKILL копии 1 — `restarting` при
+    `Running` true 1 с, затем новая жизнь, регистрация через 3 с и healthy через 21 с; удержание —
+    соединение с 1-й по 6-ю с; задача пробы — шаг за 5 с. Незнакомая команда — KeyError (L84).
+    `spoil` — одна поломка."""
 
     def __init__(self, clock: SimpleNamespace, spoil: dict[str, Any]) -> None:
         super().__init__(mask=[SECRET])
@@ -108,7 +109,8 @@ class Stack(docker_mod.Docker):
         now, at, spoil = self.clock.now, self.at, self.spoil
         match args:
             case ("compose", "ps", "--all", "--quiet", "worker"):
-                return 0, "c3\nc1\nc2\n" * ("no_copies" not in spoil)
+                listed = "c1\n" if "one" in spoil else "c3\nc1\nc2\n"
+                return 0, listed * ("no_copies" not in spoil)
             case ("probe", "ps", "--all", "--quiet", "probe"):
                 return 0, "p1\n" * ("up" in at and "no_probe" not in spoil)
             case ("inspect", *ids):
@@ -116,6 +118,7 @@ class Stack(docker_mod.Docker):
                 return 0, json.dumps([described(cid, self.state(cid), ip) for cid in ids])
             case ("compose", "config", "--no-interpolate", "--format", "json"):
                 replicas = {"deploy": {"replicas": spoil.get("replicas", 3)}}
+                replicas = {"deploy": {}} if "one" in spoil else replicas
                 return 0, json.dumps({"services": {"worker": SERVICE | replicas}})
             case ("compose", "exec", "-T", "redis", "sh", "-c", worker.CLI, "sh", worker.LUA):
                 return 0, "".join(" ".join(reg) + "\n" for reg in self.registrations())
@@ -320,6 +323,78 @@ def test_a513_copies_not_back_after_start_are_red(monkeypatch: pytest.MonkeyPatc
     assert str(red.value) == "worker после start: не 3 healthy за 90 с: " + str(["starting"] * 3)
 
 
+def test_a513_one_copy_killed_by_a512_is_idle_by_the_registration_of_its_life(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A513 при одной копии (стек без числа копий, как в CI): A512 убил её SIGKILL, ключ прежней
+    жизни без `death` ещё жив (`worker_ttl` + 60 с, L331); мягкая остановка берёт ту же копию и
+    судит готовность по регистрации этой жизни, а не по hostname: две жизни — не «живых
+    регистраций 2»."""
+    run = stack(monkeypatch, one=1)
+    assert [step(run) for _, _, step, _ in worker.WORKER_STEPS[2:]] == [
+        "убит pid 7 — дочерний процесс init; перезапуск — running, старт позже выхода; новая "
+        "регистрация через 2.0 с от старта, прежних 1; healthy через 21.0 с от сигнала",
+        f"разовый контейнер с hostname hc1 — код 1: «{worker.NOT_REGISTERED}»",
+        "копия 1 без задачи — «остановлен» за 1.2 с; проба посреди шага 2 — код 0, «остановлен» "
+        "за 4.5 с; счётчики 1 1 1 1; упавших пробных 0; копии снова healthy",
+    ]
+    lives = [reg[0] for reg in run.docker.registrations() if reg[1] == "hc1" and reg[3] == "-"]
+    assert lives == ["rq:worker:c1", "rq:worker:c1-new"]
+
+
+def test_a513_registration_born_before_the_life_start_is_not_counted() -> None:
+    """A513: ключ hostname, рождённый раньше `StartedAt` контейнера, — прежней жизни, не в счёте
+    (L331); рождённый в миг старта и позже — в счёте; рождение не читается или старт неизвестен —
+    ключ в счёте: прежнюю жизнь доказывает только время."""
+    start = compose_mod.parse_time(stamp(60))
+    old, new = ["k1", "h", "idle", "-", stamp(2)], ["k2", "h", "busy", "-", stamp(63)]
+    edge, odd = ["k3", "h", "idle", "-", stamp(60)], ["k4", "h", "idle", "-", "-"]
+    assert worker.state_of([old, new], "h", start) == "busy"
+    assert worker.state_of([old], "h", start) == "живых регистраций 0"
+    assert worker.state_of([old, edge], "h", start) == "idle"
+    assert worker.state_of([old, odd], "h", start) == "idle"
+    assert worker.state_of([new, odd], "h", start) == "живых регистраций 2"
+    assert worker.state_of([old, new], "h", None) == "живых регистраций 2"
+
+
+#: Реестр очереди для красного готовности A513: этой жизни копии `h` (`busy`), прежней жизни
+#: (рождена раньше старта), мёртвая, чужого hostname.
+REGISTRY = [
+    ["rq:worker:k1", "h", "idle", "-", stamp(2)],
+    ["rq:worker:k2", "h", "busy", "-", stamp(63)],
+    ["rq:worker:k0", "h", "idle", stamp(40), stamp(1)],
+    ["rq:worker:o1", "o", "idle", "-", stamp(5)],
+]
+LISTED = (
+    f"rq:worker:k1 h idle - {stamp(2)}; rq:worker:k2 h busy - {stamp(63)}; "
+    f"rq:worker:k0 h idle {stamp(40)} {stamp(1)}; rq:worker:o1 o idle - {stamp(5)}"
+)
+
+
+@pytest.mark.parametrize(
+    ("found", "told"),
+    [
+        (REGISTRY, f"busy; StartedAt {stamp(60)}; регистрации: {LISTED}"),
+        ([], f"живых регистраций 0; StartedAt {stamp(60)}; регистрации: нет"),
+    ],
+    ids=["registry", "empty"],
+)
+def test_a513_idle_red_names_the_life_start_and_every_registration(
+    monkeypatch: pytest.MonkeyPatch, found: list[list[str]], told: str
+) -> None:
+    """A513: регистрация копии не стала idle за срок — красное называет случай, итог правила жизни,
+    `StartedAt` копии, как его дал Docker, и каждую регистрацию последнего опроса реестра: ключ,
+    hostname, state, `death`, `birth` — этой и прежней жизни, мёртвую и чужого hostname; реестр
+    пуст — «нет». Одно число «живых регистраций N» не говорит, чья регистрация лишняя (запрос №1,
+    прогон 49276983714)."""
+    run = stack(monkeypatch)
+    monkeypatch.setattr(worker, "registrations", lambda _run: found)
+    item = {"Config": {"Hostname": "h"}, "State": {"StartedAt": stamp(60)}}
+    with pytest.raises(worker.StepError) as red:
+        worker.idle(run, "копия 1", item)
+    assert str(red.value) == f"копия 1: регистрация не idle за 30 с: {told}"
+
+
 def test_a512_wait_polls_until_done_and_names_the_case_at_the_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -371,9 +446,9 @@ def test_a512_live_registrations_of_a_host_and_new_ones_after_the_snapshot() -> 
     old, dead, new = ["k1", "h", "idle", "-", "b"], ["k0", "h", "idle", "death", "b"], ["k3", "h"]
     new += ["busy", "-", "b"]
     assert worker.own([old, dead, ["k2", "x", "busy", "-", "b"]], "h") == [old]
-    assert worker.state_of([old, dead], "h") == "idle"
-    assert worker.state_of([old, new], "h") == "живых регистраций 2"
-    assert worker.state_of([dead], "h") == "живых регистраций 0"
+    assert worker.state_of([old, dead], "h", None) == "idle"
+    assert worker.state_of([old, new], "h", None) == "живых регистраций 2"
+    assert worker.state_of([dead], "h", None) == "живых регистраций 0"
     assert worker.fresh([old, dead, new], "h", {"k1"}) == [new]
 
 
@@ -411,8 +486,8 @@ def test_a512_find_takes_processes_by_argv_words(
 
 
 def test_a512_registrations_script_reads_the_audits_registry(redis_url: str) -> None:
-    """A512: сценарий Lua читает реестр очереди audits: ключ, hostname, state, `death` или «-»,
-    `birth`; поля нет — «-»; другой реестр не читается."""
+    """A512: сценарий Lua читает реестр очереди audits: ключ, hostname, state, время `death` или
+    «-», `birth`; поля нет — «-»; другой реестр не читается."""
     client = Redis.from_url(redis_url)
     try:
         client.sadd("rq:workers:audits", "rq:worker:a", "rq:worker:b", "rq:worker:gone")
@@ -424,7 +499,7 @@ def test_a512_registrations_script_reads_the_audits_registry(redis_url: str) -> 
         client.close()
     assert found == [
         "rq:worker:a h1 idle - b1",
-        "rq:worker:b h1 - death b2",
+        "rq:worker:b h1 - d b2",
         "rq:worker:gone - - - -",
     ]
     assert worker.CLI.endswith(' EVAL "$1" 1 rq:workers:audits')

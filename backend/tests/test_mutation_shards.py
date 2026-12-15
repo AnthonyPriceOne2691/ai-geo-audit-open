@@ -3,6 +3,7 @@
 Доля выбирает файлы `ts_shard` канона и только считает; порог 60 % судит сумма счёта всех долей;
 доля без счёта — сумма «не судит» с номером доли; доле без файлов — счёт «0 0», сумма не красная.
 mutmut здесь не запускается: доля с файлами проверяется до инструментов, в PATH гейта mutmut нет.
+Доля TS-половины (A890) — с подставным Stryker, порч он не гоняет.
 """
 
 from __future__ import annotations
@@ -93,8 +94,8 @@ def test_a289_each_file_goes_to_exactly_one_shard(count: int) -> None:
     assert (sorted(flat), len(set(flat)), len(empty)) == (files, len(flat), max(0, 4 - count))
 
 
-def make_repo(root: Path, files: tuple[str, ...]) -> Path:
-    """Копия гейта и файлы python в `backend/src`, изменённые после базы `HEAD~1`."""
+def make_repo(root: Path, files: tuple[str, ...], src: str = "backend/src") -> Path:
+    """Копия гейта и файлы в `src` (по умолчанию python), изменённые после базы `HEAD~1`."""
     lint = root / "scripts" / "lint"
     lint.mkdir(parents=True)
     for part in PARTS:
@@ -104,7 +105,7 @@ def make_repo(root: Path, files: tuple[str, ...]) -> Path:
     subprocess.run([*git, "init", "-q"], env=GIT_ENV, check=True)
     for text, message in (("X = 1\n", "база"), ("def f(x):\n    return x + 1\n", "правка")):
         for name in files:
-            path = root / "backend" / "src" / name
+            path = root / src / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
         subprocess.run([*git, "add", "-A"], env=GIT_ENV, check=True)
@@ -140,6 +141,39 @@ def test_a289_python_shard_counts_empty_and_judges_its_files(
     found = written.read_text(encoding="utf-8").strip() if written.exists() else None
     assert (done.returncode, said in out, "только у TS-половины" in out) == (code, True, False), out
     assert found == count
+
+
+@pytest.mark.parametrize(
+    ("shard", "code", "said", "count"),
+    [
+        ("2/4", 0, "доля 2/4 — файлов на неё не пришлось", "0 0"),
+        ("3/4", 0, "доля 3/4 — файлов на неё не пришлось", "0 0"),
+        ("4/4", 0, "доля 4/4 — файлов на неё не пришлось", "0 0"),
+        ("1/4", 1, "отчёт не найден", None),
+    ],
+    ids=["no-files-2", "no-files-3", "no-files-4", "file"],
+)
+def test_a890_ts_shard_counts_empty_and_goes_to_stryker_with_its_file(
+    tmp_path: Path, shard: str, code: int, said: str, count: str | None
+) -> None:
+    """A890: TS-половина в доле — доле, на которую файл не пришёлся, слова деления, счёт «0 0» и
+    выход нулём; доля с файлом идёт к Stryker: подставной молча падает без отчёта — гейт не судит,
+    счёта и слов деления нет."""
+    root = make_repo(tmp_path, ("app.ts",), src="frontend/src")
+    config = {"testRunner": "vitest", "mutate": ["frontend/src/**/*.ts"]}
+    (root / "stryker.config.json").write_text(json.dumps(config), encoding="utf-8")
+    fake = root / "frontend" / "node_modules" / ".bin" / "stryker"
+    fake.parent.mkdir(parents=True)
+    fake.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+    fake.chmod(0o755)
+    folder = root / "counts"
+    env = {"BASE": "HEAD~1", "LINT_PY_SRC": "нет-такого-каталога", "MUTATION_SHARD": shard}
+    done = gate(root / "scripts" / "lint", MUTATION_COUNTS_DIR=str(folder), **env)
+    out = done.stdout + done.stderr
+    written = folder / f"shard-{shard[0]}-of-4.counts"
+    found = written.read_text(encoding="utf-8").strip() if written.exists() else None
+    split = "файлов на неё не пришлось" in out
+    assert (done.returncode, said in out, split, found) == (code, True, code == 0, count), out
 
 
 #: Подделка mutmut: версия, а `run` пишет маски в файл `GLOBS_FILE` — порчи не гоняются.

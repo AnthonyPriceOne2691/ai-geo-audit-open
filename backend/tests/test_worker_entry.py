@@ -7,6 +7,7 @@ import datetime
 import importlib
 import json
 import logging
+import re
 import socket
 import subprocess
 import threading
@@ -28,10 +29,12 @@ from rq.worker import base as rq_base
 
 from ai_geo_audit import config
 from ai_geo_audit.queue.contract import JOB_TIMEOUT_SECONDS, AuditQueue, audit_queue
+from ai_geo_audit.storage import engine as storage_engine
 from ai_geo_audit.worker import service
 from ai_geo_audit.worker.jobs import AuditJob
 
 LISTENING = "воркер: слушаю очередь audits"
+RING_FAILED = "воркер: звонок на старте не прошёл: ConnectionError"
 #: Годный боевой адрес базы для процесса `worker` (роль `audit_app`, пароль длиннее 12 знаков).
 PROD_WORD = "prod-words-123456"
 PROD_DSN = f"postgresql+asyncpg://audit_app:{PROD_WORD}@db:5432/audit"
@@ -167,11 +170,14 @@ def test_worker_does_not_rename_its_process(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def test_a500_run_listens_without_scheduler_and_says_so(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+    redis_url: str,
 ) -> None:
     """A500: `run` отдаёт воркеру клиента rq этого адреса, слушает без планировщика (В6) и пишет
     «воркер: слушаю очередь audits» до работы и «воркер: остановлен» после; имя воркера — в файле
-    имени (A512)."""
+    имени (A512). Redis — база теста, пустая до и после: звонок на старте (Р10) — настоящий."""
     built: list[Redis] = []
     works: list[dict[str, object]] = []
 
@@ -183,7 +189,7 @@ def test_a500_run_listens_without_scheduler_and_says_so(
 
     monkeypatch.setattr(service, "build", lambda connection: built.append(connection) or Worker())
     with caplog.at_level(logging.INFO, logger="ai_geo_audit.worker"):
-        service.run(redistools.current_url(), tmp_path / "name")
+        service.run(redis_url, tmp_path / "name")
     said = [r.getMessage() for r in caplog.records if r.name == "ai_geo_audit.worker"]
     assert said == [LISTENING, "воркер: остановлен"]
     assert works == [{"with_scheduler": False}]
@@ -191,6 +197,57 @@ def test_a500_run_listens_without_scheduler_and_says_so(
     [client] = built
     assert client.connection_pool.connection_kwargs["socket_timeout"] >= 45
     client.close()
+
+
+def test_a515_run_rings_once_before_work_without_the_base(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, redis_url: str
+) -> None:
+    """A515 (3): старт копии — один звонок до `work()`: к вызову работы в очереди одна задача
+    `ring-…`; к базе запросов нет — движков базы старт не строит."""
+    built: list[Redis] = []
+    seen: list[list[str]] = []
+    touched: list[object] = []
+
+    class Worker:
+        name = "проба-имени"
+
+        def work(self, **options: object) -> None:
+            seen.append(audit_queue(built[0]).job_ids)
+
+    monkeypatch.setattr(service, "build", lambda connection: built.append(connection) or Worker())
+    monkeypatch.setattr(storage_engine, "create_async_engine", lambda *a, **k: touched.append(a))
+    service.run(redis_url, tmp_path / "name")
+    [[number]] = seen
+    assert re.fullmatch(r"ring-[0-9a-f]{32}", number), number
+    assert touched == []
+    built[0].close()
+
+
+def test_a_failed_ring_at_start_is_a_log_line_and_the_worker_goes_on(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
+) -> None:
+    """Р10: звонок на старте копии упал — строка журнала с именем класса, без текста ошибки;
+    `work()` идёт."""
+    mark = "метка-ошибки-звонка"
+    works: list[dict[str, object]] = []
+
+    class Worker:
+        name = "проба-имени"
+
+        def work(self, **options: object) -> None:
+            works.append(options)
+
+    def broken(connection: Redis) -> None:
+        raise ConnectionError(mark)
+
+    monkeypatch.setattr(service, "build", lambda connection: Worker())
+    monkeypatch.setattr(service, "ring", broken)
+    with caplog.at_level(logging.INFO, logger="ai_geo_audit.worker"):
+        service.run(redistools.current_url(), tmp_path / "name")
+    said = [r.getMessage() for r in caplog.records if r.name == "ai_geo_audit.worker"]
+    assert said == [RING_FAILED, LISTENING, "воркер: остановлен"]
+    assert works == [{"with_scheduler": False}]
+    assert mark not in caplog.text
 
 
 def test_a501_queue_check_passes_a_live_queue() -> None:
@@ -292,13 +349,15 @@ def test_a500_entry_sets_logs_and_hooks_before_the_checks(monkeypatch: pytest.Mo
 
 
 def test_a512_entry_writes_the_worker_name_before_work(
-    entry: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    entry: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, redis_url: str
 ) -> None:
     """A512 (1), L332 в процессе: к вызову `work()` файл имени из настройки процесса записан и равен
     имени ключа регистрации воркера (`rq:worker:<имя>`). Секция `worker` конфига — подставная с
-    путём теста (`/tmp` машины общий), работа воркера — подставная: Redis не нужен."""
+    путём теста (`/tmp` машины общий), работа воркера — подставная; адрес Redis конфига — база
+    теста: звонок на старте копии (Р10) идёт туда, а не в общий Redis разработки."""
     name_file = tmp_path / "rq-worker-name"
     monkeypatch.setattr(config, "worker", SimpleNamespace(name_file=name_file), raising=False)
+    monkeypatch.setattr(config, "storage", config.StorageSettings(redis_url=redis_url))
     monkeypatch.setattr(service, "check_queue", lambda url: None)
     real_build = service.build
     built: list[service.AuditWorker] = []

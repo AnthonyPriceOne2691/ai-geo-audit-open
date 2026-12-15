@@ -1,8 +1,8 @@
 """Учётка в базе (Ч1.7г): таблица `users` на настоящем Postgres — ревизия `0010` и её откат
 (A157), `schema.py` в чистом процессе (A158), умолчания и время транзакции (A159), ограничения
 по имени (A160), пропуск по строке и перечитанная строка (A161), права по строке через
-`User.actor()` (A162); колонки базы — ровно таблица спеки, все NOT NULL, и путь личных прав
-`strict` (тесты без номера).
+`User.actor()` (A162); колонки базы — ровно таблица спеки с двумя колонками Ч1.8а, NOT NULL —
+кроме срока разового пароля, и путь личных прав `strict` (тесты без номера).
 
 `P`, `H` и секрет подписи `S` — из Ч1.7а1 и Ч1.7б (`passtools`). Отказы ставят сырые вставки в
 транзакции с откатом (`dbtools.refused_by`); строки моделью — в сессии фикстуры, во внешней
@@ -45,7 +45,8 @@ USERS_CONSTRAINTS = {
     "ck_users_password_hash",
     "ck_users_session_epoch",
 }
-#: Колонки `users` — таблица спеки.
+#: Колонки `users` — таблица спеки Ч1.7г и две колонки Ч1.8а: «сменить пароль» и срок разового
+#: пароля.
 COLUMNS = (
     "id",
     "email",
@@ -55,6 +56,8 @@ COLUMNS = (
     "is_active",
     "session_epoch",
     "created_at",
+    "must_change_password",
+    "otp_expires_at",
 )
 _COLUMNS = (
     "SELECT column_name, is_nullable FROM information_schema.columns "
@@ -295,13 +298,15 @@ async def test_rights_path_is_strict_an_array_value_is_refused(password_hash: st
     assert refused == "ck_users_rights"
 
 
-async def test_users_columns_are_the_spec_table_and_all_not_null() -> None:
+async def test_users_columns_are_the_spec_table_and_only_the_expiry_is_null() -> None:
     """Без номера (L290; чтение второй 2026-12-08): колонки `users` в базе — ровно колонки
-    таблицы спеки, и у каждой NOT NULL. Сверка моделей с базой молчит, если NULL разом в модели и
-    ревизии, CHECK на NULL молчит, правила A15 NULL не смотрят."""
+    таблицы спеки и две колонки Ч1.8а, и у каждой NOT NULL, кроме срока разового пароля: NULL —
+    «срока нет». Сверка моделей с базой молчит, если NULL разом в модели и ревизии, CHECK на NULL
+    молчит, правила A15 NULL не смотрят."""
     conn = await asyncpg.connect(dbtools._raw(dbtools.own_url()))
     try:
         rows = await conn.fetch(_COLUMNS)
     finally:
         await conn.close()
-    assert {r["column_name"]: r["is_nullable"] for r in rows} == dict.fromkeys(COLUMNS, "NO")
+    nulls = dict.fromkeys(COLUMNS, "NO") | {"otp_expires_at": "YES"}
+    assert {r["column_name"]: r["is_nullable"] for r in rows} == nulls

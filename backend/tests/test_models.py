@@ -268,11 +268,11 @@ def test_a15_rules_refuse_empty_metadata() -> None:
 
 
 def test_a15_service_models_follow_the_rules() -> None:
-    """A15, A236, A300, A158: модели сервиса из `schema.py` — правила без ветки «таблиц нет»:
-    первые таблицы пришли с Ч1.12а, справочник — с Ч2.1, учётки `users` — с Ч1.7г; нарушений нет.
-    Метаданные мимо `schema.py` пусты — тест красный. `schema.py` без `access.models` в общем
-    прогоне здесь не видно: модель учётки уже импортировал `test_access_models.py`, — это судит
-    A158 в чистом процессе. Печатает, сколько просмотрено."""
+    """A15, A236, A300, A158: модели сервиса из `schema.py` — правила без ветки «таблиц нет»: первые
+    таблицы пришли с Ч1.12а, справочник — с Ч2.1, учётки `users` — с Ч1.7г, журнал `audit_log` — с
+    Ч1.8а; нарушений нет. Метаданные мимо `schema.py` пусты — тест красный. `schema.py` без
+    `access.models` в общем прогоне здесь не видно: модель учётки уже импортировал
+    `test_access_models.py`, — это судит A158 в чистом процессе. Печатает, сколько просмотрено."""
     tables = schema.metadata.tables
     keys = sum(len(t.foreign_keys) for t in tables.values())
     print(
@@ -281,6 +281,7 @@ def test_a15_service_models_follow_the_rules() -> None:
     )
     service = {"service_keys", "setting_versions"}
     service |= {"reference_revisions", "reference_checks", "reference_params", "users"}
+    service |= {"audit_log"}
     assert service <= set(tables)
     assert models.model_problems(schema.metadata) == []
 
@@ -289,11 +290,13 @@ async def test_a16_service_enum_columns_match_the_database(engine: AsyncEngine) 
     """A16, A300, A158: сверка перечислений на моделях сервиса из `schema.py` с базой после
     `upgrade head`. Первые колонки-перечисления сервиса пришли с Ч2.1 — семь в таблицах
     справочника: ветки «колонок нет» больше нет, справочник мимо `schema.py` — красное, а не тихий
-    отказ; с Ч1.7г среди них `users.role`. Печатает, сколько колонок сверено."""
+    отказ; с Ч1.7г среди них `users.role`, с Ч1.8а — `audit_log.action`. Печатает, сколько
+    колонок сверено."""
     tables = schema.metadata.tables.values()
     enums = [c for t in tables for c in t.columns if isinstance(c.type, SqlEnum)]
     print(f"колонок-перечислений {len(enums)}")
     assert len(enums) >= 7
-    assert "users.role" in {f"{c.table.name}.{c.name}" for c in enums}
+    names = {f"{c.table.name}.{c.name}" for c in enums}
+    assert {"users.role", "audit_log.action"} <= names
     async with engine.connect() as conn:
         assert await models.enum_drift(conn, schema.metadata) == []

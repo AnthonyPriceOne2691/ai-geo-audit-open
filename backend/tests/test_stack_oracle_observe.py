@@ -190,6 +190,7 @@ FAKES = {
         'for arg in "$@"; do\n  case "$arg" in CONTAINER_ID_FULL=*) file=${arg#*=} ;; esac\n'
         'done\ncat "$JOURNALS/$file" 2>/dev/null\n'
     ),
+    "sleep": 'printf \'sleep %s\\n\' "$*" >> "$CALLS"\n',
 }
 
 
@@ -259,24 +260,25 @@ ZERO = "копии worker с кодом выхода 0 после мягкого
 ONCE = "копии worker с одной записью «воркер: остановлен»: "
 #: Шаблон кода выхода в строке события докера.
 CODE = "{{.Actor.Attributes.exitCode}}"
-#: Красное до перезапуска: задачи в работе и в очереди есть или их счёт не прочитан.
-BUSY = "задач в работе и в очереди: {} — перезапуск копий не время"
-UNREAD = "задачи копий worker не прочитаны — перезапуска нет"
+#: Задачи копий до перезапуска: свободны — первая строка блока; заняты или не прочитаны — она же
+#: и отказ без перезапуска.
+FREE = "задач в работе: 0, ждут в очереди: 0"
+NOT_NOW = "перезапуск копий не делаю"
+UNREAD = "задачи копий worker не прочитаны"
 
 
 @pytest.mark.parametrize(
     ("copies", "changed", "red", "busy"),
     [
-        (WORKER_IDS, {}, "", "0\n"),
-        (WORKER_IDS, {"die-b2": "137\n"}, ZERO + "1 из 2", "0\n"),
-        (WORKER_IDS, {"die-b2": ""}, ZERO + "1 из 2", "0\n"),
-        (WORKER_IDS, {"a1": ""}, ONCE + "1 из 2", "0\n"),
-        (WORKER_IDS, {"a1": STOPPED * 2}, ONCE + "1 из 2", "0\n"),
-        ("", {}, ZERO + "0 из 0", "0\n"),
-        (WORKER_IDS, {}, BUSY.format(1), "1\n"),
-        (WORKER_IDS, {}, BUSY.format(2), "2\n"),
-        (WORKER_IDS, {}, UNREAD, ""),
-        (WORKER_IDS, {}, UNREAD, "Traceback\n"),
+        (WORKER_IDS, {}, "", FREE + "\n"),
+        (WORKER_IDS, {"die-b2": "137\n"}, ZERO + "1 из 2", FREE + "\n"),
+        (WORKER_IDS, {"die-b2": ""}, ZERO + "1 из 2", FREE + "\n"),
+        (WORKER_IDS, {"a1": ""}, ONCE + "1 из 2", FREE + "\n"),
+        (WORKER_IDS, {"a1": STOPPED * 2}, ONCE + "1 из 2", FREE + "\n"),
+        ("", {}, ZERO + "0 из 0", FREE + "\n"),
+        (WORKER_IDS, {}, NOT_NOW, "задач в работе: 1, ждут в очереди: 0\n"),
+        (WORKER_IDS, {}, NOT_NOW, "задач в работе: 0, ждут в очереди: 1\n"),
+        (WORKER_IDS, {}, NOT_NOW, ""),
     ],
 )
 def test_a213_worker_exits_soft_restart_each_copy(
@@ -296,9 +298,10 @@ def test_a213_worker_exits_soft_restart_each_copy(
     assert "код выхода не по суду" not in problems, out
     assert not red or red in out.splitlines()
     assert calls[0] == "docker compose exec -T worker python -"
-    if red in (BUSY.format(1), BUSY.format(2), UNREAD):
-        assert (out.splitlines(), calls[1:]) == ([red], [""]), calls
+    if red == NOT_NOW:
+        assert (out.splitlines(), calls[1:]) == ([busy.strip() or UNREAD, red], [""]), calls
         return
+    assert out.splitlines()[0] == FREE, out
     assert copies or ONCE + "0 из 0" in out.splitlines(), out
     assert calls[1] == "docker compose ps -q worker"
     rows = iter(calls[2:])
@@ -312,32 +315,46 @@ def test_a213_worker_exits_soft_restart_each_copy(
     assert next(rows) == ""
 
 
+#: Журнал копий по тегу: старты двух копий и исходы звонка — по одному на старт.
+WHOLE = STARTED * 2 + IDLE * 2
+#: Строка исходов звонка, у которой «да» сменяется на «нет — i при стартах s».
+ENOUGH = "исходов «в очереди нет ждущих аудитов» не меньше стартов: "
+#: Перечитываний журнала по тегу, пока исходов меньше стартов: раз в секунду, до предела.
+READS = 30
+
+
 @pytest.mark.parametrize(
     ("copies", "journals", "registry", "red"),
     [
-        (WORKER_IDS, {"a1": STARTED, "b2": STARTED, "all": IDLE * 2}, EMPTY, ""),
+        (WORKER_IDS, {"a1": STARTED, "b2": STARTED, "all": WHOLE}, EMPTY, ""),
         (
             WORKER_IDS,
-            {"a1": STARTED, "all": IDLE * 2},
+            {"a1": STARTED, "all": STARTED + IDLE},
             EMPTY,
             "копии worker со стартом за 2 ч: 1 из 2",
         ),
         (
             WORKER_IDS,
-            {"a1": STARTED + MISSED, "b2": STARTED, "all": IDLE * 2},
+            {"a1": STARTED + MISSED, "b2": STARTED, "all": WHOLE},
             EMPTY,
             "звонок на старте не прошёл: 1",
         ),
         (
             WORKER_IDS,
-            {"a1": STARTED, "b2": STARTED, "all": IDLE},
+            {"a1": STARTED, "b2": STARTED, "all": STARTED * 2 + IDLE},
             EMPTY,
-            "исходов «в очереди нет ждущих аудитов» не меньше копий: нет — 1 при копиях 2",
+            ENOUGH + "нет — 1 при стартах 2",
+        ),
+        (
+            WORKER_IDS,
+            {"a1": STARTED * 2, "b2": STARTED * 2, "all": STARTED * 4 + IDLE * 2},
+            EMPTY,
+            ENOUGH + "нет — 2 при стартах 4",
         ),
         ("", {"all": IDLE}, EMPTY, "копии worker со стартом за 2 ч: 0 из 0"),
         (
             WORKER_IDS,
-            {"a1": STARTED, "b2": STARTED, "all": IDLE * 2},
+            {"a1": STARTED, "b2": STARTED, "all": WHOLE},
             "упавших задач в реестре: 2\n",
             "упавших задач в реестре: 2",
         ),
@@ -346,9 +363,11 @@ def test_a213_worker_exits_soft_restart_each_copy(
 def test_a213_worker_journal_ring_outcome_and_failed_registry(
     tmp_path: Path, copies: str, journals: dict[str, str], registry: str, red: str
 ) -> None:
-    """Журнал каждой копии за окно — по её Id: старт есть, звонок на старте без сбоя; исходов «в
-    очереди нет ждущих аудитов» — не меньше копий: задачу звонка берёт любая копия, поэтому исход
-    считается по всем; реестр упавших rq читает копия worker — пуст."""
+    """Журнал каждой копии за окно — по её Id: старт есть, звонок на старте без сбоя. Звонок идёт
+    на каждый старт, а его задачу берёт любая копия, поэтому исходы «в очереди нет ждущих
+    аудитов» считаются по тегу и не меньше стартов за то же окно — у копии стартов бывает больше
+    одного. Исход после недавнего старта пишется не сразу: журнал по тегу перечитывается раз в
+    секунду, до предела. Реестр упавших rq читает копия worker — пуст."""
     problems, out, calls = worker_block(
         tmp_path, "observe-worker-journal", journals, COPIES=copies, REGISTRY=registry
     )
@@ -360,8 +379,10 @@ def test_a213_worker_journal_ring_outcome_and_failed_registry(
     ids = copies.split()
     assert calls[1 : 1 + len(ids)] == [f"journalctl {each.format(i)}" for i in ids]
     whole = "journalctl -t ai-geo-audit-worker --since 2 hours ago -o cat --no-pager"
-    assert calls[1 + len(ids)] == whole
-    assert " exec -T worker python -" in calls[2 + len(ids)]
+    reads = READS if red.startswith(ENOUGH) else 1
+    waited = [whole, "sleep 1"] * (reads - 1) + [whole]
+    assert calls[1 + len(ids) : 1 + len(ids) + len(waited)] == waited
+    assert " exec -T worker python -" in calls[1 + len(ids) + len(waited)]
 
 
 class Registry:
@@ -410,7 +431,7 @@ def test_a213_worker_busy_reads_started_and_waiting_without_cleanup(
     очереди из конфига, только чтение: уборка реестра rq писала бы в Redis."""
     client = Registry(started, waiting)
     urls = run_copy_script(monkeypatch, "observe-worker-exits", client)
-    assert capsys.readouterr().out == f"{started + waiting}\n"
+    assert capsys.readouterr().out == f"задач в работе: {started}, ждут в очереди: {waiting}\n"
     assert client.keys == ["rq:wip:audits", "rq:queue:audits"]
     assert urls == [config.storage.redis_url.get_secret_value()]
 

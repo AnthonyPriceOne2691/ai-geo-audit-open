@@ -223,6 +223,7 @@ def job_contract_problems(workflow: dict[Any, Any]) -> list[str]:
         + suite_shard_problems(workflow)
         + suite_sum_problems(workflow)
         + chromium_problems(workflow)
+        + stats_shard_problems(workflow)
         + mutation_jobs_problems(workflow)
         + ts_shard_problems(workflow)
         + ts_sum_problems(workflow)
@@ -236,12 +237,17 @@ JOBS = {
     "delivery",
     "tests",
     "tests-shard",
+    "stats-shard",
     "mutation-shard",
     "mutation",
     "stack",
     "image-scan",
     "frontend",
 }
+
+
+#: Доли порч ждут статистику, но упавшая её часть долей не снимает: доля Python назовёт номер части.
+SHARD_IF = "${{ !cancelled() && github.event_name == 'pull_request' }}"
 
 
 def mutation_jobs_problems(workflow: dict[Any, Any]) -> list[str]:
@@ -255,7 +261,10 @@ def mutation_jobs_problems(workflow: dict[Any, Any]) -> list[str]:
     upload, download = uses(shard, "upload-artifact"), uses(total, "download-artifact")
     checks = [
         (set(jobs) == JOBS, f"джобы {sorted(jobs)}, ждём {sorted(JOBS)}"),
-        (shard.get("if") == "github.event_name == 'pull_request'", "доли: не только на запросе"),
+        (
+            shard.get("if") == SHARD_IF,
+            "доли: не только на запросе или красная статистика их снимет",
+        ),
         (
             shard.get("strategy", {}).get("matrix", {}).get("shard") == list(range(1, 13)),
             "долей не 12",
@@ -298,6 +307,67 @@ def mutation_jobs_problems(workflow: dict[Any, Any]) -> list[str]:
     return [message for ok, message in checks if not ok]
 
 
+STATS_STEP, STATS_DIR = "Статистика порч (часть)", "reports/mutation/stats"
+STATS_RUN = """\
+mkdir -p ../reports/mutation/stats
+python3 ../scripts/tests_shards.py files "$SHARD/5" --args ../reports/mutation/files.args
+.venv/bin/python ../scripts/mutation_stats.py collect "$SHARD/5" \\
+  --tests ../reports/mutation/files.args --out ../reports/mutation/stats
+"""
+CHANGED_RUN = 'python3 scripts/mutation_stats.py changed --base "$BASE" >> "$GITHUB_OUTPUT"'
+HAS_PYTHON = "steps.code.outputs.python == 'true'"
+
+
+def stats_shard_problems(workflow: dict[Any, Any]) -> list[str]:
+    """A1920, A1925: статистика порч Python — пять частей на запросе, службы — как у `tests`; без
+    кода Python джоба выходит до установки; доли порч ждут части, берут все и отдают гейту."""
+    jobs = workflow.get("jobs", {})
+    part, shard = jobs.get("stats-shard", {}), jobs.get("mutation-shard", {})
+    strategy, gate = part.get("strategy", {}), step(part, STATS_STEP)
+    asked, kept = step(part, "Есть ли код Python"), uses(part, "upload-artifact").get("with", {})
+    fetch = uses(shard, "download-artifact")
+    got, limit = fetch.get("with", {}), part.get("timeout-minutes")
+    after = [s.get("if") for s in part.get("steps", [])[2:]]
+    judged = step(shard, "Mutation testing (доля)").get("env", {})
+    checks = [
+        (
+            part.get("if") == "github.event_name == 'pull_request'",
+            "статистика: не только на запросе",
+        ),
+        (limit == 20, f"статистика: таймаут {limit!r}, ждём 20"),
+        (strategy.get("matrix") == {"shard": SHARDS}, "статистика: частей не 5"),
+        (strategy.get("fail-fast") is False, "статистика: fail-fast снимет соседей"),
+        (
+            bool(part.get("services")) and part.get("services") == jobs["tests"].get("services"),
+            "статистика: службы базы и Redis не как у tests",
+        ),
+        (asked.get("run") == CHANGED_RUN, "статистика: код Python ищет не сценарий"),
+        (asked.get("id") == "code", "статистика: ответ о коде Python без id"),
+        (
+            len(after) == 4 and set(after) == {HAS_PYTHON},
+            f"статистика: без кода Python шаги идут {after}",
+        ),
+        (gate.get("run") == STATS_RUN, "статистика: команда части не целиком"),
+        (gate.get("env") == {"SHARD": "${{ matrix.shard }}"}, "статистика: номер не из матрицы"),
+        (gate.get("working-directory") == "backend", "статистика: каталог не backend"),
+        (set(gate) == RUN_KEYS | {"if"}, f"статистика: ключи шага {sorted(gate)}"),
+        (not own_shell(workflow, part), "статистика: своя оболочка в defaults"),
+        (kept.get("name") == "stats-shard-${{ matrix.shard }}", "статистика: имя артефакта"),
+        (kept.get("path") == f"{STATS_DIR}/", "статистика: путь артефакта"),
+        (kept.get("if-no-files-found") == "error", "статистика: пустой артефакт не отказ"),
+        (shard.get("needs") == "stats-shard", "доли: статистику не ждут"),
+        (got.get("pattern") == "stats-shard-*", "доли: не все части статистики"),
+        (got.get("path") == f"{STATS_DIR}/", "доли: путь частей"),
+        (got.get("merge-multiple") is True, "доли: части не в одном каталоге"),
+        (
+            fetch.get("continue-on-error") is True,
+            "доли: скачивание частей без continue-on-error — причину назвал бы не гейт",
+        ),
+        (judged.get("MUTATION_STATS") == STATS_DIR, "доли: гейт не знает о готовой статистике"),
+    ]
+    return [message for ok, message in checks if not ok]
+
+
 #: Имя записи долей: у Python — прежнее (по нему искали записи замеров), у TS — своё.
 SHARD_NAME = (
     "${{ matrix.kind == 'ts' && format('mutation-ts-shard ({0})', matrix.shard)"
@@ -333,7 +403,7 @@ def ts_shard_problems(workflow: dict[Any, Any]) -> list[str]:
         ),
         (shard.get("name") == SHARD_NAME, "доли: имя доли Python не прежнее или у TS не своё"),
         (gate.get("if") == TS, "доли TS: шаг порч не по виду"),
-        (kinds == [PY] * 4 + [TS] * 4, f"доли: условия вида у шагов {kinds}"),
+        (kinds == [PY] * 5 + [TS] * 4, f"доли: условия вида у шагов {kinds}"),
         ("MIN_KILLED" not in env, "доли TS: порог у доли — доля только считает, судит сумма TS"),
         (env.get("BUDGET_SEC") == "1800", "доли TS: бюджет не 1800 с"),
         (not (ROOT / str(env.get("LINT_PY_SRC"))).exists(), "доли TS: судят Python"),
@@ -411,7 +481,7 @@ COPIES = [
     ("A108-report-not-bound", r"\n\s*git rev-parse HEAD > coverage\.json\.head", "", "не привязан"),
     (
         "A109-mutation-always",
-        r"if: github\.event_name == 'pull_request'\n    runs-on",
+        r"if: \$\{\{ !cancelled\(\) && github\.event_name == 'pull_request' \}\}\n    runs-on",
         "if: always()\n    runs-on",
         "доли: не только на запросе",
     ),
@@ -545,7 +615,7 @@ COPIES = [
     ("A289-shard-timeout-30", r"timeout-minutes: 60\n", "timeout-minutes: 30\n", "ждём 60"),
     (
         "A289-budget-1200",
-        r'BUDGET_SEC: "3000"(?=\n {8}run:)',
+        r'BUDGET_SEC: "3000"(?=\n {10}MUTATION_STATS)',
         'BUDGET_SEC: "1200"',
         "бюджет не 3000 с",
     ),
@@ -570,7 +640,7 @@ COPIES = [
     ("A289-sum-threshold-50", r'MIN_KILLED: "60"', 'MIN_KILLED: "50"', "сумма: порог не 60 %"),
     (
         "A289-threshold-on-shard",
-        r'(?=          BUDGET_SEC: "3000"\n {8}run:)',
+        r'(?=          BUDGET_SEC: "3000"\n {10}MUTATION_STATS)',
         '          MIN_KILLED: "60"\n',
         "порог у доли",
     ),
@@ -619,6 +689,57 @@ COPIES = [
         r"postgres:16-alpine@sha256:[0-9a-f]{64}",
         "postgres:16-alpine",
         "образ",
+    ),
+    # Статистика порч Python (A1920, A1925): якорь — строка одной этой джобы.
+    (
+        "A1925-stats-on-push",
+        r"if: github\.event_name == 'pull_request'(?=\n {4}runs-on: \S+\n {4}timeout-minutes: 20)",
+        "if: always()",
+        "статистика: не только на запросе",
+    ),
+    (
+        "A1920-stats-four-parts",
+        r"# упавшая часть не снимает.*\n {6}matrix:\n {8}shard: \[1, 2, 3, 4, 5\]",
+        "\n      matrix:\n        shard: [1, 2, 3, 4]",
+        "статистика: частей не 5",
+    ),
+    (
+        "A1920-stats-fail-fast",
+        r"fail-fast: false(?= +# упавшая часть не снимает соседей)",
+        "fail-fast: true",
+        "статистика: fail-fast",
+    ),
+    (
+        "A1925-stats-install-always",
+        r"- name: Инструменты из замка\n {8}if: steps\.code\.outputs\.python == 'true'\n",
+        "- name: Инструменты из замка\n",
+        "статистика: без кода Python",
+    ),
+    (
+        "A1925-stats-own-question",
+        r"run: python3 scripts/mutation_stats\.py changed --base",
+        "run: python3 scripts/mutation_stats.py changed --root . --base",
+        "статистика: код Python ищет не сценарий",
+    ),
+    (
+        "A1920-stats-or-true",
+        r"(?<=--out \.\./reports/mutation/stats)\n",
+        " || true\n",
+        "статистика: команда части",
+    ),
+    (
+        "A1921-stats-empty-upload",
+        r"path: reports/mutation/stats/\n {10}if-no-files-found: error",
+        "path: reports/mutation/stats/\n          if-no-files-found: warn",
+        "статистика: пустой артефакт",
+    ),
+    ("A1921-shards-do-not-wait", r" {4}needs: stats-shard\n", "", "доли: статистику не ждут"),
+    ("A1921-one-part", r"pattern: stats-shard-\*", "pattern: stats-shard-1", "доли: не все части"),
+    (
+        "A1924-gate-without-stats",
+        r"\n {10}MUTATION_STATS: reports/mutation/stats",
+        "",
+        "доли: гейт не знает",
     ),
     # Порчи TS (A386, A890): якорь — строка, единственная в тексте, или две строки целиком (L198).
     ("A890-kind-not-on-base", r"\n {8}kind: \[py\]", "", "доли TS: вид не у основы"),

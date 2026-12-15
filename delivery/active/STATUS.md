@@ -9,7 +9,7 @@
 - **kind:** bugfix
 - **repro_test:** backend/tests/test_mutation_shards.py::test_a1791_python_recheck_without_kill_is_not_judged
 - **diagnosis:** active/diagnosis.md
-- **phase:** implement
+- **phase:** verify
   <!-- Открыта 2026-12-15: ветка `ci-recheck-killed-only` от main 70e150e. Слияние — после
        запроса пределов: оба трогают `scripts/lint/adapted.json`. -->
 - **builder:** agent:front3-session

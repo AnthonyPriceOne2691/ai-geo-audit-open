@@ -1,0 +1,47 @@
+name: probe-selfcheck
+
+# Проба, не сливается: замер самопроверки порч доли TS 4 запроса №13 Ч1.10а (прогон 49394916967 —
+# самопроверка не уложилась в 240 с). Потолок самопроверки 1200 с — только на замер; остальное —
+# как у записи `ts` джобы `mutation-shard` в quality.yml (у пробы quality.yml снят, чтобы шла одна джоба).
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  STRICT: "1"
+  LINT_BE_DIR: backend
+  LINT_FE_DIR: frontend
+  LINT_PY_SRC: "backend/src"
+  LINT_COV_PKG: "src/ai_geo_audit"
+  LINT_LENGTH_GLOBS: "*.py *.ts *.tsx *.mjs *.js"
+
+jobs:
+  probe-ts-shard-4:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: frontend/.nvmrc
+
+      - name: Фронт из замка
+        working-directory: frontend
+        run: npm ci
+
+      - name: Mutation testing (доля TS 4, потолок самопроверки 1200 с)
+        env:
+          BASE: origin/${{ github.base_ref }}
+          LINT_PY_SRC: нет-такого-каталога
+          MUTATION_SHARD: 4/4
+          MUTATION_WORKERS: "4"
+          BUDGET_SEC: "1800"
+          MUTATION_RECHECK_SEC: "1200"
+          MUTATION_COUNTS_DIR: reports/mutation/ts-shards
+        run: bash scripts/lint/check_mutation_gate.sh

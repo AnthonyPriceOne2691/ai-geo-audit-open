@@ -1,5 +1,6 @@
-"""Маршрут списка аудитов `GET /api/audits` (Ч3.9а; A950, A952–A956): доступ, схема параметров,
-422 на каждый негодный, форма ответа и поля элемента до своих сдач. Доступ судит A950 — настоящей
+"""Маршрут списка аудитов `GET /api/audits` (Ч3.9а; A950, A952–A956, A959): доступ, схема
+параметров, 422 на каждый негодный, параметры адреса в чтении, форма ответа и поля элемента до
+своих сдач. Доступ судит A950 — настоящей
 проверкой и пропусками Ч1.9; в остальных вошедшего даёт подмена зависимости `working_user`.
 Аудиты ставят сырые вставки с фиксацией; движок процесса смотрит в базу копии."""
 
@@ -17,6 +18,7 @@ from api_probes import PASS, build, client, use_database
 from authtools import accounts, hashes  # noqa: F401 -- фикстуры по именам
 from passtools import signing  # noqa: F401 -- фикстура по имени: секрет `S`
 from sqlalchemy.ext.asyncio import AsyncEngine
+from test_audits_listing import a951  # noqa: F401 -- фикстура по имени: засев A951
 from test_audits_models import AUDIT, BASE, insert_committed
 
 from ai_geo_audit.access.models import User
@@ -113,6 +115,46 @@ async def test_repeated_single_parameter_takes_the_last(api: httpx.AsyncClient) 
     """Повтор одиночного параметра — последнее значение, как у FastAPI (решение ведущей)."""
     response = await api.get("/api/audits?limit=5&limit=7&view=finished&view=current")
     assert (response.status_code, response.json()["limit"]) == (200, 7)
+
+
+@pytest.mark.parametrize(
+    ("query", "ids"),
+    [
+        ("status=queued&status=paused", [5, 4, 3, 11, 6]),
+        ("mode=urgent", [4]),
+        ("set=11", [3, 6]),
+        ("status=queued&mode=economy&set=11", [3]),
+    ],
+)
+async def test_a959_filters_of_the_address_reach_the_list(
+    a951: AsyncEngine,  # noqa: F811 -- фикстура
+    api: httpx.AsyncClient,
+    query: str,
+    ids: list[int],
+) -> None:
+    """A959: каждый фильтр адреса доходит до чтения — только подходящие, `total` — по фильтру."""
+    body = (await api.get(f"/api/audits?{query}")).json()
+    assert ([item["id"] for item in body["items"]], body["total"]) == (ids, len(ids))
+
+
+async def test_page_and_limit_of_the_address_reach_the_list(
+    a951: AsyncEngine,  # noqa: F811 -- фикстура
+    api: httpx.AsyncClient,
+) -> None:
+    """Страница и её размер из адреса доходят до чтения: вторая по 4 из девяти — с пятого по восьмой
+    аудит засева."""
+    body = (await api.get("/api/audits?page=2&limit=4")).json()
+    assert ([item["id"] for item in body["items"]], body["total"]) == ([3, 11, 6, 7], 9)
+
+
+@pytest.mark.parametrize("query", ["page=92233720368547759&limit=100", "set=9223372036854775807"])
+async def test_last_fit_value_of_an_edge_is_an_empty_page(
+    api: httpx.AsyncClient, query: str
+) -> None:
+    """Последнее годное значение края — не сбой базы: 200 и пустая страница."""
+    await insert_committed(*BASE, row(1, "queued"))
+    response = await api.get(f"/api/audits?{query}")
+    assert (response.status_code, response.json()["items"]) == (200, [])
 
 
 async def test_a952_finished_items_carry_results_none(api: httpx.AsyncClient) -> None:

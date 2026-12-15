@@ -2,7 +2,8 @@
 // ним заглушка с именем сервиса, выбором схемы и проверкой связи; без пропуска — вход, список не
 // спрошен. Порядок экранов — порядком в документе: тест краснеет утверждением о нём, а не ошибкой
 // импорта (L170). Тексты — литералами спеки (L36, L317).
-// A1661: раздел «Справочник проверок» — под «Аудитами», над заглушкой; без пропуска не спрошен.
+// A1661, A1694: разделы «Справочник проверок» и под ним «Наборы проверок» — под «Аудитами», над
+// заглушкой; без пропуска не спрошены.
 import { QueryClient } from '@tanstack/react-query';
 import { cleanup, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -12,14 +13,17 @@ import { QueuePage } from './audits/QueuePage';
 import { SERVICE_NAME } from './brand';
 import { answerQueue, L_cur } from './test/audits';
 import { reply, sample } from './test/contract';
-import { answerReference, REFERENCE_F, REFERENCE_PATH } from './test/reference';
+import { answerSections } from './test/frame';
+import { REFERENCE_F, REFERENCE_PATH } from './test/reference';
 import { renderWithProviders } from './test/render';
 import { answer, requests } from './test/server';
 import { signIn } from './test/session';
+import { CATALOG_PATH, listPath } from './test/sets';
 import { words } from './words';
 
 const TITLE = 'Аудиты';
 const REFERENCE = 'Справочник проверок';
+const SETS = 'Наборы проверок';
 const EMPTY = 'Сейчас ничего не идёт и не ждёт';
 const LIST = 'GET /api/audits?view=current&page=1&limit=100';
 const ORDER = ['21', '23', '25', '17', '19', '12', '9', '11', '15', '16'];
@@ -45,11 +49,11 @@ async function queueRows(): Promise<string[][]> {
     );
 }
 
-// На заглушке — проверка связи, над ней — справочник: тест, который рисует `App`, называет их ответы
-// (F30).
+// На заглушке — проверка связи, над ней — разделы рамки: тест, который рисует `App`, называет их
+// ответы (F30).
 beforeEach(() => {
   answer('GET', '/api/health', reply(sample('health-ok')));
-  answerReference();
+  answerSections();
 });
 
 describe('A855: экран «Аудиты» на главной странице до рамы', () => {
@@ -110,18 +114,19 @@ describe('A855: экран «Аудиты» на главной странице
   });
 });
 
-describe('A1661: раздел справочника на главной странице до меню', () => {
-  it('A1661 К12: без пропуска — вход, запросов справочника нет', async () => {
+describe('A1661, A1694: разделы справочника и наборов на главной странице до меню', () => {
+  it('A1661 К12, A1694 К15: без пропуска — вход, запросов справочника и наборов нет', async () => {
     render(<App />);
     expect(screen.getByRole('heading', { level: 1, name: 'Вход' })).toBeInTheDocument();
     await tick();
     expect(requests(REFERENCE_PATH)).toEqual([]);
+    expect(requests(CATALOG_PATH)).toEqual([]);
+    expect(requests(listPath())).toEqual([]);
   });
 
   it('A1661 К12: с пропуском — раздел справочника над заглушкой; меню и смены адреса нет', async () => {
     const address = window.location.href;
-    answerQueue();
-    answerReference(REFERENCE_F);
+    answerSections(REFERENCE_F);
     signIn();
     render(<App />);
     const section = await screen.findByRole('region', { name: REFERENCE });
@@ -138,5 +143,22 @@ describe('A1661: раздел справочника на главной стр�
     );
     expect(menus).toEqual([]);
     expect(window.location.href).toBe(address);
+  });
+
+  it('A1694 К15: с пропуском — «Аудиты», под ними «Справочник проверок», «Наборы проверок», затем заглушка', async () => {
+    answerSections(REFERENCE_F);
+    signIn();
+    render(<App />);
+    const reference = await screen.findByRole('region', { name: REFERENCE });
+    const sets = await screen.findByRole('region', { name: SETS });
+    await within(sets).findByRole('table');
+    const stub = screen.getByRole('main');
+    const titles = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent);
+    expect(titles.slice(0, 3)).toEqual([TITLE, REFERENCE, SETS]);
+    expect(reference.compareDocumentPosition(sets)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(sets.compareDocumentPosition(stub)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(stub.contains(sets)).toBe(false);
+    expect(requests(CATALOG_PATH)).toHaveLength(1);
+    expect(requests(listPath())).toHaveLength(1);
   });
 });

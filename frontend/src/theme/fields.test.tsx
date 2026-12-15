@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { NativeSelect, PasswordInput, TextInput } from '@mantine/core';
+import { NativeSelect, PasswordInput, Textarea, TextInput } from '@mantine/core';
 import { describe, expect, it } from 'vitest';
 
 import { contrast } from '../test/contrast';
@@ -19,12 +19,18 @@ const TOKENS = join(dirname(fileURLToPath(import.meta.url)), 'tokens.css');
 const blocks = parseBlocks(readFileSync(TOKENS, 'utf8'));
 const colors = { light: schemeColors(blocks, 'light'), dark: schemeColors(blocks, 'dark') };
 
-const FIELDS = { поле: TextInput, 'поле пароля': PasswordInput, список: NativeSelect } as const;
+const FIELDS = {
+  поле: TextInput,
+  'поле пароля': PasswordInput,
+  список: NativeSelect,
+  'поле текста': Textarea,
+} as const;
 type Kind = keyof typeof FIELDS;
 const NAMES: Readonly<Record<Kind, string>> = {
   поле: 'TextInput',
   'поле пароля': 'PasswordInput',
   список: 'NativeSelect',
+  'поле текста': 'Textarea',
 };
 
 /** Поле с подписью и подсказкой; с ошибкой — ещё и текст ошибки. */

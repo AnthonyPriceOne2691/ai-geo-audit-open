@@ -1,8 +1,8 @@
-// Вид сбоя перечитывания и отказа шага записи (`UI_RULES.md`, «Отказы на экране»; A1657). Данные на
-// экране, а новый ответ не пришёл — «Не обновилось…» над ними. Строки отказа — в области
-// `role="alert"`, причины — списком, действия — под ними; срок повтора — обратным счётом своей
-// областью `role="timer"`, вне `alert`: что ждать, называет отказ рядом. Что сказать и какие
-// действия — решает экран.
+// Вид сбоя чтения и отказа шага записи (`UI_RULES.md`, «Отказы на экране»; A1657): «Спрашиваем…» —
+// до первого ответа, сбой чтения — его текст и «Повторить»; данные на экране, а новый ответ не
+// пришёл — «Не обновилось…» над ними. Строки отказа — в области `role="alert"`, причины — списком,
+// действия — под ними; срок повтора — обратным счётом своей областью `role="timer"`, вне `alert`:
+// что ждать, называет отказ рядом. Что сказать и какие действия — решает экран.
 import { Button, Group, List, Paper, Text } from '@mantine/core';
 import type { ReactNode } from 'react';
 
@@ -32,6 +32,29 @@ export function Stale({
         {words.read.retry}
       </Button>
     </Group>
+  );
+}
+
+/** До первого ответа — `asking`; сбой — его текст и кнопка повтора, в загрузке, пока едет повтор. */
+export function Asking({
+  asking,
+  failure,
+  retry,
+  waiting,
+  loading,
+  onRetry,
+}: Again & { asking: string; failure: string | null; retry: string }) {
+  return (
+    <>
+      <Text role="status" mt="sm">
+        {failure ?? asking}
+      </Text>
+      {failure === null ? null : (
+        <Button mt="sm" loading={loading} disabled={waiting} onClick={onRetry}>
+          {retry}
+        </Button>
+      )}
+    </>
   );
 }
 

@@ -10,9 +10,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TIMEOUT_MS } from './api/client';
 import { App, AppProviders } from './App';
 import { StubPage } from './StubPage';
-import { answerQueue } from './test/audits';
 import { reply, sample } from './test/contract';
-import { answerReference } from './test/reference';
+import { answerSections } from './test/frame';
 import { renderWithProviders } from './test/render';
 import { answer, json, requests } from './test/server';
 import { signIn } from './test/session';
@@ -151,8 +150,7 @@ describe('F32, F33, F35, F36: повтор только кнопкой, один
 describe('F34: клиент кэша — один на жизнь провайдеров', () => {
   it('F34: родитель отрисовал App заново — клиент кэша тот же, проверка не уходит снова', async () => {
     answer('GET', '/api/health', reply(sample('health-ok')));
-    answerQueue();
-    answerReference();
+    answerSections();
     signIn();
     const { rerender } = render(<App />);
     await waitFor(() => expect(status()).toBe(OK));

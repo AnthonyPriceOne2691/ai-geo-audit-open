@@ -9,9 +9,8 @@ import { beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import { App } from '../App';
 import { SERVICE_NAME } from '../brand';
 import { StubPage } from '../StubPage';
-import { answerQueue } from '../test/audits';
 import { reply, sample } from '../test/contract';
-import { answerReference } from '../test/reference';
+import { answerSections } from '../test/frame';
 import { renderWithProviders } from '../test/render';
 import { answer, json, type Reply, requests, type Seen } from '../test/server';
 import { KEY, ME_A, ME_PATH, refusedFor, S, S2, signIn } from '../test/session';
@@ -95,12 +94,10 @@ function otherTab(newValue: string | null): void {
   window.dispatchEvent(new StorageEvent('storage', init));
 }
 
-// Тест, что рисует заглушку, называет ответ здоровья, а `App` со входом — и экрана «Аудиты»
-// с разделом справочника (F30).
+// Тест, что рисует заглушку, называет ответ здоровья, а `App` со входом — и разделов рамки (F30).
 beforeEach(() => {
   answer('GET', HEALTH, HEALTHY);
-  answerQueue();
-  answerReference();
+  answerSections();
 });
 
 describe('A696–A698: старт с пропуском и без него', () => {

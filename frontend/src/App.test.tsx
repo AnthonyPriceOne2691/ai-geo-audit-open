@@ -2,6 +2,7 @@
 // ним заглушка с именем сервиса, выбором схемы и проверкой связи; без пропуска — вход, список не
 // спрошен. Порядок экранов — порядком в документе: тест краснеет утверждением о нём, а не ошибкой
 // импорта (L170). Тексты — литералами спеки (L36, L317).
+// A1661: раздел «Справочник проверок» — под «Аудитами», над заглушкой; без пропуска не спрошен.
 import { QueryClient } from '@tanstack/react-query';
 import { cleanup, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -11,12 +12,14 @@ import { QueuePage } from './audits/QueuePage';
 import { SERVICE_NAME } from './brand';
 import { answerQueue, L_cur } from './test/audits';
 import { reply, sample } from './test/contract';
+import { answerReference, REFERENCE_F, REFERENCE_PATH } from './test/reference';
 import { renderWithProviders } from './test/render';
 import { answer, requests } from './test/server';
 import { signIn } from './test/session';
 import { words } from './words';
 
 const TITLE = 'Аудиты';
+const REFERENCE = 'Справочник проверок';
 const EMPTY = 'Сейчас ничего не идёт и не ждёт';
 const LIST = 'GET /api/audits?view=current&page=1&limit=100';
 const ORDER = ['21', '23', '25', '17', '19', '12', '9', '11', '15', '16'];
@@ -42,9 +45,11 @@ async function queueRows(): Promise<string[][]> {
     );
 }
 
-// На заглушке — проверка связи: тест, который её рисует, называет ответ сервера (F30).
+// На заглушке — проверка связи, над ней — справочник: тест, который рисует `App`, называет их ответы
+// (F30).
 beforeEach(() => {
   answer('GET', '/api/health', reply(sample('health-ok')));
+  answerReference();
 });
 
 describe('A855: экран «Аудиты» на главной странице до рамы', () => {
@@ -102,5 +107,36 @@ describe('A855: экран «Аудиты» на главной странице
     await tick();
     expect(new Set(mounted.mock.contexts).size).toBe(1);
     expect(listRequests()).toEqual([LIST]);
+  });
+});
+
+describe('A1661: раздел справочника на главной странице до меню', () => {
+  it('A1661 К12: без пропуска — вход, запросов справочника нет', async () => {
+    render(<App />);
+    expect(screen.getByRole('heading', { level: 1, name: 'Вход' })).toBeInTheDocument();
+    await tick();
+    expect(requests(REFERENCE_PATH)).toEqual([]);
+  });
+
+  it('A1661 К12: с пропуском — раздел справочника над заглушкой; меню и смены адреса нет', async () => {
+    const address = window.location.href;
+    answerQueue();
+    answerReference(REFERENCE_F);
+    signIn();
+    render(<App />);
+    const section = await screen.findByRole('region', { name: REFERENCE });
+    await within(section).findByRole('table');
+    const stub = screen.getByRole('main');
+    expect(within(stub).getByRole('heading', { level: 1 }).textContent).toBe(SERVICE_NAME);
+    expect(section.compareDocumentPosition(stub)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(stub.contains(section)).toBe(false);
+    const titles = screen.getAllByRole('heading', { level: 2 }).map((title) => title.textContent);
+    expect(titles.slice(0, 2)).toEqual([TITLE, REFERENCE]);
+    expect(requests(REFERENCE_PATH)).toHaveLength(1);
+    const menus = ['navigation', 'menu', 'menubar'].filter(
+      (role) => screen.queryAllByRole(role).length > 0,
+    );
+    expect(menus).toEqual([]);
+    expect(window.location.href).toBe(address);
   });
 });

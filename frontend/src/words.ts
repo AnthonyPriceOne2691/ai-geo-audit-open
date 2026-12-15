@@ -102,4 +102,72 @@ export const words = {
     progress: (id: number) => `Ход аудита № ${id}`,
     percent: (progress: number) => `${progress} %`,
   },
+  // Справочник проверок (A1650, A1654): слова способа — у экрана, договор шлёт код; что не так со
+  // значением — под полем, до отправки.
+  reference: {
+    method: {
+      rules: 'Правила',
+      rules_model: 'Правила и ИИ',
+      model: 'ИИ',
+      platforms: 'Ответы ИИ-платформ',
+      external: 'Внешние данные',
+    } as Record<string, string>,
+    form: 'Нужно число: цифры и точка или запятая, без знака и пробелов',
+    tooFine: 'Не больше 6 знаков после запятой и 15 значащих цифр',
+    noShare: 'У проверки по сайту доли нет',
+    shareRange: 'Доля — больше 0 и не больше 100',
+    noParam: 'Такого порога у проверки нет — обновите страницу',
+    outside: (min: string, max: string, unit: string) =>
+      `Вне пределов: от ${min} до ${max} ${unit}`.trimEnd(),
+
+    // Экран (A1650–A1661): заголовок, редакция, колонки, карточка, правка и отказы записи.
+    title: 'Справочник проверок',
+    asking: 'Спрашиваем справочник…',
+    notLoaded: 'Справочник не загружен — его загружает инженер',
+    revision: (number: number) => `Редакция ${number}`,
+    fromFile: (date: string) => `из файла от ${date}`,
+    fromEdit: (stamp: string) => `правка от ${stamp}`,
+    columns: [
+      'Код',
+      'Блок',
+      'Проверка',
+      'Способ',
+      'Охват',
+      'Важность',
+      'Область',
+      'Доля',
+      'Пороги',
+    ],
+    share: (value: string) => `${value} %`,
+    threshold: (name: string, value: string, unit: string, min: string, max: string) =>
+      `${name}: ${`${value} ${unit}`.trimEnd()} (${min}–${max})`,
+    card: {
+      norm: 'Норма',
+      error: 'Ошибка',
+      recommendation: 'Рекомендация',
+      close: 'Закрыть',
+      label: (code: string) => `Карточка проверки ${code}`,
+    },
+    edit: 'Изменить',
+    check: 'Проверить изменения',
+    save: 'Сохранить',
+    cancel: 'Отменить',
+    back: 'Вернуться к правке',
+    refresh: 'Обновить',
+    retry: 'Повторить',
+    preview: 'Что изменится — ещё не сохранено',
+    saved: (number: number) => `Сохранено: редакция ${number}`,
+  },
+  // Сбой перечитывания при показанных данных — общий у справочника и наборов.
+  read: {
+    stale: (said: string, clock: string) =>
+      `Не обновилось: ${said} — последнее обновление в ${clock}`,
+    retry: 'Повторить запрос',
+  },
+  // Отказ шага записи (A1656, A1657) — общий у справочника и наборов.
+  write: {
+    notSaved: 'Правки не сохранены',
+    mayHavePassed: 'Запись могла пройти — обновите страницу',
+    againIn: (minutes: number) => `Можно снова через ${minutes} мин`,
+  },
 } as const;

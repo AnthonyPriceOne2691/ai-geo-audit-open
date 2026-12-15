@@ -197,7 +197,7 @@ FAKES = {
     ),
     # Запись, что приходит после паузы: файл `late-<копия>` — в журнал копии.
     "sleep": (
-        'printf \'sleep %s\\n\' "$*" >> "$CALLS"\n'
+        'printf \'sleep %s\\n\' "$*" >> "$CALLS"\n[ "$CUT" != sleep ] || kill -INT 0\n'
         'for late in "$JOURNALS"/late-*; do [ -f "$late" ] || continue\n'
         '  cat "$late" >> "$JOURNALS/${late##*/late-}"; rm "$late"; done\n'
     ),
@@ -401,6 +401,18 @@ def test_a213_worker_exits_stops_at_a_failed_restart(tmp_path: Path, said: dict[
     assert out.splitlines() == [FREE, stop, "не перезапускались: b2"]
     assert calls[1:3] == [LISTED, "docker restart a1"]
     assert "docker restart b2" not in calls
+
+
+def test_a213_worker_exits_ctrl_c_ends_the_wait(tmp_path: Path) -> None:
+    """Ctrl-C на ожидании старта копий кончает блок сразу, а не после 30 чтений: код не 0,
+    зелёных строк нет."""
+    journals = SOFT | {"a1": STOPPED}
+    problems, out, calls = worker_block(
+        tmp_path, "observe-worker-exits", journals, COPIES=WORKER_IDS, REGISTRY=FREE, CUT="sleep"
+    )
+    assert problems, out
+    assert out.splitlines() == [FREE]
+    assert calls.count("sleep 1") == 1
 
 
 def test_a213_memo_blocks_leave_the_operator_shell_open() -> None:

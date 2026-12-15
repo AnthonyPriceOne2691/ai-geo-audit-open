@@ -36,7 +36,7 @@
 - **model_surface:** n/a reason=модель продукт не вызывает; поверхность объявляется с первым вызовом модели — волна В3 (§14)
 - **rule_enforcers:** n/a reason=model_surface не объявлена
 - **canon_drift_waiver:** no
-- **baseline_growth_waiver:** none
+- **baseline_growth_waiver:** `file_length_baseline.txt` [exemption] `deploy/deploy.py` 3064 → 3070 — снимок равен длине файла (A290), в пределах слова владельца 2026-12-07 (потолок 3100); +6 — вход `up --rehearsal` с дайджестами
 - **observability:** 1
 - **observe_signal:** первый push в main после слияния 6в-5 — джоба `publish`: строка итога с дайджестами обоих образов и «репетиция по реестру — ок»; затем `docker pull` без входа по слову владельца о публичности пакетов
 - **observe_until:** неделя после слияния 6в-5

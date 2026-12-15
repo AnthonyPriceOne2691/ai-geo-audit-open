@@ -21,6 +21,13 @@
 - A62 в прогоне публикации — файла пробы нет в копии и в образе (находка третьей [П]1):
   `backend/tests/test_stack_oracle.py::test_a62_probe_data_is_planted_only_outside_the_publish_run`,
   `::test_a62_package_of_the_publish_run_is_the_copy_without_probe_data`.
+- Наблюдения worker в памятке (решение ведущей 2026-12-15, сигналы наблюдений воркера и задачи
+  аудита):
+  `backend/tests/test_stack_oracle_observe.py::test_a213_worker_stub_refusal_names_the_address`,
+  `::test_a213_database_counts_worker_task_connections`,
+  `::test_a213_worker_exits_judge_copies_only`,
+  `::test_a213_worker_journal_ring_outcome_and_failed_registry`,
+  `::test_a213_worker_registry_reads_failed_jobs_without_cleanup`.
 - `backend/tests/test_registry_rehearsal.py::test_settle_waits_for_living_children_up_to_its_limit`
 - `backend/tests/test_registry_rehearsal.py::test_serve_answers_on_loopback`
 
@@ -35,6 +42,7 @@
 - [x] T4: `publish.yml` и публикация оракула (К1, К2) — тесты, код.
 - [x] T5: репетиция по реестру (К4) — тесты, код; `up --rehearsal` с обоими дайджестами —
   decisions.
+- [x] T7: наблюдения worker в памятке (решение ведущей 2026-12-15) — тесты, памятка.
 - [ ] T6: сверка — eval-smoke, verify-report с номером прогона, строка сверки в запросе.
 
 ## Уроки по путям T3
@@ -51,8 +59,16 @@
   запроса.
 - L189 — учтён: ключ прежней пары в тесте маски — имя окружения шага, значение — переменной;
   хук секретов чист.
-- L184, L274, L340, L444 — не применимы: разовых контейнеров, томов, кодов входа и копий worker
-  T3 не меняет; новые тома `up` восстановления снимает уборка по разнице томов с началом шага.
+- L274 — не применим: новые тома `up` восстановления снимает уборка по разнице томов с началом
+  шага. L184, L340, L444 — к T7 ниже.
+
+## Уроки по путям T7
+
+- L184 — применён: шум compose у разового worker с заглушкой не в счёт — суд ищет ожидаемые
+  строки подряд в одном потоке.
+- L444 — применён: копии worker в отборе выходов — шаблоном `ai-geo-audit-worker-<номер>`, без
+  списка имён и без числа копий.
+- L340 — проверен: каждую из 11 порч блоков worker убивает свой случай, а не случай другого смысла.
 - L448 — рассмотрен: наблюдения памятки судят один поток по порядку (`exec 2>&1` в
   `deploy_memo.script`) — то, что видит оператор; строки отказа migrate идут в stderr, код
   судится отдельно, `Traceback` и подменённое значение — по обоим потокам.

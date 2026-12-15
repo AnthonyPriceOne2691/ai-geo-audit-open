@@ -27,6 +27,8 @@ JOURNAL = (
     "SELECT audit_id, from_status, to_status, at, author_id FROM audit_transitions ORDER BY id"
 )
 APPEND_ONLY = "журнал смен статуса только дописывается — строку не правят и не удаляют"
+#: Ревизия до журнала смен — явным номером: шаг `-1` снял бы ревизию, что легла выше.
+BEFORE = "0015"
 NOT_EMPTY = "журнал смен статуса не пуст — откат стёр бы историю: схему меняет ревизия вперёд"
 SEQUENCE = "pg_get_serial_sequence('audit_transitions', 'id')::regclass"
 
@@ -143,11 +145,11 @@ async def test_a965_the_revision_goes_back_only_over_an_empty_journal(
     before = await fetch(JOURNAL)
     try:
         check = dbtools.alembic("check")
-        refused = dbtools.alembic("downgrade", "-1")
+        refused = dbtools.alembic("downgrade", BEFORE)
         kept = (await version(), await fetch(JOURNAL))
         await dbtools.truncate(committed)
         emptied = await fetch(JOURNAL)
-        down = dbtools.alembic("downgrade", "-1")
+        down = dbtools.alembic("downgrade", BEFORE)
         gone = "audit_transitions" not in await public_tables()
         again = dbtools.alembic("upgrade", "head")
         back = "audit_transitions" in await public_tables()

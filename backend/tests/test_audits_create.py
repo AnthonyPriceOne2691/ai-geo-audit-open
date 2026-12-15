@@ -15,9 +15,10 @@ from typing import Any
 
 import params_sample
 import pytest
-from params_sample import ONE
+from params_sample import ONE, TWO
 from reference_sample import SAMPLE, SAMPLE2, insert_all, insert_revision
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from test_audit_forecast import expect, fc
 from test_audits_domain import CANON, WORD
 from test_sets_builtin import HOLDERS, fetch_one
 from test_sets_create import R1, fetch, ids_of, raw_set
@@ -25,7 +26,7 @@ from test_sets_models import NAME, connect
 
 from ai_geo_audit.audits import create
 from ai_geo_audit.audits.domain import AuditRefusedError
-from ai_geo_audit.audits.models import Audit
+from ai_geo_audit.audits.models import Audit, AuditMode
 from ai_geo_audit.sets import publication, service
 from ai_geo_audit.sets.models import CheckSetVersion
 from ai_geo_audit.settings import values
@@ -564,3 +565,59 @@ async def test_a369_locales_come_from_the_setting(committed: AsyncEngine) -> Non
         ("страна не из списка настроек — выберите страну из списка", False, 0),
         0,
     )
+
+
+FORECASTS = "SELECT id, mode, page_limit, forecast_seconds FROM audits ORDER BY id"
+
+
+#: Ключ прогноза и режим, чью пару он держит: создание читает пару только своего режима.
+FORECAST_KEYS = [
+    (key, "urgent" if "_URGENT_" in key else "economy")
+    for key in params_sample.KEYS
+    if key.startswith("AUDIT_FORECAST_")
+]
+
+
+async def test_a1747_creation_writes_the_forecast_and_later_keys_do_not_move_it(
+    committed: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A1747: при ONE `create_audit(П)` — № 1 экономный с пределом-умолчанием ONE и прогнозом по
+    ONE в строке; ключи сменили на TWO — запись № 1 та же, `of_audit` отдаёт её; № 2 (страна `PL`)
+    при TWO — прогноз по TWO. У № 1 запись сняли (как у строки до ревизии) — `of_audit` считает по
+    нынешним ключам, TWO. Создание и есть запуск: оба — «в очереди»."""
+    v1 = await arrange(committed)
+    first = await run(committed, v1)
+    params_sample.use(monkeypatch, TWO)
+    second = await run(committed, v1, country="PL")
+    rows = await fetch(FORECASTS)
+    await execute("UPDATE audits SET forecast_seconds = NULL WHERE id = 1")
+    [(_, _, limit_one, unset)] = (await fetch(FORECASTS))[:1]
+    economy = AuditMode.ECONOMY
+    one = expect(ONE, economy, ONE.page_limit_default)
+    two = expect(TWO, economy, TWO.page_limit_default)
+    assert (first, second) == ((created(1), False, 0), (created(2), False, 0))
+    assert rows == [
+        (1, "economy", ONE.page_limit_default, one),
+        (2, "economy", TWO.page_limit_default, two),
+    ]
+    assert fc().of_audit(economy, ONE.page_limit_default, one) == one
+    assert (unset, fc().of_audit(economy, limit_one, unset)) == (
+        None,
+        expect(TWO, economy, ONE.page_limit_default),
+    )
+
+
+@pytest.mark.parametrize(("key", "mode"), FORECAST_KEYS)
+async def test_a1747_without_a_forecast_key_creation_names_it_before_the_base(
+    committed: AsyncEngine, monkeypatch: pytest.MonkeyPatch, key: str, mode: str
+) -> None:
+    """A1747, край: ключа прогноза нет — `create_audit(П)` режима этого ключа — отказ «не задан
+    `<ключ>`» до базы: сессия не в транзакции, держателей `AUDIT_START` нет. Аудит другого режима
+    создаётся: создание читает пару только своего режима. Пределы ввода читаются раньше — A902
+    по-прежнему называет `AUDIT_PAGE_LIMITS` первым."""
+    v1 = await arrange(committed)
+    params_sample.unset(monkeypatch, key)
+    said = await run(committed, v1, mode=mode)
+    other = "economy" if mode == "urgent" else "urgent"
+    made = await run(committed, v1, mode=other)
+    assert (said, made[0][1]) == ((f"не задан `{key}`", False, 0), "queued")

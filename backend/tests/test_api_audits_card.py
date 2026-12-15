@@ -16,7 +16,7 @@ from api_probes import PASS, build, client, use_database
 from authtools import accounts, hashes  # noqa: F401 -- фикстуры по именам
 from passtools import signing  # noqa: F401 -- фикстура по имени: секрет `S`
 from sqlalchemy.ext.asyncio import AsyncEngine
-from test_api_audits_list import CREATED, row
+from test_api_audits_list import CREATED, freeze, row, started_at_read
 from test_audits_models import BASE, insert_committed
 from test_sets_models import NAME
 
@@ -37,9 +37,14 @@ async def api(
         yield found
 
 
-async def test_a962_the_card_is_the_item_with_its_own_fields(api: httpx.AsyncClient) -> None:
+async def test_a962_the_card_is_the_item_with_its_own_fields(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A962: карточка — поля элемента, `set` с номером, названием и версией, параметры ввода как в
-    базе, `started_at`; `reason` и `launched_by` — `null`; время — UTC с `Z`."""
+    базе, `started_at`; `ready_at` и прогноз — от Ч3.7 по пределу аудита; `reason` и `launched_by`
+    — `null`; время — UTC с `Z`."""
+    freeze(monkeypatch)
+    ready_at, took = started_at_read(300)
     extra = {"stage": "crawl", "started_at": CREATED, "page_limit": 300, "queries": ["q"]}
     extra |= {"competitors": ["b.example.org"], "sc_sitemap_submitted": True}
     await insert_committed(*BASE, row(1, "running", **extra, logs_ai_bots="served"), journal=False)
@@ -56,10 +61,10 @@ async def test_a962_the_card_is_the_item_with_its_own_fields(api: httpx.AsyncCli
             "stage": {"name": "crawl", "title": None},
             "place": None,
             "progress": None,
-            "ready_at": None,
+            "ready_at": ready_at,
             "created_at": "2026-12-11T09:00:00Z",
             "finished_at": None,
-            "duration": {"fact": None, "forecast": None},
+            "duration": {"fact": None, "forecast": took},
             "after_hang": False,
             "pause_reason": None,
             "actions": [],
@@ -81,9 +86,11 @@ async def test_a962_the_card_is_the_item_with_its_own_fields(api: httpx.AsyncCli
 
 async def test_a962_the_card_is_the_same_for_every_role(
     accounts: dict[str, User],  # noqa: F811 -- фикстура
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A962: с `pu`, `pm`, `pa` — 200 и одна и та же карточка; без пропуска и с `pn` карточки
-    нет."""
+    """A962: с `pu`, `pm`, `pa` — 200 и одна и та же карточка при одном времени чтения; без пропуска
+    и с `pn` карточки нет."""
+    freeze(monkeypatch)
     await insert_committed(*BASE, row(1, "queued"), journal=False)
     async with client(create_app()) as http:
         out = await http.get("/api/audits/1")

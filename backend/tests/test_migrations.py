@@ -35,6 +35,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.ext.asyncio import AsyncEngine
+from test_audits_models import AUDIT, BASE, insert_rows, seed
 
 from ai_geo_audit import config, schema
 from ai_geo_audit.storage import models, revisions
@@ -496,3 +497,66 @@ async def test_a236_raw_setting_insert_is_refused_by_its_own_constraint(
     base = {"name": "audits_parallel", "value": str(ONE.parallel_default)}
     # A301: `refused_by` ушёл в dbtools ради вставок A301 в три таблицы — отсюда форма вызова.
     assert await refused_by(*(("setting_versions", base | row) for row in rows)) == constraint
+
+
+#: Ревизия прогноза — по концу имени файла: номер решается на слиянии (голова main).
+FILE_FORECAST = "_audit_forecast.py"
+
+
+FORECAST_CHECK = "ck_audits_forecast_seconds"
+
+
+COLUMN = (
+    "SELECT count(*) FROM information_schema.columns"
+    " WHERE table_name = 'audits' AND column_name = 'forecast_seconds'"
+)
+
+
+async def audit_try(**changes: object) -> tuple[str, str]:
+    """Сырая вставка аудита своей транзакцией: годна — («ok», «»); отказ — код и имя ограничения."""
+    conn = await asyncpg.connect(dbtools._raw(dbtools.own_url()))
+    try:
+        async with conn.transaction():
+            await insert_rows(conn, ("audits", AUDIT | changes))
+    except asyncpg.PostgresError as refused:
+        return (str(refused.sqlstate), str(getattr(refused, "constraint_name", "") or ""))
+    finally:
+        await conn.close()
+    return ("ok", "")
+
+
+async def fetch_value(query: str) -> object:
+    conn = await asyncpg.connect(dbtools._raw(dbtools.own_url()))
+    try:
+        return await conn.fetchval(query)
+    finally:
+        await conn.close()
+
+
+async def test_a1748_forecast_column_comes_and_goes(engine: AsyncEngine) -> None:
+    """A1748: ревизия прогноза — своим файлом. До неё в базе аудит; подъём — колонка
+    `forecast_seconds` есть, у прежней строки `NULL`, сверка моделей пуста, голова — `dbtools.HEAD`;
+    запись 0 — отказ `ck_audits_forecast_seconds`, 1 — годна; откат — колонки нет; снова подъём
+    проходит. Голова — в `finally`."""
+    script = ScriptDirectory.from_config(Config(str(dbtools.BACKEND / "alembic.ini")))
+    found = [r for r in script.walk_revisions() if Path(r.path).name.endswith(FILE_FORECAST)]
+    assert len(found) == 1, "ревизии прогноза нет"
+    before = str(found[0].down_revision)
+    await dbtools.empty_schema(dbtools.own_url())
+    try:
+        under = dbtools.alembic("upgrade", before)
+        await seed(*BASE, ("audits", AUDIT))
+        up = dbtools.alembic("upgrade", "head")
+        head, model = await version(), await diffs(engine, schema.metadata)
+        kept = await fetch_value("SELECT forecast_seconds IS NULL FROM audits")
+        tries = {n: await audit_try(domain=f"b{n}.example.org", forecast_seconds=n) for n in (0, 1)}
+        down = dbtools.alembic("downgrade", before)
+        below, gone = await version(), await fetch_value(COLUMN)
+        again = dbtools.alembic("upgrade", "head")
+        back = await fetch_value(COLUMN)
+    finally:
+        await dbtools.prepare()
+    runs = {"до": under, "вверх": up, "вниз": down, "снова": again}
+    assert {what: run.stderr[-800:] for what, run in runs.items() if run.returncode} == {}
+    assert (head, model, kept, below, gone, back) == (dbtools.HEAD, [], True, before, 0, 1)
+    assert tries == {0: ("23514", FORECAST_CHECK), 1: ("ok", "")}

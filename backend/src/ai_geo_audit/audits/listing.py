@@ -1,7 +1,8 @@
 """Чтение списка аудитов (Ч3.9а) одной короткой транзакцией REPEATABLE READ READ ONLY: страница,
 `total`, числа и место — из одного снимка (проба 1 шага 0); замков нет. Запросов — постоянное
 число, не по строке страницы: страница со всем нужным одним запросом, `total`, числа по статусам
-вместе с `waiting_max_id`, N из настройки.
+вместе с `waiting_max_id`, N из настройки, снимок очереди для дат готовности (Ч3.7) — по всей
+очереди, а не по странице.
 
 Страница — подзапрос с номером строки по ключам порядка (`ordering.keys`), `LIMIT` и `OFFSET` —
 по нему, и внешний запрос сортируется по тому же номеру: соединение с целями порядок не держит
@@ -11,21 +12,20 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Final, cast
+from typing import Any, Final
 
 from sqlalchemy import ColumnElement, Row, Select, case, exists, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from ai_geo_audit.audits import timeline
+from ai_geo_audit.audits import forecast, timeline
 from ai_geo_audit.audits.models import Audit, AuditMode, AuditStatus, AuditStep, StepStatus
 from ai_geo_audit.audits.ordering import STATUSES, View, keys, places
 from ai_geo_audit.audits.progress import percent
 from ai_geo_audit.sets.models import CheckSetVersion, VersionStatus
-from ai_geo_audit.settings import values
-from ai_geo_audit.settings.values import SettingInvalid
 
 #: Статусы, у которых есть действие «повторить», если у набора есть активная версия.
 REPEATABLE: Final = (AuditStatus.DONE, AuditStatus.CANCELLED, AuditStatus.FAILED)
@@ -59,6 +59,8 @@ class Item:
     created_at: datetime
     finished_at: datetime | None
     fact: int | None
+    forecast: int
+    ready_at: datetime | None
     repeat: bool
 
 
@@ -122,6 +124,7 @@ def _page(request: ListRequest) -> Select[Any]:
     columns = (Audit.id, Audit.domain, Audit.language, Audit.country, Audit.mode, Audit.status)
     return (
         select(*columns, Audit.stage, place.c.place, steps.c.targets, steps.c.done)
+        .add_columns(Audit.page_limit, Audit.forecast_seconds)
         .add_columns(Audit.created_at, page.c.finished_at, page.c.fact, _repeat().label("repeat"))
         .join(page, page.c.id == Audit.id)
         .outerjoin(place, place.c.id == Audit.id)
@@ -130,16 +133,9 @@ def _page(request: ListRequest) -> Select[Any]:
     )
 
 
-async def _limit(session: AsyncSession) -> int | None:
-    """N из настройки; негодное — `None`: строку журнала уже пишет `values.current`."""
-    try:
-        return cast(int, (await values.current(session, "audits_parallel")).value)
-    except SettingInvalid:
-        return None
-
-
-def item_of(r: Row[Any], made: int, targets: int) -> Item:
-    """Элемент списка из строки запроса с колонками `Item`; общий у списка и карточки."""
+def item_of(r: Row[Any], made: int, targets: int, dates: Mapping[int, datetime | None]) -> Item:
+    """Элемент списка из строки запроса с колонками `Item`; общий у списка и карточки. `dates` —
+    даты готовности очереди: у аудита не из очереди даты нет."""
     return Item(
         id=r.id,
         domain=r.domain,
@@ -153,6 +149,8 @@ def item_of(r: Row[Any], made: int, targets: int) -> Item:
         created_at=r.created_at,
         finished_at=r.finished_at,
         fact=r.fact,
+        forecast=forecast.of_audit(r.mode, r.page_limit, r.forecast_seconds),
+        ready_at=dates.get(r.id),
         repeat=bool(r.repeat),
     )
 
@@ -167,9 +165,10 @@ async def read_list(session: AsyncSession, request: ListRequest) -> Listing:
         numbers = [func.count().filter(Audit.status == status) for status in AuditStatus]
         waiting = func.max(Audit.id).filter(Audit.status.in_(WAITING))
         *counted, waiting_max_id = (await session.execute(select(*numbers, waiting))).one()
-        limit = await _limit(session)
+        limit = await forecast.current_parallel(session)
+        dates = await forecast.dates(session, limit)
     finally:
         await session.rollback()
-    items = tuple(item_of(r, r.done or 0, r.targets or 0) for r in rows)
+    items = tuple(item_of(r, r.done or 0, r.targets or 0, dates) for r in rows)
     counts = dict(zip(AuditStatus, counted, strict=True))
     return Listing(items, total, QueueState(limit, counts, waiting_max_id))

@@ -3,7 +3,8 @@
 Порядок спеки: в начатой транзакции — отказ до замка, её не трогаем; ввод — функциями Ч3.1а до
 запроса к базе; первыми запросами — предел ожидания и замок; под замком — пары из настройки,
 активная редакция, версия набора `FOR SHARE` с `populate_existing`, сверка пары «версия —
-редакция» `codes_of`, поиск «такого же» столбцами, вставка «в очереди» и явная фиксация. Код 55P03
+редакция» `codes_of`, поиск «такого же» столбцами, вставка «в очереди» с прогнозом длительности
+(Ч3.7, посчитан до базы) и явная фиксация. Код 55P03
 на замке и на любом запросе работы — отказ «другая запись»; сбой до фиксации — «аудит не создан»,
 на фиксации — `rollback()` и «мог быть создан». Тексты исключений базы, драйвера и кодека в отказы
 и сбои не идут (L57). Уровень — READ COMMITTED, умолчание базы: под REPEATABLE READ снимок взял бы
@@ -20,8 +21,9 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ai_geo_audit import config
+from ai_geo_audit.audits import forecast
 from ai_geo_audit.audits.domain import AuditRefusedError, display
-from ai_geo_audit.audits.models import ACTIVE, WORDS, Audit, AuditStatus
+from ai_geo_audit.audits.models import ACTIVE, WORDS, Audit, AuditMode, AuditStatus
 from ai_geo_audit.audits.params import Limits, Params, check_locale, check_params
 from ai_geo_audit.reference.models import ReferenceRevision
 from ai_geo_audit.reference.store import NOT_LOADED, NotLoadedError, active_revision
@@ -93,6 +95,16 @@ def _limits() -> Limits:
         raise AuditRefusedError(str(missing)) from None
 
 
+def _forecast(params: Params) -> int:
+    """Прогноз длительности по режиму и пределу аудита — по ключам в миг создания, до базы (К17).
+    Ключ пары режима не задан — отказ «не задан `<ключ>`»: пару другого режима создание не читает
+    (A1747); пределы ввода читаются раньше (A902)."""
+    try:
+        return forecast.seconds(AuditMode(params.mode), params.page_limit)
+    except config.NotSetError as missing:
+        raise AuditRefusedError(str(missing)) from None
+
+
 async def create_audit(
     session: AsyncSession, raw: Mapping[str, object], *, set_version_id: object
 ) -> Created:
@@ -103,10 +115,11 @@ async def create_audit(
     if session.in_transaction():
         raise AuditRefusedError(NOT_FRESH)
     params = check_params(raw, _limits())
+    seconds = _forecast(params)
     if type(set_version_id) is not int:
         raise AuditRefusedError(NO_SET)
     try:
-        outcome = await _work(session, params, set_version_id)
+        outcome = await _work(session, params, set_version_id, seconds)
     except AuditRefusedError:
         await session.rollback()
         raise
@@ -124,7 +137,7 @@ async def create_audit(
     return outcome
 
 
-async def _work(session: AsyncSession, params: Params, version_id: int) -> Created:
+async def _work(session: AsyncSession, params: Params, version_id: int, seconds: int) -> Created:
     """Шаги под замком по порядку спеки: версия и пара читаются раньше поиска такого же."""
     await _lock(session)
     params = await _locale(session, params)
@@ -134,7 +147,7 @@ async def _work(session: AsyncSession, params: Params, version_id: int) -> Creat
     same = await _same(session, params)
     if same is not None:
         return same
-    number, status = await insert_audit(session, params, version_id, revision.id)
+    number, status = await insert_audit(session, params, version_id, revision.id, seconds)
     return Created(number, status, CREATED.format(number, WORDS[status]), written=True)
 
 
@@ -215,14 +228,17 @@ async def _same(session: AsyncSession, params: Params) -> Created | None:
 
 
 async def insert_audit(
-    session: AsyncSession, params: Params, version_id: int, revision_id: int
+    session: AsyncSession, params: Params, version_id: int, revision_id: int, seconds: int
 ) -> tuple[int, AuditStatus]:
     """Вставка аудита «в очереди» — номер и статус из базы; точка подмены сбоя записи (A363).
-    Колонки — поля `Params` под теми же именами, кроме пометок домена."""
+    Колонки — поля `Params` под теми же именами, кроме пометок домена; прогноз — `seconds`."""
     columns = params._asdict()
     del columns["notes"]
     new = insert(Audit).values(
-        **columns, check_set_version_id=version_id, reference_revision_id=revision_id
+        **columns,
+        check_set_version_id=version_id,
+        reference_revision_id=revision_id,
+        forecast_seconds=seconds,
     )
     number, status = (await session.execute(new.returning(Audit.id, Audit.status))).one()
     return number, status

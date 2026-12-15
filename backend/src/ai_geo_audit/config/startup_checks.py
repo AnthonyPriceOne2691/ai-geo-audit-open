@@ -64,7 +64,16 @@ _CHAT_ID = re.compile(r"-?[0-9]+")
 #: оценки версии 0 нужны обоим: без них чтение настройки отказывает на первом запросе, а не на
 #: старте. Пауза экономного режима и предел разных `href` страницы — только worker: их читает обход.
 #: Команде учёток — адреса базы и очереди, оба из списка api (L138): тревога «новый Админ» идёт в
-#: исходящие Redis.
+#: исходящие Redis. Ключи прогноза срока (Ч3.7) — у обоих: api пишет прогноз при создании и отдаёт
+#: даты, worker берёт срок обхода (A1732).
+_FORECAST = frozenset(
+    {
+        "AUDIT_FORECAST_URGENT_BASE_SECONDS",
+        "AUDIT_FORECAST_URGENT_PAGE_MS",
+        "AUDIT_FORECAST_ECONOMY_BASE_SECONDS",
+        "AUDIT_FORECAST_ECONOMY_PAGE_MS",
+    }
+)
 _NEEDS: dict[Process, frozenset[str]] = {
     "api": frozenset(
         {
@@ -84,7 +93,8 @@ _NEEDS: dict[Process, frozenset[str]] = {
             "AUDIT_SCORE_WEIGHTS",
             "AUDIT_SCORE_MIDDLE_SHARE",
         }
-    ),
+    )
+    | _FORECAST,
     "worker": frozenset(
         {
             "DATABASE_URL",
@@ -97,7 +107,8 @@ _NEEDS: dict[Process, frozenset[str]] = {
             "CRAWL_ECONOMY_PAUSE_SECONDS",
             "CRAWL_PAGE_HREFS_MAX",
         }
-    ),
+    )
+    | _FORECAST,
     "migrate": frozenset({"DATABASE_URL"}),
     "reference": frozenset({"DATABASE_URL"}),
     "accounts": frozenset({"DATABASE_URL", "REDIS_URL"}),

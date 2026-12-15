@@ -1,5 +1,5 @@
-"""Условные значения ключей параметров аудита, паузы экономного режима и предела разных `href`
-страницы — два набора.
+"""Условные значения ключей параметров аудита, прогноза срока, паузы экономного режима и предела
+разных `href` страницы — два набора.
 
 Наборы заведомо не равны настоящим: настоящие задаёт владелец в файле окружения сервера. Ожидания
 тестов строятся от констант набора, а не литералами. `use(monkeypatch, набор)` ставит набор в
@@ -33,6 +33,10 @@ class Sample:
     #: Веса уровней — словарь: из хеша набора исключены, сравнение — по значению.
     score_weights: dict[str, int] = field(hash=False)
     score_middle_share: str
+    forecast_urgent_base_seconds: int
+    forecast_urgent_page_ms: int
+    forecast_economy_base_seconds: int
+    forecast_economy_page_ms: int
 
     def env(self) -> dict[str, str]:
         """Набор как строки окружения — по имени ключа."""
@@ -47,6 +51,10 @@ class Sample:
             "CRAWL_PAGE_HREFS_MAX": str(self.page_hrefs_max),
             "AUDIT_SCORE_WEIGHTS": json.dumps(self.score_weights),
             "AUDIT_SCORE_MIDDLE_SHARE": self.score_middle_share,
+            "AUDIT_FORECAST_URGENT_BASE_SECONDS": str(self.forecast_urgent_base_seconds),
+            "AUDIT_FORECAST_URGENT_PAGE_MS": str(self.forecast_urgent_page_ms),
+            "AUDIT_FORECAST_ECONOMY_BASE_SECONDS": str(self.forecast_economy_base_seconds),
+            "AUDIT_FORECAST_ECONOMY_PAGE_MS": str(self.forecast_economy_page_ms),
         }
 
 
@@ -61,6 +69,10 @@ ONE = Sample(
     page_hrefs_max=3046,
     score_weights={"critical": 9, "important": 5, "low": 4},
     score_middle_share="0.375",
+    forecast_urgent_base_seconds=97,
+    forecast_urgent_page_ms=13,
+    forecast_economy_base_seconds=61,
+    forecast_economy_page_ms=211,
 )
 TWO = Sample(
     page_limits=(241, 331, 977),
@@ -73,6 +85,10 @@ TWO = Sample(
     page_hrefs_max=2217,
     score_weights={"critical": 8, "important": 7, "low": 5},
     score_middle_share="0.625",
+    forecast_urgent_base_seconds=53,
+    forecast_urgent_page_ms=29,
+    forecast_economy_base_seconds=83,
+    forecast_economy_page_ms=157,
 )
 #: Ключи наборов — в порядке полей `Sample`.
 KEYS = tuple(ONE.env())

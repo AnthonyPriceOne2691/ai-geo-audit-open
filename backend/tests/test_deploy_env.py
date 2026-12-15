@@ -49,6 +49,10 @@ OWNER = [
     "AUDIT_SCORE_MIDDLE_SHARE",
     "CRAWL_ECONOMY_PAUSE_SECONDS",
     "CRAWL_PAGE_HREFS_MAX",
+    "AUDIT_FORECAST_URGENT_BASE_SECONDS",
+    "AUDIT_FORECAST_URGENT_PAGE_MS",
+    "AUDIT_FORECAST_ECONOMY_BASE_SECONDS",
+    "AUDIT_FORECAST_ECONOMY_PAGE_MS",
 ]
 DEPLOY = ["BACKEND_IMAGE", "WEB_IMAGE"]
 #: Имена файла сервера, которые читает только скрипт, не compose.
@@ -110,7 +114,7 @@ def said(ctx: Any) -> str:
 
 
 def test_a182_server_block_names_and_marks_in_the_sample() -> None:
-    """A182: блок «сервер» образца — 21 имя по трём пометкам: «создаёт скрипт», «задаёт
+    """A182: блок «сервер» образца — имена под тремя пометками: «создаёт скрипт», «задаёт
     владелец», «пишет выкат»; у паролей и адресов — заглушка (A176)."""
     block = sample_block(SAMPLE.read_text(encoding="utf-8"))
     by_mark = {mark: [n for n, (m, _) in block.items() if m == mark] for mark in MARKS}

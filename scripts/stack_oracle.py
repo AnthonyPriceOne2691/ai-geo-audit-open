@@ -64,6 +64,10 @@ BUILD_ARG_NAMES = (
     "ALERT_TELEGRAM_CHAT_ID",
     "API_TRUSTED_PROXIES",
     "AUDIT_COMPETITORS_MAX",
+    "AUDIT_FORECAST_ECONOMY_BASE_SECONDS",
+    "AUDIT_FORECAST_ECONOMY_PAGE_MS",
+    "AUDIT_FORECAST_URGENT_BASE_SECONDS",
+    "AUDIT_FORECAST_URGENT_PAGE_MS",
     "AUDIT_PAGE_LIMITS",
     "AUDIT_PAGE_LIMIT_DEFAULT",
     "AUDIT_PARALLEL_DEFAULT",
@@ -182,11 +186,8 @@ def uv_versions(root: Path) -> tuple[dict[str, str], list[str], str]:
     problems = ["CI есть, а версии uv в нём нет"] * (workflows.is_dir() and not ci)
     problems += [f"версии uv разошлись: {versions}"] * (len(set(versions.values())) > 1)
     problems += ["в Dockerfile нет образа uv"] * (not image)
-    return (
-        versions,
-        problems,
-        "" if workflows.is_dir() else "файлов CI нет — сверять uv с CI не с чем",
-    )
+    note = "" if workflows.is_dir() else "файлов CI нет — сверять uv с CI не с чем"
+    return versions, problems, note
 
 
 def minor(text: str) -> str:

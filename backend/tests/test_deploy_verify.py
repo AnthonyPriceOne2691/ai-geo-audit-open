@@ -29,6 +29,7 @@ from deploy_fakes import (
     tool,
     verify_machine,
 )
+from test_config_audit import READ_BY_BOTH
 from test_deploy_history import canon
 from test_deploy_raise import head, stack_ctx
 from test_deploy_up import GOOD, changes, rows, up
@@ -46,8 +47,7 @@ OWNERS = (
     "AUDIT_COMPETITORS_MAX",
     "AUDIT_PARALLEL_DEFAULT",
     "AUDIT_PARALLEL_MAX",
-    "AUDIT_SCORE_WEIGHTS",
-    "AUDIT_SCORE_MIDDLE_SHARE",
+    *READ_BY_BOTH,
 )
 REACHED = [f"{name} дошёл до api" for name in OWNERS]
 #: Число «общих» в снимке — чужие контейнеры машины записей.

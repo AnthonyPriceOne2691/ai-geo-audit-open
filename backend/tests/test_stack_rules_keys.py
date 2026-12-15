@@ -36,9 +36,10 @@ def drop(service: str, name: str) -> Callable[[dict[str, Any]], None]:
 
 
 def test_keys_of_each_reader_stand_with_an_empty_substitution() -> None:
-    """У api — восемь ключей параметров, у worker — четыре: копии и запас роста; правило оценки — у
-    обоих; в верном стеке каждый — `${ИМЯ:-}`, и правила нарушений не находят."""
-    assert {service: len(names) for service, names in READERS.items()} == {"api": 8, "worker": 4}
+    """У api — шесть ключей параметров, у worker — два: копии и запас роста; правило оценки и
+    четыре ключа срока (Ч3.7) — у обоих; в верном стеке каждый — `${ИМЯ:-}`, и правила нарушений не
+    находят."""
+    assert {service: len(names) for service, names in READERS.items()} == {"api": 12, "worker": 8}
     config = valid()
     for service, names in READERS.items():
         given = config["services"][service]["environment"]

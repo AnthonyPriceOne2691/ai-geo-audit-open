@@ -389,6 +389,8 @@ PASS = {"X-Access-Token": probes.PASS}
 CONSOLES = ("/api/docs", "/api/redoc")
 REDIRECTS = ("/api/docs/oauth2-redirect", "/docs/oauth2-redirect")
 OPEN_IN_DEVELOPMENT = ["/api/docs", "/api/health", "/api/openapi.json", "/api/redoc"]
+#: Пути схемы `create_app()` (A51, правило списков): маршруты сеанса Ч1.9а и здоровье.
+SCHEMA_PATHS = ["/api/auth/logout", "/api/auth/me", "/api/auth/renew", "/api/health"]
 PROD_PATHS = (
     "/api/openapi.json",
     "/api/docs",
@@ -416,7 +418,8 @@ async def test_a51_schema_and_consoles_are_open_in_development(
     monkeypatch: pytest.MonkeyPatch, app_module: ModuleType, env: str
 ) -> None:
     """A51: `APP_ENV=dev` и `test`, `create_app()`; без пропуска схема — 200 `application/json`, в
-    `paths` ровно `/api/health`, схем входа нет; консоли — 200 `text/html`, обе ссылаются на
+    `paths` ровно `/api/auth/logout`, `/api/auth/me`, `/api/auth/renew` и `/api/health`, схема
+    входа одна — `apiKey` заголовка `X-Access-Token`; консоли — 200 `text/html`, обе ссылаются на
     `/api/openapi.json`, слова `oauth2RedirectUrl` нет. Оба пути oauth2-redirect — 403
     `signed-out` без пропуска и 404 `not-found` с ним; `swagger_ui_oauth2_redirect_url` — `None`
     (проба 10). У приложения тестов с закрытой пробой — одна схема входа, `apiKey` заголовка
@@ -434,7 +437,9 @@ async def test_a51_schema_and_consoles_are_open_in_development(
         probe_schema = (await http.get("/api/openapi.json", headers=PASS)).json()
     body = schema.json()
     assert (schema.status_code, schema.headers["content-type"]) == (200, "application/json")
-    assert (sorted(body["paths"]), "components" in body) == (["/api/health"], False)
+    assert sorted(body["paths"]) == SCHEMA_PATHS
+    own = list(body["components"]["securitySchemes"].values())
+    assert own == [{"type": "apiKey", "in": "header", "name": "X-Access-Token"}]
     for page in consoles:
         shown = (page.status_code, page.headers["content-type"].split(";")[0])
         assert shown == (200, "text/html")

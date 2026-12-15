@@ -18,7 +18,7 @@ from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException
 
 from ai_geo_audit import config
-from ai_geo_audit.api import access, contract, health
+from ai_geo_audit.api import access, auth, contract, health
 from ai_geo_audit.api.middleware import EntryLayer
 from ai_geo_audit.config.startup_checks import check_startup
 from ai_geo_audit.logs.setup import setup_logging
@@ -61,6 +61,7 @@ def create_app(
     app.add_exception_handler(HTTPException, contract.on_http_exception)
     app.add_exception_handler(RequestValidationError, contract.on_validation_error)
     app.include_router(health.router)
+    app.include_router(auth.router)
     app.add_middleware(EntryLayer, visitor_for=visitor_for, open_paths=listed)
     return app
 

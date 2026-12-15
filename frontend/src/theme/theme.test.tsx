@@ -200,13 +200,15 @@ describe('роли Mantine', () => {
     expect(low).toEqual([]);
   });
 
-  it('F11: подпись на заливке основного цвета — onPrimary; прочие виды и цвета — как у Mantine', () => {
+  it('F11: подпись на заливке основного цвета — onPrimary; прочие виды и цвета, кроме серого subtle кнопки показа пароля, — как у Mantine', () => {
     const input = (variant: string, color: string = P) => ({ color, theme: merged, variant });
     expect(variantColorResolver(input('filled')).color).toBe(cssVar('onPrimary'));
     const others = ['light', 'outline', 'subtle', 'default', 'transparent', 'white'].map((v) =>
       input(v),
     );
-    for (const one of [...others, input('filled', 'red')]) {
+    // Свой серый — только у subtle: серый прочих видов — как у Mantine.
+    const grays = ['filled', 'light', 'outline', 'default'].map((v) => input(v, 'gray'));
+    for (const one of [...others, ...grays, input('filled', 'red')]) {
       expect(variantColorResolver(one)).toEqual(defaultVariantColorsResolver(one));
     }
   });

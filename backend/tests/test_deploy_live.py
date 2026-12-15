@@ -481,10 +481,15 @@ def up_out(rows: tuple[str, ...] = UP_ROWS) -> str:
     return "".join(f"2026-11-30T10:00:00Z {row}\n" for row in rows)
 
 
+#: Второй годный ответ — у отказа, чьи слова зависят от чужой стороны (видимость пакета реестра).
+OTHER = "образ backend: второй известный ответ"
+
+
 @pytest.mark.parametrize(
     ("code", "out", "same", "why"),
     [
         (1, up_out(), True, None),
+        (1, up_out((*UP_ROWS[:3], f"итог: отказ — {OTHER}")), True, None),
         (0, up_out(), True, "up — код 0, нужен 1"),
         (
             1,
@@ -496,23 +501,31 @@ def up_out(rows: tuple[str, ...] = UP_ROWS) -> str:
         (1, "", True, "отказ up — не тот: пусто"),
         (1, up_out(), False, "образы, контейнеры, сети или файл сервера тронуты"),
     ],
-    ids=["отказ", "код-0", "не-та-строка", "без-не-тронуты", "пусто", "машина-тронута"],
+    ids=[
+        "отказ",
+        "второй-годный",
+        "код-0",
+        "не-та-строка",
+        "без-не-тронуты",
+        "пусто",
+        "машина-тронута",
+    ],
 )
 def test_a187_live_up_refusal_is_judged_whole(
     monkeypatch: pytest.MonkeyPatch, code: int, out: str, same: bool, why: str | None
 ) -> None:
     """Отказ `up` судится целиком: код 1; перед итогом — «прежнего выката нет» и «не тронуты»;
-    итог — отказ той строкой; образы, контейнеры, сети и файл сервера — как до."""
+    итог — отказ одной из названных строк; образы, контейнеры, сети и файл сервера — как до."""
     live = load()
     shots = iter([("до",), ("до",) if same else ("после",)])
     monkeypatch.setattr(live, "machine", lambda: next(shots))
     done = subprocess.CompletedProcess(["up"], code, out, "")
     monkeypatch.setattr(live, "deploy", lambda *_args: done)
     if why is None:
-        live.refused(REFUSAL, "abc1234")
+        live.refused((REFUSAL, OTHER), "abc1234")
         return
     with pytest.raises(live.LiveError, match=re.escape(why)):
-        live.refused(REFUSAL, "abc1234")
+        live.refused((REFUSAL, OTHER), "abc1234")
 
 
 #: Адрес origin копии в CI — вид `actions/checkout` (владелец выдуман).
@@ -544,9 +557,9 @@ def test_a187_live_up_steps_pass_the_plan_cases(
     monkeypatch.setattr(live, "SERVICE", tmp_path)
     sha = "a" * 40
     origin = fake_git(live, monkeypatch, sha)
-    calls: list[tuple[str, tuple[str, ...], str, bool]] = []
+    calls: list[tuple[tuple[str, ...], tuple[str, ...], str, bool]] = []
 
-    def refused(said: str, *args: str) -> None:
+    def refused(said: tuple[str, ...], *args: str) -> None:
         calls.append((said, args, origin[0], (tmp_path / "live-stray.txt").exists()))
 
     monkeypatch.setattr(live, "refused", refused)
@@ -556,31 +569,34 @@ def test_a187_live_up_steps_pass_the_plan_cases(
     ssh = "git@github.com:Example-Owner/ai-geo-audit.git"
     assert calls == [
         (
-            f"{REFUSAL}; нет --backend-digest — {no}; нет --web-digest — {no}",
+            (f"{REFUSAL}; нет --backend-digest — {no}; нет --web-digest — {no}",),
             ("abc1234",),
             ORIGIN,
             False,
         ),
         (
-            f"дерево не на SHA — сначала git checkout --detach {'f' * 40}",
+            (f"дерево не на SHA — сначала git checkout --detach {'f' * 40}",),
             ("f" * 40, *live.DIGESTS),
             ORIGIN,
             False,
         ),
         (
-            "в дереве правки: live-stray.txt — вернуть их и снова up",
+            ("в дереве правки: live-stray.txt — вернуть их и снова up",),
             (sha, *live.DIGESTS),
             ORIGIN,
             True,
         ),
         (
-            "адрес origin — не https://github.com/<владелец>/<имя>: адрес ssh",
+            ("адрес origin — не https://github.com/<владелец>/<имя>: адрес ssh",),
             (sha, *live.DIGESTS),
             ssh,
             False,
         ),
         (
-            "образ backend: нет в реестре или нет доступа — повтор после публикации",
+            (
+                "образ backend: метки SHA в реестре нет — повтор после публикации",
+                "образ backend: нет в реестре или нет доступа — повтор после публикации",
+            ),
             (sha, *live.DIGESTS),
             ORIGIN,
             False,
@@ -597,7 +613,7 @@ def test_a187_live_up_steps_take_their_changes_back_on_red(
     monkeypatch.setattr(live, "SERVICE", tmp_path)
     origin = fake_git(live, monkeypatch, "a" * 40)
 
-    def red(_said: str, *_args: str) -> None:
+    def red(_said: tuple[str, ...], *_args: str) -> None:
         raise live.LiveError("отказ up — не тот")
 
     monkeypatch.setattr(live, "refused", red)

@@ -229,6 +229,12 @@ STEPS = (
 #: дело не доходит; после каждого отказа машина и файл сервера — как до.
 DIGESTS = ("--backend-digest", "sha256:" + "0" * 64, "--web-digest", "sha256:" + "1" * 64)
 REFUSED = ("прежнего выката нет", "отказ до изменений: стек и файл сервера не тронуты")
+#: Метки SHA нет — ответ реестра зависит от пакета: открыт — «метки нет», закрыт или ещё не
+#: создан — «нет в реестре или нет доступа». До первой публикации (6в-5, 2026-12-15) был второй.
+NO_TAG = (
+    "образ backend: метки SHA в реестре нет — повтор после публикации",
+    "образ backend: нет в реестре или нет доступа — повтор после публикации",
+)
 
 
 def git(*argv: str) -> subprocess.CompletedProcess[str]:
@@ -247,15 +253,16 @@ def machine() -> tuple[object, ...]:
     return (*(sorted(items) for items in lists), (SERVICE / ".env").read_bytes())
 
 
-def refused(said: str, *args: str) -> None:
+def refused(said: tuple[str, ...], *args: str) -> None:
     """`up` с этими доводами: код 1, перед итогом — «прежнего выката нет» и «не тронуты», итог —
-    отказ этой строкой; образы, контейнеры, сети и файл сервера — как до."""
+    отказ одной из этих строк; образы, контейнеры, сети и файл сервера — как до."""
     before = machine()
     done = deploy("up", *args)
     rows = [line.split(" ", 1)[-1] for line in done.stdout.splitlines()]
     expect(done.returncode == 1, f"up — код {done.returncode}, нужен 1")
     last = rows[-1] if rows else "пусто"
-    expect(rows[-3:] == [*REFUSED, f"итог: отказ — {said}"], f"отказ up — не тот: {last}")
+    known = [[*REFUSED, f"итог: отказ — {one}"] for one in said]
+    expect(rows[-3:] in known, f"отказ up — не тот: {last}")
     expect(machine() == before, "образы, контейнеры, сети или файл сервера тронуты")
 
 
@@ -263,7 +270,7 @@ def step_up_input() -> str:
     """A187, строка 1: SHA короче 40 знаков и нет дайджестов — отказ до первой команды докера."""
     no = "дайджест из итога публикации"
     sha = "вход: SHA — не 40 знаков hex строчными"
-    refused(f"{sha}; нет --backend-digest — {no}; нет --web-digest — {no}", "abc1234")
+    refused((f"{sha}; нет --backend-digest — {no}; нет --web-digest — {no}",), "abc1234")
     return "короткий SHA и без дайджестов — отказ, машина как до"
 
 
@@ -271,11 +278,11 @@ def step_up_tree() -> str:
     """A187, строка 2: HEAD не на SHA — отказ с командой checkout; правка в дереве — отказ с
     именем файла; дерево скрипт не переключает, правку шаг снимает сам."""
     other = "f" * 40
-    refused(f"дерево не на SHA — сначала git checkout --detach {other}", other, *DIGESTS)
+    refused((f"дерево не на SHA — сначала git checkout --detach {other}",), other, *DIGESTS)
     stray = SERVICE / "live-stray.txt"
     stray.write_text("x\n", encoding="utf-8")
     try:
-        refused("в дереве правки: live-stray.txt — вернуть их и снова up", head(), *DIGESTS)
+        refused(("в дереве правки: live-stray.txt — вернуть их и снова up",), head(), *DIGESTS)
     finally:
         stray.unlink()
     expect(head() != other, "дерево переключено")
@@ -289,7 +296,7 @@ def step_up_origin() -> str:
     git("remote", "set-url", "origin", ssh)
     try:
         refused(
-            "адрес origin — не https://github.com/<владелец>/<имя>: адрес ssh", head(), *DIGESTS
+            ("адрес origin — не https://github.com/<владелец>/<имя>: адрес ssh",), head(), *DIGESTS
         )
     finally:
         git("remote", "set-url", "origin", url)
@@ -299,11 +306,8 @@ def step_up_origin() -> str:
 
 def step_up_registry() -> str:
     """A187, строка 4: метки SHA в реестре нет — запрос ничего не публикует: `check` машины прошёл,
-    скачивание — отказ «нет в реестре или нет доступа» (записи прогона CI закрытого репозитория
-    2026-11-30)."""
-    refused(
-        "образ backend: нет в реестре или нет доступа — повтор после публикации", head(), *DIGESTS
-    )
+    скачивание — отказ одной из строк `NO_TAG`: какой, решает видимость пакета, а не выкат."""
+    refused(NO_TAG, head(), *DIGESTS)
     return "метки SHA нет в реестре — отказ «образа нет», машина как до"
 
 

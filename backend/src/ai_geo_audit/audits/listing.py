@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, cast
 
-from sqlalchemy import ColumnElement, Select, case, exists, func, select, tuple_
+from sqlalchemy import ColumnElement, Row, Select, case, exists, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -138,6 +138,25 @@ async def _limit(session: AsyncSession) -> int | None:
         return None
 
 
+def item_of(r: Row[Any], made: int, targets: int) -> Item:
+    """Элемент списка из строки запроса с колонками `Item`; общий у списка и карточки."""
+    return Item(
+        id=r.id,
+        domain=r.domain,
+        language=r.language,
+        country=r.country,
+        mode=r.mode,
+        status=r.status,
+        stage=r.stage,
+        place=r.place,
+        progress=percent(made, targets, r.status),
+        created_at=r.created_at,
+        finished_at=r.finished_at,
+        fact=r.fact,
+        repeat=bool(r.repeat),
+    )
+
+
 async def read_list(session: AsyncSession, request: ListRequest) -> Listing:
     """Страница вида, `total` и состояние очереди из одного снимка; сессия — без транзакции."""
     await session.connection(execution_options=SNAPSHOT)
@@ -151,23 +170,6 @@ async def read_list(session: AsyncSession, request: ListRequest) -> Listing:
         limit = await _limit(session)
     finally:
         await session.rollback()
-    items = tuple(
-        Item(
-            id=r.id,
-            domain=r.domain,
-            language=r.language,
-            country=r.country,
-            mode=r.mode,
-            status=r.status,
-            stage=r.stage,
-            place=r.place,
-            progress=percent(r.done or 0, r.targets or 0, r.status),
-            created_at=r.created_at,
-            finished_at=r.finished_at,
-            fact=r.fact,
-            repeat=bool(r.repeat),
-        )
-        for r in rows
-    )
+    items = tuple(item_of(r, r.done or 0, r.targets or 0) for r in rows)
     counts = dict(zip(AuditStatus, counted, strict=True))
     return Listing(items, total, QueueState(limit, counts, waiting_max_id))

@@ -266,7 +266,7 @@ def test_a65_left_behind_container_or_volume_makes_the_run_red(tmp_path: Path) -
 #: «Учётки-2», срез 3 — A171, срез 5 — A173 и A380 (первая строка); 6а-2, T5 — A186 и A189
 #: (снимок чужих контейнеров и разбор конфига скриптом выката на живом стеке); 6а-3, T3 —
 #: A185 и A183 (живой `deploy.py check` против стека прогона); Ч3.2б, срез 2 — A512 и A513
-#: (копии worker).
+#: (копии worker); Ч3.9б — A950, A962 и A963 (список и карточка аудита через web).
 STEP_EXAMPLES = {"A60", "A61", "A62", "A63", "A64", "A65", "A66", "A67", "A69", "A73"}
 STEP_EXAMPLES |= {"A77", "A78", "A79", "A80", "A81", "A82", "A83", "A84", "A86", "A87"}
 STEP_EXAMPLES |= {"A88", "A89"}
@@ -277,6 +277,7 @@ STEP_EXAMPLES |= {"A185", "A183"}
 STEP_EXAMPLES |= {"A401", "A188", "A194", "A190", "A213"}
 STEP_EXAMPLES |= {"A512", "A513"}
 STEP_EXAMPLES |= {"A615"}
+STEP_EXAMPLES |= {"A950", "A962", "A963"}
 
 
 def steps_problems(steps: list[tuple[str, str, object, bool]]) -> list[str]:
@@ -294,7 +295,7 @@ def test_a76_steps_table_has_exactly_the_oracle_examples() -> None:
     A80, A81, A82, A83, A84, A86 и A87, с Ч1.5в — A88 и A89, с «Учётками-1» — A85, A170 и
     A172, с «Учётками-2» — A171, A173 и A380, с 6а-2 — A186 и A189, с 6а-3 — A185 и A183, с
     6в-2б — A401, A188, A194 и A190 (живой подъём, L212), с Ч3.2б — A512 и A513, с Ч1.8а —
-    A615, с 6в-5 — A213 (команды памятки в живом подъёме)."""
+    A615, с 6в-5 — A213 (команды памятки в живом подъёме), с Ч3.9б — A950, A962 и A963."""
     assert steps_problems(oracle.STEPS) == []
 
 
@@ -306,7 +307,8 @@ def test_a88_stop_steps_go_after_hardening_and_before_a67() -> None:
     до A67: разовые контейнеры живут на поднятом стеке. A172, первая строка: поиск секретов — на
     живом стеке перед A67 и последним шагом. A171: шаги redis — после A67, перед последним
     поиском: вторая строка останавливает redis. A512, A513: шаги воркера — после отказа старта и
-    перед поиском на живом стеке: он судит журналы worker после SIGKILL и остановок (L158, L163)."""
+    перед поиском на живом стеке: он судит журналы worker после SIGKILL и остановок (L158, L163).
+    Шаг аудитов (Ч3.9б) — после шагов воркера: его аудит «в очереди» остаётся в базе."""
     hard = importlib.import_module("stack_oracle_hardening")
     stop = importlib.import_module("stack_oracle_stop")
     roles = importlib.import_module("stack_oracle_roles")
@@ -314,8 +316,10 @@ def test_a88_stop_steps_go_after_hardening_and_before_a67() -> None:
     start = importlib.import_module("stack_oracle_start")
     search = importlib.import_module("stack_oracle_search")
     worker = importlib.import_module("stack_oracle_worker")
+    audits = importlib.import_module("stack_oracle_audits")
     tail = [*hard.HARDENING_STEPS, *stop.STOP_STEPS, *roles.ROLE_STEPS, *start.START_STEPS]
-    tail += worker.WORKER_STEPS + search.LIVE_SEARCH + compose.BREAKING_STEPS
+    tail += worker.WORKER_STEPS + audits.AUDIT_STEPS
+    tail += search.LIVE_SEARCH + compose.BREAKING_STEPS
     tail += redis.REDIS_STEPS + search.FINAL_SEARCH
     assert oracle.STEPS[-len(tail) :] == tail
     assert [step.__name__ for _, _, step, _ in stop.STOP_STEPS] == ["step_stop", "step_crash"]

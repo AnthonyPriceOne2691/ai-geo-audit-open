@@ -3,7 +3,8 @@
 счётчик аудитов — с 1 (`arrange`, L297). Своя запись вызывающего до вызова — строка Z помощника
 `caller_session`: после фиксации теста она цела, если функция не сорвала и не откатила
 транзакцию. Замок `AUDIT_START` держит соединение теста (`holding` Ч3.1), ожидание видно в
-`pg_locks`. Тексты — литералами спеки (L36)."""
+`pg_locks`. Тексты — литералами спеки (L36). Автор смены `by` и его строка журнала — Ч3.9б
+(A964); учётка `m` — сырая вставка."""
 
 from __future__ import annotations
 
@@ -11,14 +12,18 @@ import asyncio
 import contextlib
 import itertools
 from collections.abc import Iterator
+from typing import Any
+from unittest.mock import ANY
 
 import dbtools
 import pytest
 from sqlalchemy import event, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from test_audits_create import SAME, SHOWN, P, arrange, execute, holders, run
+from test_audits_models import insert_committed
 from test_audits_races import holding
-from test_sets_models import connect
+from test_sets_models import connect, fetch
 
 from ai_geo_audit.audits import create, status
 from ai_geo_audit.audits.domain import AuditRefusedError
@@ -60,6 +65,17 @@ NOT_RETURNED = (
     " — дождитесь его конца или отмените его"
 )
 BUSY = "аудиты сейчас пишет другая запись — повторите позже"
+BAD_BY = "автор смены «{}» не годен: номер учётки — целое от 1 до 2^63−1 или None — сервис"
+#: Учётка `m` — Руководитель с номером 1: граница `by` снизу.
+M: tuple[str, dict[str, Any]] = (
+    "users",
+    {"id": 1, "email": "m@example.test", "role": "manager", "password_hash": "$argon2id$m"},
+)
+TRAIL = (
+    "SELECT from_status, to_status, author_id, at FROM audit_transitions"
+    " WHERE from_status IS NOT NULL ORDER BY id"
+)
+AUTHOR = "SELECT NULLIF(current_setting('ai_geo_audit.author', true), '')"
 #: Два возврата спеки — в незаконченные из статуса вне них; только они берут замок `AUDIT_START`.
 RETURNS = (("review", "queued"), ("failed", "queued"))
 #: П с другой частью тройки: домен, язык, страна (пары — как у `arrange` Ч3.1).
@@ -91,10 +107,11 @@ async def in_base() -> str:
         await conn.close()
 
 
-async def attempt(session: AsyncSession, audit: object, to: object) -> Said:
-    """`change_status`: исход — кортежем (номер, статус, слова, записан ли), отказ — текстом."""
+async def attempt(session: AsyncSession, audit: object, to: object, **author: object) -> Said:
+    """`change_status`: исход — кортежем (номер, статус, слова, записан ли), отказ — текстом;
+    `by` — именем в `author`, без него — как до Ч3.9б."""
     try:
-        done = await status.change_status(session, audit, to)
+        done = await status.change_status(session, audit, to, **author)
     except AuditRefusedError as refused:
         return str(refused)
     return (done.number, str(done.status), done.words, done.written)
@@ -493,3 +510,55 @@ async def test_the_change_leaves_the_other_fields_of_the_object(committed: Async
         await session.commit()
     assert outcome == (1, "running", CHANGED.format("в работе"), True)
     assert mode == "economy"
+
+
+async def test_a964_the_author_lands_in_the_journal_only_with_a_write(
+    committed: AsyncEngine,
+) -> None:
+    """A964 и П3: смены с `by` = `m` — откат вызывающего после записи, отказ пары «в очереди →
+    готов», «не сменён» после чужой сырой смены — строк журнала нет; запись «на паузе → в
+    очереди» — строка с `m` и временем своей транзакции; строка чужой сырой смены — без автора.
+    Автор — настройка транзакции: на том же соединении после фиксации её нет."""
+    await first(committed)
+    await insert_committed(M)
+    async with dbtools.caller_session(committed) as session:
+        audit = await session.get_one(Audit, 1)
+        rolled = await attempt(session, audit, "running", by=1)
+        await session.rollback()
+        await session.refresh(audit)
+        pair = await attempt(session, audit, "done", by=1)
+        await execute(SET_STATUS, "paused", 1)
+        stale = await attempt(session, audit, "running", by=1)
+        written = await attempt(session, audit, "queued", by=1)
+        moment = (await session.execute(text("SELECT now()"))).scalar_one()
+        await session.commit()
+        left = (await session.execute(text(AUTHOR))).scalar_one()
+    assert (rolled, pair) == (
+        (1, "running", CHANGED.format("в работе"), True),
+        expected("queued", "done")[0],
+    )
+    assert (stale, written, left) == (
+        (1, "paused", NOT_CHANGED.format("на паузе"), False),
+        (1, "queued", CHANGED.format("в очереди"), True),
+        None,
+    )
+    assert await fetch(TRAIL) == [("queued", "paused", None, ANY), ("paused", "queued", 1, moment)]
+
+
+async def test_a964_an_unfit_author_is_refused_at_step_one_before_the_base(
+    committed: AsyncEngine,
+) -> None:
+    """A964 и П2: `by` `0`, `True`, `"7"` и 2^63 — отказ до базы (верхняя граница — решение 7
+    третьей). `by` судится шагом 1 после `to` и раньше объекта: номер вместо аудита в сессии, куда
+    № 1 не загружен (L353), — отказ о `by`, при `"lost"` — о статусе. 2^63−1 проверку проходит и
+    упирается во внешний ключ учётки."""
+    await first(committed)
+    unfit = (0, True, "7", 2**63)
+    async with AsyncSession(committed, expire_on_commit=False) as session:
+        with statements(committed) as sent:
+            refused = [await attempt(session, 1, "running", by=by) for by in unfit]
+            lost = await attempt(session, 1, "lost", by=0)
+        audit = await session.get_one(Audit, 1)
+        with pytest.raises(IntegrityError):
+            await attempt(session, audit, "running", by=2**63 - 1)
+    assert (refused, lost, sent) == ([BAD_BY.format(by) for by in unfit], NO_STATUS, [])

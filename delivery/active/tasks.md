@@ -39,8 +39,12 @@
 - `test_login.py::test_the_burst_alert_comes_above_the_threshold_not_on_it` — на пороге тревоги
   нет, на пороге + 1 — есть.
 - `test_login_attempts.py::test_the_far_end_of_a_64_network_is_in_the_same_window` — край /64.
+- `test_login_attempts.py::test_a_variant_of_the_email_counts_in_its_window` — почта с пробелами
+  по краям и в другом регистре считается в окне той же почты.
 - `test_login_attempts.py::test_a632_without_redis_sign_in_is_closed_before_the_check[oom]` —
   `OOM` — «вход временно недоступен».
+- `test_accounts_command.py::test_a_reset_by_a_variant_of_the_email_clears_its_window` —
+  `user-reset` почтой с пробелами и в верхнем регистре снимает окно той же почты.
 - `test_accounts.py::test_a_reset_zeroes_the_failures_in_a_row_in_its_transaction` — сброс ставит
   неудачи подряд 0 в своей транзакции.
 - `test_config.py::test_login_setting_of_one_is_accepted` — 1 принята у каждой настройки.

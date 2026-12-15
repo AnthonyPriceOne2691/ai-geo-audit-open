@@ -25,7 +25,6 @@ import math
 import redis.asyncio as aredis
 from redis import exceptions
 
-from ai_geo_audit.access.accounts import BadEmail, normalize_email
 from ai_geo_audit.access.refusals import LoginUnavailable, TooManyAttempts
 
 #: Префикс ключей входа; окно почты, окно адреса, общий ключ неразобранного адреса, всплеск и
@@ -43,12 +42,10 @@ _log = logging.getLogger(__name__)
 
 
 def email_key(email: str) -> str:
-    """Ключ окна почты: sha256 почты по правилу ядра; не по правилу — набранного текста в нижнем
-    регистре без пробелов по краям: окно своё, текста в ключе нет."""
-    try:
-        text = normalize_email(email)
-    except BadEmail:
-        text = email.strip().lower()
+    """Ключ окна почты: sha256 набранного текста без пробелов по краям и в нижнем регистре — у
+    почты по правилу ядра (`normalize_email`) это она сама, у прочего текста окно своё; текста в
+    ключе нет."""
+    text = email.strip().lower()
     return EMAIL + hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 

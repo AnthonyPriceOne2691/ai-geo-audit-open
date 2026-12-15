@@ -485,6 +485,18 @@ def test_a637_a_reset_clears_the_email_window(
     assert signed_in(redis_url, U, T2, AD2) == "вход"
 
 
+def test_a_reset_by_a_variant_of_the_email_clears_its_window(
+    cli: Run, monkeypatch: MP, redis_url: str, password_hash: str
+) -> None:
+    """Без номера (правило почты Ч1.8): 10 неудач по `u` с `Ад1` — окно почты полно;
+    `user-reset " U@EXAMPLE.TEST "` — та же учётка, окно `u` снято: `login(u, T2, Ад2)` — вход."""
+    fetch(SEED, U, password_hash, "user")
+    assert [signed_in(redis_url, U, "неверный", AD1) for _ in range(10)] == ["отказ"] * 10
+    drawing(monkeypatch, T2)
+    assert cli("user-reset", " U@EXAMPLE.TEST ") == (0, printed(RESET, 42, "user", T2), "")
+    assert signed_in(redis_url, U, T2, AD2) == "вход"
+
+
 def test_a637_without_redis_the_reset_is_done_and_the_window_is_left(
     cli: Run, password_hash: str
 ) -> None:

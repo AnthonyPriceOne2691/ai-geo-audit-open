@@ -85,6 +85,17 @@ async def test_a623_the_eleventh_attempt_on_an_email_is_refused_without_a_check(
     assert any("предел попыток" in r.getMessage() for r in caplog.records)
 
 
+async def test_a_variant_of_the_email_counts_in_its_window(
+    committed: AsyncEngine, client: aredis.Redis, quick: list[str | None]
+) -> None:
+    """Без номера (правило почты Ч1.8: края срезаны, нижний регистр): 10 неудач по `a` с `Ад1`;
+    11-я по « A@Example.TEST » с `Ад2` — `too-many-attempts`, сверок хеша 10: окно — одно на
+    почту, а не на набранный текст."""
+    assert await series(committed, client, [(A, AD1)] * 10) == ["отказ"] * 10
+    outcome = await attempt(committed, client, " A@Example.TEST ", AD2)
+    assert (pause(outcome) > 0, len(quick)) == (True, 10)
+
+
 async def test_a624_an_address_window_spans_emails(
     committed: AsyncEngine, client: aredis.Redis, quick: list[str | None]
 ) -> None:

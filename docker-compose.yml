@@ -117,6 +117,9 @@ services:
       AUDIT_PAGE_LIMIT_DEFAULT: ${AUDIT_PAGE_LIMIT_DEFAULT:-}
       AUDIT_PRIORITY_PAGES_MAX: ${AUDIT_PRIORITY_PAGES_MAX:-}
       AUDIT_COMPETITORS_MAX: ${AUDIT_COMPETITORS_MAX:-}
+      # Одновременные: число аудитов разом отдаёт список, настройку читают и api, и worker.
+      AUDIT_PARALLEL_DEFAULT: ${AUDIT_PARALLEL_DEFAULT:-}
+      AUDIT_PARALLEL_MAX: ${AUDIT_PARALLEL_MAX:-}
     secrets:
       - master_key
     healthcheck:

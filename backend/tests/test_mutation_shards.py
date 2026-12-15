@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import urllib.parse
 from pathlib import Path
+from typing import Any
 
 import envguard
 import pytest
@@ -522,3 +523,152 @@ def test_ts_run_reads_only_the_fresh_report(
         assert (done.returncode, f"отчёт: {previous}" in out) == (0, True), (case, out)
     else:
         assert (done.returncode, "отчёт не найден" in out) == (7, True), (case, out)
+
+
+# A1791–A1795: суд самопроверки подтверждает только убитый — по правилу основного счёта своей
+# половины (у Python `killed`, у TS `Killed` и `Timeout`); живой — выживший того же счёта
+# (`survived`, `no tests`, `Survived`, `NoCoverage`); прочие статусы перепрогона — «не судит».
+#: Порчи Python и TS для суда: имя mutmut и строка отчёта Stryker (`ts_rows`, табуляцией).
+PY_KILLED, PY_OTHER = "pkg.x_f__mutmut_1", "pkg.x_g__mutmut_1"
+TS_KILLED = 'frontend/src/x.ts\t1\t7\t1\t9\tStringLiteral\t"\\"\\""'
+TS_OTHER = 'frontend/src/x.ts\t2\t3\t2\t8\tBooleanLiteral\t"true"'
+#: Статусы mutmut 3.8.1 без вердикта основного счёта (`mutmut/stats.py`, `status_by_exit_code`).
+PY_UNJUDGED = [
+    "timeout",
+    "suspicious",
+    "segfault",
+    "check was interrupted by user",
+    "skipped",
+    "not checked",
+    "caught by type check",
+]
+#: Статусы Stryker без вердикта основного счёта (`mutation_ts.sh`: счёт — Killed, Timeout,
+#: Survived, NoCoverage).
+TS_UNJUDGED = ["CompileError", "RuntimeError", "Ignored", "Pending"]
+
+
+def judge(size: int, code: int, seen: list[tuple[str, str]]) -> subprocess.CompletedProcess[str]:
+    """`recheck_judge` гейта: размер выборки, код перепрогона и строки «статус<TAB>порча»."""
+    head = f'. "{LINT / "mutation_shard.sh"}"; yellow= reset= red=; RECHECK_SEC=240\n'
+    head += 'not_judged() { echo "не просудил"; exit 7; }\n'
+    lines = "\n".join(f"{status}\t{name}" for status, name in seen)
+    return bash(head + 'recheck_judge "$1" "$2" "$3"\n', str(size), str(code), lines)
+
+
+def shown(name: str) -> str:
+    """Порча в выводе суда: строка отчёта Stryker — пробелами, имя mutmut — как есть."""
+    return name.replace("\t", " ")
+
+
+@pytest.mark.parametrize("status", PY_UNJUDGED)
+def test_a1791_python_recheck_without_kill_is_not_judged(status: str) -> None:
+    """A1791: Python — перепрогон с кодом 0 назвал обе порчи, одна `killed`, у другой статус без
+    вердикта основного счёта: гейт не судит, порча названа со статусом, «живых нет» не сказано."""
+    done = judge(2, 0, [("killed", PY_KILLED), (status, PY_OTHER)])
+    out = done.stdout + done.stderr
+    named = f"{PY_OTHER} — {status}" in out
+    assert (done.returncode, named, "живых нет" in out) == (7, True, False), out
+
+
+@pytest.mark.parametrize("status", TS_UNJUDGED)
+def test_a1792_ts_recheck_without_kill_is_not_judged(status: str) -> None:
+    """A1792: TS — то же для статусов Stryker без вердикта основного счёта."""
+    done = judge(2, 0, [("Killed", TS_KILLED), (status, TS_OTHER)])
+    out = done.stdout + done.stderr
+    named = f"{shown(TS_OTHER)} — {status}" in out
+    assert (done.returncode, named, "живых нет" in out) == (7, True, False), out
+
+
+@pytest.mark.parametrize(
+    "seen",
+    [
+        [("killed", PY_KILLED), ("killed", PY_OTHER)],
+        [("Killed", TS_KILLED), ("Timeout", TS_OTHER)],
+    ],
+    ids=["python-killed", "ts-killed-timeout"],
+)
+def test_a1793_recheck_confirms_only_kills_of_its_half(seen: list[tuple[str, str]]) -> None:
+    """A1793: убитые по правилу основного счёта своей половины — «живых нет», код 0; `Timeout`
+    у TS засчитан, как в `ts_rows detected`."""
+    done = judge(2, 0, seen)
+    said = "самопроверка — 2 убитых перепрогнаны последовательно, живых нет" in done.stdout
+    assert (done.returncode, said) == (0, True), done.stdout + done.stderr
+
+
+@pytest.mark.parametrize(
+    ("seen", "alive"),
+    [
+        ([("killed", PY_KILLED), ("no tests", PY_OTHER)], PY_OTHER),
+        ([("survived", PY_KILLED), ("timeout", PY_OTHER)], PY_KILLED),
+    ],
+    ids=["no-tests-alive", "alive-beats-unjudged"],
+)
+def test_a1794_recheck_alive_by_the_main_count(seen: list[tuple[str, str]], alive: str) -> None:
+    """A1794: `no tests` — живой, как в основном счёте Python («нет тестов» — в выживших); живой
+    бьёт неподтверждённого: «ПРИБОР ВРЁТ» с именем живого, без строки «не подтвердила»."""
+    done = judge(2, 0, seen)
+    out = done.stdout + done.stderr
+    said = ("ПРИБОР ВРЁТ" in out, f"  {alive}" in out, "не подтвердила" in out)
+    assert (done.returncode, said) == (7, (True, True, False)), out
+
+
+#: Подделка mutmut: до `run` обе порчи убиты, после — вторая со сроком (метка `RAN`).
+FAKE_RECHECK_TIMEOUT = """#!/usr/bin/env bash
+case "$1" in
+  results) printf '    pkg.x_f__mutmut_1: killed\\n'
+    if [[ -f "$RAN" ]]; then echo '    pkg.x_g__mutmut_1: timeout'
+    else echo '    pkg.x_g__mutmut_1: killed'; fi ;;
+  run) : > "$RAN" ;;
+esac
+"""
+
+
+def stryker_report(*statuses: str) -> dict[str, Any]:
+    """Отчёт Stryker на две порчи `frontend/src/x.ts` (места TS_KILLED и TS_OTHER) со статусами."""
+    places = [((1, 7), (1, 9), "StringLiteral", '""'), ((2, 3), (2, 8), "BooleanLiteral", "true")]
+    mutants = [
+        {
+            "location": {
+                "start": {"line": start[0], "column": start[1]},
+                "end": {"line": end[0], "column": end[1]},
+            },
+            "mutatorName": mutator,
+            "replacement": replacement,
+            "status": status,
+        }
+        for (start, end, mutator, replacement), status in zip(places, statuses, strict=True)
+    ]
+    return {"files": {"frontend/src/x.ts": {"mutants": mutants}}}
+
+
+@pytest.mark.parametrize("half", ["python", "ts"])
+def test_a1795_recheck_functions_do_not_confirm_a_timeout_or_compile_error(
+    tmp_path: Path, half: str
+) -> None:
+    """A1795: настоящие `py_recheck` и `ts_recheck` с подставными инструментами — перепрогон дал
+    вторую порчу со сроком mutmut или `CompileError` Stryker: гейт не судит, порча названа."""
+    head = f'. "{LINT / "mutation_shard.sh"}"; yellow= reset= red=; RECHECK=10; RECHECK_SEC=120\n'
+    head += 'TIMEOUT_BIN=; MUTATION_WORKERS=4; not_judged() { echo "не просудил"; exit 7; }\n'
+    if half == "python":
+        fake = tmp_path / "mutmut"
+        fake.write_text(FAKE_RECHECK_TIMEOUT, encoding="utf-8")
+        head += f'MUTMUT="{fake}"; REPO_ROOT="{tmp_path}"; MUT_CWD=.; out="{tmp_path / "out"}"\n'
+        head += f'killed=2; db_run="{tmp_path / "db-copies"}"; export RAN="{tmp_path / "ran"}"\n'
+        code = head + block("db_marks() {", "mutation_py.sh") + block("py_recheck() {")
+        code += "py_recheck\n"
+        named = f"{PY_OTHER} — timeout"
+    else:
+        main = tmp_path / "main.json"
+        main.write_text(json.dumps(stryker_report("Killed", "Killed")), encoding="utf-8")
+        again = tmp_path / "again.json"
+        again.write_text(json.dumps(stryker_report("Killed", "CompileError")), encoding="utf-8")
+        fake = tmp_path / "stryker"
+        fake.write_text(f'#!/usr/bin/env bash\necho "INFO at: file://{again}"\n', encoding="utf-8")
+        fake.chmod(0o755)
+        head += f'STRYKER="{fake}"; cfg=; runner=; report="{main}"\n'
+        code = head + "ts_recheck 2 2\n"
+        named = f"{shown(TS_OTHER)} — CompileError"
+    fake.chmod(0o755)
+    done = bash(code)
+    out = done.stdout + done.stderr
+    assert (done.returncode, named in out, "живых нет" in out) == (7, True, False), out

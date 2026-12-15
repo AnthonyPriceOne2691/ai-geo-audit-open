@@ -28,6 +28,7 @@ from typing import Annotated, Any
 import dbtools
 import httpx
 import masterkeys
+import params_sample
 import pytest
 import redistools
 from fastapi import (
@@ -53,6 +54,7 @@ from ai_geo_audit.access.rights import Actor, Right, Role
 from ai_geo_audit.api import access
 from ai_geo_audit.api.app import create_app
 from ai_geo_audit.api.contract import RequestModel
+from ai_geo_audit.config import startup_checks
 from ai_geo_audit.storage import session_scope
 
 PASS = "eyJplaceholder.test-pass-for-gate.not-a-signature"
@@ -335,7 +337,11 @@ def prod_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 def use_database(monkeypatch: pytest.MonkeyPatch, url: str, redis: str | None = None) -> None:
     """Движок процесса смотрит в эту базу, здоровье — в Redis теста или в `redis` (A243):
-    настройка подменяется до первого вызова движка."""
+    настройка подменяется до первого вызова движка. Из ключей параметров остаются только те, что
+    проверка старта требует от api: маршрут, который читает чужой ключ, в бою ответит 500 — пусть
+    ответит им и здесь. Общая фикстура ставит ключи всех процессов разом и нехватку прячет."""
+    foreign = set(params_sample.KEYS) - startup_checks.required("api")
+    params_sample.unset(monkeypatch, *foreign)
     storage = config.StorageSettings()
     monkeypatch.setattr(storage, "database_url", SecretStr(url))
     monkeypatch.setattr(storage, "redis_url", SecretStr(redis or redistools.current_url()))

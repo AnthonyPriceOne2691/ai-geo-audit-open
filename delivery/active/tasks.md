@@ -25,7 +25,7 @@
   аудита):
   `backend/tests/test_stack_oracle_observe.py::test_a213_worker_stub_refusal_names_the_address`,
   `::test_a213_database_counts_worker_task_connections`,
-  `::test_a213_worker_exits_judge_copies_only`,
+  `::test_a213_worker_exits_soft_restart_each_copy`,
   `::test_a213_worker_journal_ring_outcome_and_failed_registry`,
   `::test_a213_worker_registry_reads_failed_jobs_without_cleanup`.
 - `backend/tests/test_registry_rehearsal.py::test_settle_waits_for_living_children_up_to_its_limit`
@@ -42,7 +42,9 @@
 - [x] T4: `publish.yml` и публикация оракула (К1, К2) — тесты, код.
 - [x] T5: репетиция по реестру (К4) — тесты, код; `up --rehearsal` с обоими дайджестами —
   decisions.
-- [x] T7: наблюдения worker в памятке (решение ведущей 2026-12-15) — тесты, памятка.
+- [x] T7: наблюдения worker в памятке (решение ведущей 2026-12-15) — тесты, памятка; правки
+  бандла -6: журнал по каждой копии (r4 [П]1), неотвечающая очередь заглушки (мелочь третьей),
+  выходы мягким перезапуском каждой копии (красный шаг прогона 49510942498).
 - [ ] T6: сверка — eval-smoke, verify-report с номером прогона, строка сверки в запросе.
 
 ## Уроки по путям T3
@@ -66,9 +68,10 @@
 
 - L184 — применён: шум compose у разового worker с заглушкой не в счёт — суд ищет ожидаемые
   строки подряд в одном потоке.
-- L444 — применён: копии worker в отборе выходов — шаблоном `ai-geo-audit-worker-<номер>`, без
-  списка имён и без числа копий.
-- L340 — проверен: каждую из 11 порч блоков worker убивает свой случай, а не случай другого смысла.
+- L444 — применён: копии worker в наблюдениях выходов и журнала — по Id из `dc ps -q worker`,
+  без списка имён и без числа копий.
+- L340 — проверен: каждую из 22 порч блоков worker убивает свой случай, а не случай другого
+  смысла.
 - L448 — рассмотрен: наблюдения памятки судят один поток по порядку (`exec 2>&1` в
   `deploy_memo.script`) — то, что видит оператор; строки отказа migrate идут в stderr, код
   судится отдельно, `Traceback` и подменённое значение — по обоим потокам.

@@ -134,13 +134,16 @@ def publish_flag(monkeypatch: pytest.MonkeyPatch, flag: str | None) -> None:
 
 
 @pytest.mark.parametrize(
-    ("flag", "planted"), [("1", False), (None, True)], ids=["публикация", "запрос"]
+    ("flag", "planted"),
+    [("1", False), (None, True), ("0", True)],
+    ids=["публикация", "запрос", "флаг-не-1"],
 )
 def test_a62_probe_data_is_planted_only_outside_the_publish_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str | None, planted: bool
 ) -> None:
     """A62, A180 (находка третьей 2026-12-15): образ прогона публикации едет на сервер — файла
-    пробы в его копии нет; канарейки `.env*` — как в любом прогоне: их держит A61."""
+    пробы в его копии нет; прогон публикации — только `ORACLE_PUBLISH=1`, как у самой
+    публикации. Канарейки `.env*` — как в любом прогоне: их держит A61."""
     publish_flag(monkeypatch, flag)
     oracle.plant(tmp_path, "oracle-canary-0123456789abcdef")
     assert (tmp_path / oracle.PACKAGE / oracle.PROBE_DATA).is_file() is planted

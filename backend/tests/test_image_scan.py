@@ -601,18 +601,21 @@ def test_a127_bom_of_the_same_image_file_and_its_count_and_sum_in_the_journal(
     assert text in out
     bom = next(call for call in fake.calls if "cyclonedx" in call)
     assert bom[bom.index("--input") + 1] == str(tmp_path / "backend.tar")
-    [probe] = [call for call in fake.calls if call[:2] == ["docker", "run"]]
-    assert probe[probe.index("--network") + 1] == "none"
-    assert "ai-geo-audit-scan:backend" in probe
+    probes = [call for call in fake.calls if call[:2] == ["docker", "run"]]
+    assert len(probes) == sum(image.python for image in scan.IMAGES)
+    assert {probe[probe.index("--network") + 1] for probe in probes} == {"none"}
+    assert any("ai-geo-audit-scan:backend" in probe for probe in probes)
 
 
 def test_a126_a127_scan_list_has_the_web_image_on_alpine_without_python() -> None:
-    """A126, A127: в списке скана — образ сервиса на debian с окружением Python и образ web на
-    alpine без него: опись web сверяет только ОС базы."""
+    """A126, A127: в списке скана — образ сервиса на debian с окружением Python, образ web на
+    alpine без него и образ browser Ч4.7а на debian с окружением Python: опись web сверяет только
+    ОС базы."""
     images = [(i.dockerfile, i.target, i.os, i.python) for i in scan.IMAGES]
     assert images == [
         ("deploy/backend/Dockerfile", "backend", "debian", True),
         ("deploy/web/Dockerfile", "web", "alpine", False),
+        ("deploy/browser/Dockerfile", "browser", "debian", True),
     ]
 
 

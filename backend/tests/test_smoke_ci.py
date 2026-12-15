@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import shlex
 from collections.abc import Callable
 from typing import Any
 
@@ -23,7 +24,7 @@ def test_a372_s2_is_the_ci_test_step_without_coverage() -> None:
     """A372: S2 — команда шага «Тесты с покрытием» из `backend/` без `--cov…`."""
     jobs = yaml.safe_load(QUALITY.read_text(encoding="utf-8"))["jobs"]
     step = next(s for s in jobs["tests"]["steps"] if s.get("name") == "Тесты с покрытием")
-    words = str(step["run"]).splitlines()[0].split()
+    words = shlex.split(str(step["run"]).splitlines()[0])
     found = (step["working-directory"], [w for w in words if not w.startswith("--cov")])
     assert found == ("backend", list(smoke_run.S2_COMMAND))
 

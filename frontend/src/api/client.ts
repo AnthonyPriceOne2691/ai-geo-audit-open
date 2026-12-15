@@ -189,7 +189,8 @@ function byCode(status: number): string {
   return words.api.unexpected(status);
 }
 
-/** 429 сервиса: секунды `Retry-After` 1…3600 (дольше часа счёт не нужен), иначе `null` (A695). */
+/** Отказ с повтором: секунды `Retry-After` 1…3600 (дольше часа счёт не нужен), иначе `null`
+ *  (A695). */
 function retryAfterOf(response: Response): number | null {
   const raw = response.headers.get('retry-after') ?? '';
   const seconds = /^\d+$/.test(raw) ? Number(raw) : 0;
@@ -206,7 +207,7 @@ function refusalError(response: Response, body: unknown): ApiError {
     serverKind: body.kind,
     retry: body.retry,
     reasons: reasonsOf(body),
-    retryAfter: status === 429 ? retryAfterOf(response) : null,
+    retryAfter: body.retry ? retryAfterOf(response) : null,
   };
   if (status !== 403) return new ApiError('server', body.detail, details);
   const refusal = response.headers.get('x-access-refusal');

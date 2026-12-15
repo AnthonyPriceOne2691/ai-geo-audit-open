@@ -67,7 +67,7 @@ jobs:
       # запроса (у №7 он тот же), файл пробы — прочь: дерево тестов — как у слияния без пробы.
       - name: Файлы workflows — как у слияния без пробы
         run: |
-          git show HEAD^2:.github/workflows/quality.yml > .github/workflows/quality.yml
+          git show HEAD^1:.github/workflows/quality.yml > .github/workflows/quality.yml
           rm .github/workflows/probe-selfcheck.yml
           git status --short
 

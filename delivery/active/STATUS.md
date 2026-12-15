@@ -12,9 +12,9 @@
 - **kind:** feature
 - **repro_test:** n/a reason=не bugfix
 - **diagnosis:** n/a reason=не bugfix
-- **phase:** implement
-  <!-- Открытие 2026-12-14 от main `fc35984` открытого репозитория. 6в-4в ещё не в main: main
-       вливается после её слияния (решение ведущей 2026-12-14). -->
+- **phase:** verify
+  <!-- Открытие 2026-12-14 от main `fc35984` открытого репозитория; main `70e150e` с 6в-4в влит
+       2026-12-15 (`8219abf`), T3 и T6 — поверх. -->
 - **builder:** agent:hands2-session
 - **verifier:** agent:reviewer3-session
 - **human_ok_spec:** yes (by=human:owner at=2026-11-20T08:32Z)

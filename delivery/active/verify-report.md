@@ -1,0 +1,283 @@
+# Verify report — 6в-5 «Публикация, памятка и наблюдения»
+
+**Date:** 2026-12-15
+**Verifier:** agent:reviewer3-session — приёмка по слову владельца 2026-12-14 (новый режим):
+тесты, CI и одно чтение рискованной части (выкат, сеть, права); числа прогонов, итог чтения и
+решения — строкой в описании PR.
+**asserts_reviewed_by:** deferred (reason=дайджест ниже ждёт чтения ведущей)
+**CI run:** ждёт выкладки ветки ведущей — номер запроса и прогона впишу по её сообщению.
+**Commit:** открытие `495e7e7`; T1–T5 — `7f5b4b4`…`3802116` (2026-12-14, база `fc35984`);
+вливание main `70e150e` — `8219abf`; T3 — тесты `2162128`, код `4b52363`, номер A213 в наборе A76
+`1bd55c0`, маска с прежней парой — тесты `7b93e85`, код `16146a0`. База меры — `70e150e`.
+
+## Тесты
+
+- Пути выката, оракула и CI — 43 файла (`test_deploy_*.py`, `test_stack_oracle*.py`,
+  `test_ci_publish.py`, `test_registry_rehearsal.py`, `test_oracle_guard.py`) на рабочем дереве
+  поверх `16146a0` (числа памятки в `memo_fakes.py` — в коммите сверки), без базы и контейнеров:
+  1727 passed, 2026-12-15T09:09:07Z → 09:09:37Z. Ещё два — тесты A512 `test_stack_oracle_worker.py`
+  с Postgres и Redis: прогон без базы (адрес `127.0.0.1:1`, `--noconftest`) — отказ связи и нет
+  фикстуры `redis_url`; файл 6в-5 не трогает, их гоняет CI со службами.
+- В CI — джоба `tests` прогона запроса: впишу по сообщению ведущей.
+
+## Красное до кода (T3)
+
+- `2162128` на своём архиве — 6 красных, все — новые ожидания: строка шага (главный тест живого
+  подъёма), порядок команд памятки и три красных команды (`test_stack_oracle_up_memo.py`), номер
+  A213 шага (`test_stack_oracle_deploy.py`); прочие тесты пяти файлов шага — зелёные.
+- `4b52363` — красное A76 «номер A213 — не пример оракула» (`test_stack_oracle.py`): набор
+  примеров таблицы шагов (L212) — правкой `1bd55c0`.
+- `7b93e85` на своём архиве — 4 красных: маска прежней пары в трёх местах
+  (`test_k7_red_after_password_change_masks_the_prior_pair`) и `prior` в вызовах шага.
+
+## Порчи (T3)
+
+На архиве вершины, отбор `-k`, без `-x`; контроль — тот же отбор без порчи (L279).
+
+- Место команд памятки: 12 из 12 убиты, контроль — 38 прошло: без проверочной строки; строка до
+  первого `up` и после второго; `up` без `--rehearsal`; восстановление до счёта сверок и до
+  четвёртого `up`; наблюдения до восстановления; оба после поиска значений; вывод восстановления
+  и наблюдений мимо поиска; без наблюдений в строке шага; без A213 в номерах шага.
+- Маска с прежней парой: 6 из 6 убиты, контроль — 50 прошло: шаг без `prior` у восстановления и у
+  наблюдений; маска без окружения; без `prior` у шага рецепта, у `up` и у наблюдения.
+
+Покрытие изменённого (L278): операторы диффа `8219abf..16146a0` в `scripts/stack_oracle_up.py` —
+4 из 4, в `scripts/stack_oracle_observe.py` — 7 из 7 (`coverage` по файлам тестов шага).
+
+## Исполнение рисковых путей
+
+`runtime_paths` в STATUS — `deploy/**`, `scripts/**`, `.github/workflows/**`. До выкладки —
+тесты на подставных командах; живьём — джоба `stack` запроса (К7) и `publish` на main после
+слияния (К1–К4, наблюдение).
+
+- `.github/workflows/publish.yml`: прогнал `pytest tests/test_ci_publish.py` в наборе 43 файлов,
+  увидел зелёные разбор файла публикации и порчи контракта at=2026-12-15T09:09:37Z
+- `deploy/README.md`: прогнал `pytest tests/test_deploy_memo.py tests/test_stack_oracle_observe.py`,
+  увидел зелёные разбор памятки, рецепт из 4 шагов и 7 наблюдений по порядку at=2026-12-15T09:09:37Z
+- `deploy/deploy.py`: прогнал `pytest tests/test_deploy_*.py` (с `test_deploy_rehearsal.py` — `up
+  --rehearsal` с обоими дайджестами), увидел зелёные at=2026-12-15T09:09:37Z
+- `scripts/deploy_memo.py`: прогнал `pytest tests/test_deploy_memo.py
+  tests/test_stack_oracle_observe.py`, увидел зелёные суд наблюдений и рецепт
+  at=2026-12-15T09:09:37Z
+- `scripts/registry_rehearsal.py`: прогнал `pytest tests/test_registry_rehearsal.py`, увидел зелёные
+  порядок, суд строк, обрыв и повтор, уборку на красном at=2026-12-15T09:09:37Z
+- `scripts/stack_oracle.py`: прогнал `pytest tests/test_stack_oracle.py tests/test_oracle_guard.py`,
+  увидел зелёные таблицу шагов и набор A76 с A213 at=2026-12-15T09:09:37Z
+- `scripts/stack_oracle_deploy.py`: прогнал `pytest tests/test_stack_oracle_deploy.py`, увидел
+  зелёные номера шага «A401 A188 A194 A190 A213» at=2026-12-15T09:09:37Z
+- `scripts/stack_oracle_docker.py`: прогнал `pytest tests/test_stack_oracle_docker.py`, увидел
+  зелёные at=2026-12-15T09:09:37Z
+- `scripts/stack_oracle_observe.py`: прогнал `pytest tests/test_stack_oracle_observe.py`, увидел
+  зелёные, порчи маски с прежней парой — 6 из 6 убиты at=2026-12-15T09:09:37Z
+- `scripts/stack_oracle_publish.py`: прогнал `pytest tests/test_stack_oracle_publish.py`, увидел
+  зелёные порядок, отказ при красном шаге и другом Id, строку итога at=2026-12-15T09:09:37Z
+- `scripts/stack_oracle_up.py`: прогнал `pytest tests/test_stack_oracle_up.py
+  tests/test_stack_oracle_up_memo.py`, увидел зелёные, порчи места команд памятки — 12 из 12
+  убиты at=2026-12-15T09:09:37Z
+- Живьём — джоба `stack` запроса, строка шага «A401 A188 A194 A190 A213»: впишу по прогону.
+
+## Shape oracles
+
+- Гейт `scripts/delivery_check.py --diff-base 70e150e`, фаза verify — 0 ошибок, 3
+  предупреждения: ревью рисковых мест (чтение третьей), подпись необратимого (окно владельца),
+  `asserts_reviewed_by` (ведущая); breakers — файлов 21, `net_loc` 2555 (+2598/−43).
+- Хуки: pre-commit на всех файлах каждого коммита T3 и T6 — чисто; pre-push
+  `--from-ref 70e150e --to-ref 16146a0` — dead-code, delivery-gate, baseline-ratchet,
+  new-dependency, root-guard — Passed.
+- mypy по `scripts/stack_oracle_up.py`, `scripts/stack_oracle_deploy.py`, `memo_fakes.py`,
+  `test_stack_oracle_up_memo.py` — без замечаний.
+- A23: скан слов и поясов на каждом новом и изменённом файле T3 и T6 — 0. Пункт 1: «имени
+  соседа» в строке шага (`stack_oracle_up.py`, `eval-smoke.md`) — прежняя фраза о чужом стеке
+  сервера (`NEIGHBOR_NAME`), перенесена переносом строки; «(п. 12)» — заголовок сверки.
+- Длина: `stack_oracle_up.py` — 490 из 500; `test_stack_oracle_up.py` — 996 из 1000: новые
+  тесты — своим файлом `test_stack_oracle_up_memo.py`, подставные команды — `memo_fakes.py`.
+
+## Сверка с ТЗ (п. 12)
+
+- **Исполняет 6в-5:** публикация проверенных образов на push в main, памятка выката, восстановление
+  копии по её рецепту и разовые наблюдения против стека оракула (A180, A195 вторая, A213), скан A23.
+- **Сверх ТЗ:** маска прежней пары в красном восстановления и наблюдений (урок о смене пароля,
+  decisions).
+- **Меньше ТЗ нет:** раздел отката, прокси и выкат на сервер — своими поставками и словом
+  владельца (спека, Out of scope).
+
+## Verdict
+
+- [ ] READY FOR HANDOFF
+
+## Assertion digest (ревью ожиданий, не кода)
+
+База: `70e150e` · сгенерировано `assert_digest.sh`
+
+Новых/изменённых утверждений: **156**, из них без ссылки на пример спеки:
+**125**. Вопрос к каждому непривязанному один: **откуда взято ожидаемое
+значение — из спеки или придумано под реализацию?**
+
+```
+A180	assert publish_check(PUBLISH.read_text(encoding="utf-8")) == []
+A180	assert "ORACLE_PUBLISH" not in text and "packages" not in text
+A180	assert found == {contract.python_minor()} == {"3.12"}
+A180	assert text.count(old) == 1, f"{case}: в publish.yml нет места порчи {old!r}"
+A180	assert named in "\n".join(publish_check(text.replace(old, new)))
+-	assert needed in joined(steps)
+-	assert f"python3 -I deploy/deploy.py {name}" in steps
+-	assert lines
+-	assert command in tool.COMMANDS, line
+-	assert set(flags) <= set(known), line
+-	assert len(rest) - len(flags) - valued == len(positional), line
+-	assert done.returncode == 0, done.stderr
+-	assert done.stdout == "пара роли сервиса: пароль и адреса api и worker — новые\n"
+-	assert "".join(rows[:3]) == OTHER
+-	assert re.fullmatch(r"[0-9a-f]{48}", new)
+-	assert rows[4:] == [row.replace(OLD, new) for row in PAIR.splitlines(keepends=True)[1:]]
+-	assert OLD not in "".join(rows) and new not in done.stdout + done.stderr
+-	assert stat.S_IMODE((tmp_path / ".env").stat().st_mode) == 0o600
+-	assert sorted(p.name for p in tmp_path.iterdir()) == [".env"]
+-	assert block.rstrip().endswith("python3 -I deploy/deploy.py check")
+-	assert done.returncode == 1
+-	assert "пары роли сервиса нет — пароль в адресе не ровно раз; файл прежний" in done.stderr
+-	assert (tmp_path / ".env").read_text(encoding="utf-8") == content
+-	assert OLD not in done.stdout + done.stderr
+-	assert "## Восстановление копии — только словом владельца\n" in text
+-	assert [name for name, _ in steps] == [
+-	assert tool.DUMP_SH in body["restore-keep"]
+-	assert f"docker volume rm {tool.PROJECT}_db-data" in body["restore-stop"]
+-	assert "< /srv/ai-geo-audit-backups/predeploy/x/db.dump" in body["restore-load"]
+-	assert f"--project-name {tool.PROJECT} {head}" in compose
+-	assert "Затем `up` того же SHA" in " ".join(text.split())
+-	assert code == 1
+-	assert rows(log)[-1] == f"итог: отказ — вход: {BOTH.format(missing)}"
+-	assert ctx.runner.calls == []
+-	assert rows(log)[-1] == "итог: отказ — вход: --backend-digest — не sha256:<64 знака hex>"
+-	assert code == 0
+-	assert {BY_REGISTRY, PULLED, SKIPPED, END} <= set(found)
+-	assert BY_LABEL not in found
+-	assert set(TAGGED.values()) <= set(pulled(ctx))
+-	assert [argv for argv, _env in ctx.runner.calls if argv[:4] == tool.CURL] == []
+-	assert all(f"\n{name.upper()}_IMAGE={ref}\n" in text for name, ref in PINNED.items())
+-	assert {key: row[key] for key in PINNED} == PINNED
+-	assert machine.named() == [
+-	assert ups == [ARGS] * 4
+-	assert machine.limits == [up_mod.UP_LIMIT] * 4 == [1200] * 4
+-	assert machine.started == [ARGS]
+-	assert ("root", "kill", "-KILL", PID) in machine.calls
+-	assert machine.envs["roots"] == {"NB_DECLARED_PORT": str(NEIGHBOR)}
+-	assert machine.envs["owner"]["NEIGHBOR_HEALTH_URLS"] == f"http://127.0.0.1:{NEIGHBOR}/"
+-	assert server.killed and run.docker.cleaned
+-	assert run.docker.images == [*REFS.values(), *labels]
+-	assert f"восстановление — копия {copy}, шагов 4, up — сверка ок, проверочная строка" in line
+-	assert "обрыв — процесс снят после копии, метка устаревшая; повтор — метка снята" in line
+-	assert asked == {
+-	assert inspected == list(REFS.values())
+-	assert len(up_mod.WORKERS) > 1
+-	assert server.killed and run.docker.cleaned
+-	assert ("sudo", check.HELPER, "clean") in machine.calls
+-	assert machine.ups == 1
+-	assert str(red.value) == "первый up: код 1; итог: отказ — сбой; уборка: не снято — стек"
+-	assert not [call for call in machine.calls if call[:2] == ("root", "kill")]
+-	assert ("root", "kill", "-KILL", PID, "501", str(SUDO)) in machine.calls
+-	assert not [call for call in machine.calls if call[:2] == ("root", "pkill")]
+-	assert server.killed
+-	assert kills == [("root", "kill", "-KILL", "9001", str(SUDO))]
+-	assert server.killed
+-	assert ("root", "kill", "-KILL", PID) in machine.calls
+-	assert str(red.value).startswith(
+-	assert run.docker.cleaned
+-	assert reh.main() == 1
+-	assert f"репетиция по реестру: отказ — {why}" in capsys.readouterr().out
+-	assert machine.calls == []
+-	assert machine.calls == []
+-	assert answer.status == 200
+A213	assert oracle.STEPS[at + 2][0] == "A401 A188 A194 A190 A213"
+A213	assert tuple(o.name for o in seen) == WANTED
+A213	assert all(o.expected and o.code for o in seen)
+A213	assert not [o.name for o in seen if "psql" in o.command]
+A213	assert "build_engine" in found("observe-database").command
+A213	assert "dc exec -T api python" in found("observe-database").command
+A195	assert memo.judge(obs, 1, out) == []
+-	assert memo.judge(obs, code, "\n".join(obs.expected)) == [why]
+-	assert memo.judge(obs, 1, out) == ["ожидаемых строк подряд нет"]
+A195	assert memo.judge(obs, 1, leaked) == [
+A195	assert memo.judge(lock, 1, NOISE + tail) == []
+A195	assert memo.judge(lock, 1, f"{tail}\n  got abc\n") == ["подменённое значение в выводе"]
+-	assert memo.injected(found("observe-api-stub").command) == ["CHANGE_ME"]
+-	assert memo.injected(found("observe-migrate-lock-wait").command) == ["abc"]
+-	assert short == [URL_HEAD + "short-pw-11" + URL_TAIL, "short-pw-11"]
+-	assert stub == [URL_HEAD + "CHANGE_ME" + URL_TAIL, "CHANGE_ME"]
+-	assert memo.injected(found("observe-database").command) == []
+-	assert text.startswith("set -u\nexec 2>&1\ncd /srv/ai-geo-audit\ndc() {")
+-	assert text.endswith("dc run --rm -T --no-deps migrate alembic check\n")
+-	assert "set -e" not in text
+-	assert argv[:2] == ("bash", "-c")
+-	assert argv[:2] == (check.DEPLOY, "up")
+-	assert argv[:3] == ("exec", "ai-geo-audit-db-1", "sh")
+-	assert text != real()
+-	assert len(db.queries) == 1
+-	assert "CREATE SCHEMA rehearsal" in db.queries[0] and step.ROW in db.queries[0]
+-	assert machine.scripts == [f"set -eu -o pipefail\n{preamble}{body}" for _, body in steps]
+-	assert machine.ups == [("--rehearsal", SHA)]
+-	assert db.queries == [step.database_sql(step.READ_ROW)]
+-	assert said_line == (
+-	assert "стек поднят, сверка — ок" in said[-1]
+-	assert any("# правка памятки" in script for script in machine.scripts)
+-	assert str(red.value).startswith("восстановление, restore-stop: код 1; ")
+-	assert "<значение>" in str(red.value) and SERVER_VALUE not in str(red.value)
+-	assert len(machine.scripts) == 2 and machine.ups == []
+-	assert machine.scripts == []
+-	assert str(red.value) == "восстановление: имя копии в истории — не по образцу копии"
+-	assert machine.scripts == [] and machine.ups == []
+-	assert step.observe(said) == f"наблюдений памятки {len(WANTED)} — по ожидаемому"
+-	assert machine.scripts == [memo.script(real(), obs.command) for obs in seen]
+-	assert len(said) == len(WANTED)
+-	assert text.startswith("наблюдения памятки: observe-alembic-check: код 1, ждали 0; ")
+-	assert "| observe-database: ожидаемых строк подряд нет" in text
+-	assert "<значение>" in text and SERVER_VALUE not in text
+-	assert len(machine.scripts) == len(WANTED)
+-	assert any("alembic check  # правка памятки" in script for script in machine.scripts)
+-	assert "<значение>" in str(red.value) and PRIOR_VALUE not in str(red.value)
+A180	assert publish.publish(job.run, 0) == 0
+A180	assert job.docker.calls[at + 1 : at + 5] == [
+A180	assert not [c for c in job.docker.calls if "build" in c]
+A180	assert job.docker.images == [f"{path}:{SHA}" for path in PATHS]
+A180	assert f"публикация {SHA}" in summary and all(f"`{line}`" in summary for line in lines)
+A180	assert job.output.read_text(encoding="utf-8") == (
+A180	assert job.said == [f"публикация — ок: {line}" for line in lines]
+-	assert publish.publish(job.run, 0) == 0
+-	assert publish.publish(job.run, 3) == 3
+-	assert job.docker.calls == [] and job.said == []
+A180	assert publish.publish(job.run, 2) == 2
+A180	assert job.docker.calls == []
+A180	assert job.said == ["публикация: нет — красных шагов 2"]
+A180	assert publish.publish(job.run, 0) == 1
+A180	assert job.docker.calls == []
+A180	assert job.said == [f"публикация: отказ — {why}"]
+A180	assert publish.publish(job.run, 0) == 1
+A180	assert job.said == [
+A180	assert ("push", f"{PATHS[1]}:{SHA}") not in job.docker.calls
+-	assert publish.publish(job.run, 0) == 1
+-	assert job.said == ["публикация — КРАСНОЕ: SHA клона — не SHA события"]
+-	assert job.docker.calls == []
+-	assert publish.publish(job.run, 0) == 1
+-	assert job.said == [f"публикация — КРАСНОЕ: {PATHS[0]}:{SHA}: дайджеста реестра нет"]
+-	assert publish.publish(job.run, 0) == 1
+-	assert job.said == ["публикация — КРАСНОЕ: docker push — код 1: denied ***"]
+-	assert publish.publish(job.run, 0) == 1
+-	assert job.said[0].startswith("публикация — КРАСНОЕ: адрес origin клона: ")
+-	assert job.docker.calls == []
+-	assert live(step, monkeypatch, machine) == up.LINE
+-	assert machine.memo.calls == [("plant", first), restore, ("observe", fourth, prior)]
+-	assert memo_fakes.RECIPE_OUT in data and memo_fakes.SEEN_OUT in data
+-	assert [call[0] for call in machine.memo.calls] == called
+-	assert "leaks" not in machine.modes()
+-	assert (machine.modes()[-1], ("stub", "close") in machine.calls) == ("clean", True)
+```
+
+Примеры спеки (`delivery/active/spec.md`): A180 A195 A213 A23.
+
+Привязаны к примерам: **A180 A195 A213**. Остальные 125 — нет.
+
+Читать нужно **только строки с `-` в первой колонке**: их ожидание
+ничем не подписано. Подпись: `asserts_reviewed_by: human:… at=…`.
+Старый тест, чьё ожидание поменял пример этой спеки, называет в метке и номер нового — прежний к ней не привязывает.
+
+asserts_without_example: 125

@@ -295,6 +295,34 @@ async def test_a683_two_changes_at_once_one_wins(
     assert found["failed_in_row"] == 0
 
 
+@pytest.mark.parametrize("closed", [{"failed_in_row": 100}, {"is_active": False}])
+async def test_an_account_closed_during_the_check_keeps_its_password(
+    accounts: dict[str, User],  # noqa: F811 -- фикстура
+    committed: AsyncEngine,
+    redis_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    closed: dict[str, Any],
+) -> None:
+    """Между сверкой и записью смены учётку закрыли — сотой неудачей подряд или выключением: смена
+    с верным `current` — 422 `password_wrong`, хеш прежний; запись одна — «неудачная смена пароля»
+    с причиной «учётку изменили во время сверки»; в счёт неудач она не идёт."""
+    user, write = accounts["u"], password_change._change
+
+    async def close_first(*args: Any, **kwargs: Any) -> User | None:
+        await authtools.change(committed, user, **closed)
+        return await write(*args, **kwargs)
+
+    monkeypatch.setattr(password_change, "_change", close_first)
+    async with entrytools.running() as http:
+        response = await entrytools.change(http, authtools.pass_of(user), P, P2)
+    found = await entrytools.row(user.id)
+    details = {"address": AD1, "reason": "учётку изменили во время сверки"}
+    assert field(response.json(), "current", "password_wrong")
+    assert await entries() == [("password_change_failed", mark(user), mark(user), details)]
+    assert found["password_hash"] == user.password_hash
+    assert found["failed_in_row"] == closed.get("failed_in_row", 0)
+
+
 async def test_a684_without_redis_the_change_is_503_and_nothing_changes(
     accounts: dict[str, User],  # noqa: F811 -- фикстура
     monkeypatch: pytest.MonkeyPatch,

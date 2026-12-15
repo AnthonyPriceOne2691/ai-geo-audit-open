@@ -37,6 +37,9 @@
   9: Redis молчит — вход по маршруту отвечает 503 быстрее 1,5 с.
 - `test_api_password.py::test_a_change_from_an_unparsed_address_is_refused_before_the_window` —
   критерий 5: у смены пароля неразобранный адрес — тот же отказ, что у входа в A689.
+- `test_api_password.py::test_an_account_closed_during_the_check_keeps_its_password` — между
+  сверкой и записью учётка набрала сотую неудачу или её выключили: смены нет, хеш прежний (два
+  случая).
 
 Прежние строки, чьи входы задеты (сверка входов, спека «Тесты»):
 

@@ -53,6 +53,8 @@ CRASH = 255
 USAGE = 2
 POLL_SEC = 0.02
 STATS = Path("mutants") / "mutmut-stats.json"
+#: Сроки ребёнка: CPU и стена, секунды.
+Limits = tuple[int, float]
 
 
 class NotProvenError(Exception):
@@ -110,7 +112,7 @@ class Stats:
         tests = self.tests_by_function.get(key, [])
         return sorted(tests, key=lambda test: (self.duration.get(test, 0.0), test))
 
-    def limits(self, tests: Sequence[str]) -> tuple[int, float]:
+    def limits(self, tests: Sequence[str]) -> Limits:
         """Сроки ребёнка формулой mutmut: CPU `ceil((Σ + c) × m × 2)` и стена `(Σ + c) × m`."""
         settings = config()
         span = sum(self.duration.get(test, 0.0) for test in tests) + settings.timeout_constant
@@ -163,14 +165,14 @@ def wait(pid: int, wall: float) -> int | None:
         time.sleep(POLL_SEC)
 
 
-def forked(label: str, tests: Sequence[str], stats: Stats) -> tuple[int | None, Report]:
+def forked(label: str, tests: Sequence[str], limits: Limits) -> tuple[int | None, Report]:
     """Прогон в ребёнке: код pytest (None — срок, -24 — предел CPU) и отчёт. Отчёт — файлом, а не
     трубой: список тестов бывает больше её буфера, а читают его после выхода ребёнка. Снятый
     ребёнок мог не дописать файл — отчёт читается только при кодах 0 и 1."""
     if threading.active_count() > 1:
         names = ", ".join(thread.name for thread in threading.enumerate())
         raise NotProvenError(f"до fork в родителе потоков {threading.active_count()}: {names}")
-    cpu, wall = stats.limits(tests)
+    cpu, wall = limits
     with tempfile.TemporaryDirectory() as folder:
         said = Path(folder) / "report.json"
         sys.stdout.flush()
@@ -220,10 +222,10 @@ def status_of(code: int | None) -> str | None:
     return None if code == pytest.ExitCode.TESTS_FAILED else f"код {code}"
 
 
-def clean_guard(prefix: list[str], stats: Stats) -> str | None:
+def clean_guard(prefix: list[str], limits: Limits) -> str | None:
     """Страж чистоты: те же тесты без порчи в том же порядке, убивший (последний) обязан пройти.
     None — прошёл, иначе статус порчи."""
-    code, report = forked("", prefix, stats)
+    code, report = forked("", prefix, limits)
     if code == pytest.ExitCode.TESTS_FAILED:
         return f"страж чистоты: без порчи упал {report.failed or 'тест без имени'}"
     if code != pytest.ExitCode.OK:
@@ -235,10 +237,10 @@ def clean_guard(prefix: list[str], stats: Stats) -> str | None:
     return None
 
 
-def repeated(mutant: str, prefix: list[str], stats: Stats) -> str | None:
+def repeated(mutant: str, prefix: list[str], limits: Limits) -> str | None:
     """Повтор порчи на тех же тестах: упасть обязан тот же тест — разовый сбой второй раз не
     случится. None — упал он, иначе статус порчи."""
-    code, report = forked(mutant, prefix, stats)
+    code, report = forked(mutant, prefix, limits)
     if code == pytest.ExitCode.TESTS_FAILED and report.failed == prefix[-1]:
         return None
     if code == pytest.ExitCode.TESTS_FAILED:
@@ -248,17 +250,19 @@ def repeated(mutant: str, prefix: list[str], stats: Stats) -> str | None:
 
 def judge(mutant: str, tests: list[str], stats: Stats) -> str:
     """Исход порчи: под порчей — её тесты; упал тест — всё, что шло до него, без порчи и ещё раз
-    под порчей."""
+    под порчей. Срок у трёх прогонов один — по всем тестам порчи: mutmut пишет тесту только время
+    тела, без фикстур, и срок по короткому списку снимал бы здоровый прогон."""
     if not tests:
         return NO_TESTS
-    code, report = forked(mutant, tests, stats)
+    limits = stats.limits(tests)
+    code, report = forked(mutant, tests, limits)
     status = status_of(code)
     if status is not None:
         return status
     if report.failed not in report.ran:
         return f"код 1 без упавшего теста ({report.failed or 'не назван'})"
     prefix = report.ran[: report.ran.index(report.failed) + 1]
-    return clean_guard(prefix, stats) or repeated(mutant, prefix, stats) or KILLED
+    return clean_guard(prefix, limits) or repeated(mutant, prefix, limits) or KILLED
 
 
 def run(seen: Path, names: Sequence[str]) -> None:

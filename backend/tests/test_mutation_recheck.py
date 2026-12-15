@@ -25,6 +25,7 @@ KILLED, ALIVE, LOOP = (f"{FN}__mutmut_{n}" for n in (1, 2, 3))
 T = "tests/test_calc.py::"
 
 CALC = """import os
+import time
 
 
 def x_add(a):
@@ -35,12 +36,14 @@ def x_add(a):
         return a + 2
     if mode == "pkg.calc.x_add__mutmut_3":
         while True:
-            pass
+            time.sleep(0.05)
     return a + 1
 """
 
 TESTS = """import os
 import resource
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -48,6 +51,8 @@ import pytest
 from pkg.calc import x_add
 
 FLAG = []
+if os.environ.get("MUTANT_UNDER_TEST") == "fail" and os.environ.get("SPAWN_THREAD"):
+    threading.Thread(target=time.sleep, args=(30,), name="проба-поток", daemon=True).start()
 
 
 def log(name):
@@ -266,7 +271,8 @@ def test_a1805_empty_choice_proves_nothing(tmp_path: Path, names: tuple[str, ...
 
 
 def test_a1806_looping_mutant_meets_the_wall_limit(tmp_path: Path) -> None:
-    """A1806: порча зацикливает тест — срок стены `(Σ + c) × m` = 1 с, статус `timeout`."""
+    """A1806: порча зацикливает тест сном — предел CPU не сработает, срок стены `(Σ + c) × m` = 1 с
+    снимает ребёнка, статус `timeout`."""
     where = tree(tmp_path, {FN: [("test_add", 0.0)]}, "timeout_multiplier = 1.0\n")
     code, seen, _, out = recheck(where, LOOP)
     assert (code, seen) == (0, [("timeout", LOOP)]), out
@@ -304,6 +310,15 @@ def test_a1807_failure_left_by_a_neighbour_is_not_a_kill(tmp_path: Path) -> None
     assert [(status.startswith("страж чистоты"), name) for status, name in seen] == [
         (True, ALIVE)
     ], out
+
+
+def test_threads_before_fork_prove_nothing(tmp_path: Path) -> None:
+    """К8: в родителе до `fork` живёт второй поток (его пустил тест при `fail`) — код ≠ 0, порчи не
+    гоняются, поток назван."""
+    where = tree(tmp_path, {FN: [("test_add", 0.01)]})
+    code, seen, runs, out = recheck(where, KILLED, SPAWN_THREAD="1")
+    assert (code != 0, seen, [mutant for _, mutant in runs]) == (True, [], ["fail"]), out
+    assert ("проба-поток" in out, "не доказала ничего" in out) == (True, True), out
 
 
 #: Подделка mutmut для `py_recheck`: `results` — две убитые порчи, `run` — метка `RAN`.

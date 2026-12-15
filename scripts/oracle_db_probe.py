@@ -31,6 +31,7 @@ SETS: dict[str, tuple[str, tuple[str, ...]]] = {
             "ALTER TABLE alembic_version ADD COLUMN x int",
             "TRUNCATE alembic_version",
             "DROP TABLE alembic_version",
+            "TRUNCATE audit_transitions",
         ),
     ),
     "migrate-create": ("together", ("CREATE TABLE oracle_x (a int)", "DROP TABLE oracle_x")),

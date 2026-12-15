@@ -45,9 +45,11 @@ STATE = (
 )
 ONE = [("all_checks", "Все проверки", 1, "active", True, 0)]
 #: С Ч3.1 — и `audits`: на версии набора ссылается её ключ (A340); с Ч3.1в — и `audit_steps`:
-#: на аудит ссылается ключ шага (A464). Без них `TRUNCATE` — отказ.
+#: на аудит ссылается ключ шага (A464); с Ч3.9б — и журнал смен статуса. Без них `TRUNCATE` —
+#: отказ.
 CLEAR = (
-    "TRUNCATE audit_steps, audits, check_sets, check_set_versions, check_set_items RESTART IDENTITY"
+    "TRUNCATE audit_transitions, audit_steps, audits, check_sets, check_set_versions,"
+    " check_set_items RESTART IDENTITY"
 )
 KINDS = (ItemKind.CHECK, ItemKind.METRIC, ItemKind.ANSWER)
 #: Имена своих наборов — выдуманные. `OTHER` — свободное имя: у отказов не по имени имя

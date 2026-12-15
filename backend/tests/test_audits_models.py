@@ -474,15 +474,25 @@ async def claim_shape() -> tuple[dict[str, tuple[str, str]], set[str], list[dict
     return found, {row["conname"] for row in checks}, rows
 
 
-async def insert_committed(*inserts: tuple[str, dict[str, Any]]) -> None:
-    """Сырые вставки «таблица, строка» по порядку одной фиксацией — строки до ревизии."""
+#: Триггер записи создания в журнал смен статуса (Ч3.9б): засев «без журнала» выключает его.
+QUIET = "ALTER TABLE audits {} TRIGGER audits_created_journal"
+
+
+async def insert_committed(*inserts: tuple[str, dict[str, Any]], journal: bool = True) -> None:
+    """Сырые вставки «таблица, строка» по порядку одной фиксацией — строки до ревизии. При
+    `journal=False` у вставленных аудитов строк журнала нет: триггер записи создания выключен по
+    имени в той же транзакции, внешние ключи держат (проба 4 Ч3.9б)."""
     conn = await asyncpg.connect(dbtools._raw(dbtools.own_url()))
     try:
         async with conn.transaction():
+            if not journal:
+                await conn.execute(QUIET.format("DISABLE"))
             for table, row in inserts:
                 marks = ", ".join(f"${n}" for n in range(1, len(row) + 1))
                 insert = f"INSERT INTO {table} ({', '.join(row)}) VALUES ({marks})"
                 await conn.execute(insert, *row.values())
+            if not journal:
+                await conn.execute(QUIET.format("ENABLE"))
     finally:
         await conn.close()
 

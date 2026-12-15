@@ -245,13 +245,14 @@ def row_problems(where: str, rows: list[str], wanted: list[str]) -> list[str]:
 
 def step_service_denied(run: Run) -> str:
     """A85, первая строка: проба в контейнере api — `current_user` `audit_app`, каждая команда
-    схемы и `alembic_version` — `42501`; после пробы `alembic current` равен `alembic heads`."""
-    problems = answer_problems(probe(run, "api", "service-denied"), APP, [DENIED] * 5)
+    схемы и `alembic_version` и `TRUNCATE` журнала смен статуса (Ч3.9б) — `42501`; после пробы
+    `alembic current` равен `alembic heads`."""
+    problems = answer_problems(probe(run, "api", "service-denied"), APP, [DENIED] * 6)
     current, heads = alembic(run, "current"), alembic(run, "heads")
     problems += [f"alembic current {current}, heads {heads}"] * (not current or current != heads)
     if problems:
         raise StepError("; ".join(problems))
-    return f"current_user {APP}; команд 5 — у каждой {DENIED}; alembic current = heads"
+    return f"current_user {APP}; команд 6 — у каждой {DENIED}; alembic current = heads"
 
 
 def step_migrate_role(run: Run) -> str:

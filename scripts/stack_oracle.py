@@ -28,6 +28,7 @@ from typing import IO, Any
 from urllib.parse import quote
 
 from oracle_guard import LockBusyError, copy_lock, guarded, say, stack_name, start_cleanup
+from stack_oracle_audits import AUDIT_STEPS
 from stack_oracle_compose import APP_UID, BREAKING_STEPS, STACK_STEPS, StepError, write_master_key
 from stack_oracle_compose import cleanup as stack_cleanup
 from stack_oracle_deploy import DEPLOY_STEPS
@@ -407,6 +408,7 @@ STEPS: list[tuple[str, str, Callable[[Run], str], bool]] = [
     *ROLE_STEPS,
     *START_STEPS,
     *WORKER_STEPS,
+    *AUDIT_STEPS,
     *LIVE_SEARCH,
     *BREAKING_STEPS,
     *REDIS_STEPS,

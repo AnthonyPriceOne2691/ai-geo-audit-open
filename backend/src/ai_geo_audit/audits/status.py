@@ -9,6 +9,10 @@ UPDATE строки не нашёл (проба 2 шага 0). В «в рабо�
 (Ч3.3а, [П]1): так держатся N и задача у аудита. Транзакция — вызывающего: здесь нет фиксации,
 отката и своей транзакции, ошибки базы не перехватываются (L9). Уровень — READ
 COMMITTED: под REPEATABLE READ поиск «такого же» не увидел бы зафиксированное после снимка (L296).
+
+Автор смены (пары П1–П3 Ч3.9б): `by` — номер учётки или `None` — сервис, проверка шагом 1 после
+`to`, до базы; перед условным UPDATE — настройка транзакции `ai_geo_audit.author`, её читает
+триггер журнала смен статуса. Исход «не возвращён» UPDATE не делает и настройку не ставит.
 """
 
 from __future__ import annotations
@@ -50,6 +54,9 @@ NOT_RETURNED: Final = (
     " — дождитесь его конца или отмените его"
 )
 BUSY: Final = "аудиты сейчас пишет другая запись — повторите позже"
+BAD_BY: Final = "автор смены «{}» не годен: номер учётки — целое от 1 до 2^63−1 или None — сервис"
+#: Наибольший номер учётки: колонка автора журнала — `bigint`.
+BY_MAX: Final = 2**63 - 1
 _VALUES: Final = frozenset(AuditStatus)
 
 
@@ -62,11 +69,15 @@ class Changed(NamedTuple):
     written: bool
 
 
-async def change_status(session: AsyncSession, audit: object, to: object) -> Changed:
-    """Статус `audit` — `to` по порядку спеки, в транзакции вызывающего. Отказ —
-    `AuditRefusedError`: до запроса к базе, а «замок занят» — после запроса, который транзакцию
-    не срывает. Исход без записи — `written=False`; после исхода объект — со статусом из базы."""
+async def change_status(
+    session: AsyncSession, audit: object, to: object, *, by: object = None
+) -> Changed:
+    """Статус `audit` — `to` по порядку спеки, в транзакции вызывающего; `by` — кто меняет.
+    Отказ — `AuditRefusedError`: до запроса к базе, а «замок занят» — после запроса, который
+    транзакцию не срывает. Исход без записи — `written=False`; после исхода объект — со статусом
+    из базы."""
     target = _target(to)
+    author = _author(by)
     if not isinstance(audit, Audit) or audit not in session:
         raise AuditRefusedError(NOT_THIS_SESSION)
     source = audit.status
@@ -75,6 +86,8 @@ async def change_status(session: AsyncSession, audit: object, to: object) -> Cha
         same = await _same(session, audit)
         if same is not None:
             return await _outcome(session, audit, same, written=False)
+    setting = text("SELECT set_config('ai_geo_audit.author', :author, true)")
+    await session.execute(setting, {"author": author})
     query = (
         update(Audit)
         .where(Audit.id == audit.id, Audit.status == source)
@@ -91,6 +104,15 @@ def _target(to: object) -> AuditStatus:
     if isinstance(to, str) and to in _VALUES:
         return AuditStatus(to)
     raise AuditRefusedError(NO_STATUS.format(to))
+
+
+def _author(by: object) -> str:
+    """`by` — `None` (сервис, пустая строка) или номер учётки от 1 до `BY_MAX`, не `bool`."""
+    if by is None:
+        return ""
+    if isinstance(by, int) and not isinstance(by, bool) and 1 <= by <= BY_MAX:
+        return str(by)
+    raise AuditRefusedError(BAD_BY.format(by))
 
 
 def _check_pair(source: AuditStatus, target: AuditStatus) -> None:

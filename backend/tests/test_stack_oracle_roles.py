@@ -149,11 +149,12 @@ def test_a85_service_role_is_refused_every_command(
     monkeypatch: pytest.MonkeyPatch, run: SimpleNamespace
 ) -> None:
     """A85, первая строка: проба в контейнере api — `exec -T api python - service-denied`, вход —
-    файл пробы; `current_user` — `audit_app`, каждая из пяти команд — `42501`; после пробы
-    `alembic current` равен `alembic heads`. Итог — строкой целиком."""
-    fake = stack(monkeypatch, {"service-denied": answer("audit_app", *[DENIED] * 5)})
+    файл пробы; `current_user` — `audit_app`, каждая из шести команд — `42501` (шестая —
+    `TRUNCATE` журнала смен статуса, Ч3.9б); после пробы `alembic current` равен `alembic heads`.
+    Итог — строкой целиком."""
+    fake = stack(monkeypatch, {"service-denied": answer("audit_app", *[DENIED] * 6)})
     done = roles.step_service_denied(run)
-    assert done == "current_user audit_app; команд 5 — у каждой 42501; alembic current = heads"
+    assert done == "current_user audit_app; команд 6 — у каждой 42501; alembic current = heads"
     assert fake.calls == [((*API, "service-denied"), PROBE_TEXT)]
 
 
@@ -161,19 +162,22 @@ def test_a85_service_role_is_refused_every_command(
     ("found", "why"),
     [
         (
-            answer("audit_app", "ok", *[DENIED] * 4),
-            "коды команд ['ok', '42501', '42501', '42501', '42501'], ждали 42501 × 5",
+            answer("audit_app", "ok", *[DENIED] * 5),
+            "коды команд ['ok', '42501', '42501', '42501', '42501', '42501'], ждали 42501 × 6",
         ),
-        (answer("audit_migrate", *[DENIED] * 5), "current_user — audit_migrate, ждали audit_app"),
+        (answer("audit_migrate", *[DENIED] * 6), "current_user — audit_migrate, ждали audit_app"),
         (json.dumps({"connect": "28P01"}), "вход — 28P01"),
-        (answer("audit_app", *[DENIED] * 4), "коды команд ['42501', '42501', '42501', '42501']"),
+        (
+            answer("audit_app", *[DENIED] * 5),
+            "коды команд ['42501', '42501', '42501', '42501', '42501']",
+        ),
     ],
     ids=["команда-прошла", "чужая-роль", "вход", "меньше-команд"],
 )
 def test_a85_service_role_step_is_red_on_any_other_answer(
     monkeypatch: pytest.MonkeyPatch, run: SimpleNamespace, found: str, why: str
 ) -> None:
-    """A85, первая строка: прошедшая команда, чужой `current_user`, отказ входа и не те пять кодов
+    """A85, первая строка: прошедшая команда, чужой `current_user`, отказ входа и не те шесть кодов
     — красное с причиной; кодов в причине нет ничего, кроме SQLSTATE."""
     stack(monkeypatch, {"service-denied": found})
     assert why in red(roles.step_service_denied, run)
@@ -183,7 +187,7 @@ def test_a85_service_role_step_is_red_when_the_revision_moved(
     monkeypatch: pytest.MonkeyPatch, run: SimpleNamespace
 ) -> None:
     """A85, первая строка: после пробы `alembic current` не равен `alembic heads` — красное."""
-    probes = {"service-denied": answer("audit_app", *[DENIED] * 5)}
+    probes = {"service-denied": answer("audit_app", *[DENIED] * 6)}
     stack(monkeypatch, probes, revisions=([], ["abc123"]))
     assert red(roles.step_service_denied, run) == "alembic current [], heads ['abc123']"
 

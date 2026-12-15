@@ -1,5 +1,5 @@
-"""Маршруты аудитов (Ч3.9а): `GET /api/audits` — список вида `current` или `finished` под
-`working_user`.
+"""Маршруты аудитов (Ч3.9а, Ч3.9б): `GET /api/audits` — список вида `current` или `finished`,
+`GET /api/audits/{id}` — карточка; оба под `working_user`.
 
 Схема параметров — класс на уровне модуля (L43) с `extra="forbid"`: незнакомый параметр — 422
 `extra_forbidden`. Края чисел — до базы: номера — от 1 до 2^63−1, `limit` — от 1 до 100, смещение
@@ -7,7 +7,9 @@
 параметра — последнее значение, как у FastAPI. Наружу у 422 — только `loc` и `type` (обработчик
 договора). Поля элемента до своих сдач: `ready_at`, `duration.forecast` — `null` (Ч3.7),
 `after_hang` — `false` (Ч3.4), `actions` — только `repeat` (Ч3.9г); у очереди `actions` пуст,
-`user_pause` — `true` (Ч3.5).
+`user_pause` — `true` (Ч3.5). Карточка — поля элемента и свои: набор с версией, параметры ввода
+как в базе, время взятия и причина словами; `launched_by` — `null` до Ч3.9в2. Номер в адресе — та
+же схема на уровне модуля: от 1 до 2^63−1, иначе 422; номера нет — 404 `not-found`.
 """
 
 from __future__ import annotations
@@ -15,15 +17,16 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Annotated, Final, Literal, Self
 
-from fastapi import APIRouter, Query, Security
+from fastapi import APIRouter, Path, Query, Security
 from pydantic import BaseModel, Field, PlainSerializer, model_validator
 from pydantic_core import PydanticCustomError
 
 from ai_geo_audit.api import access
-from ai_geo_audit.api.contract import RequestModel
+from ai_geo_audit.api.contract import Refusal, RequestModel
+from ai_geo_audit.audits.card import Card, read_card
 from ai_geo_audit.audits.domain import display
 from ai_geo_audit.audits.listing import Item, Listing, ListRequest, read_list
-from ai_geo_audit.audits.models import AuditMode, AuditStatus
+from ai_geo_audit.audits.models import AuditMode, AuditStatus, LogsAiBots
 from ai_geo_audit.audits.ordering import STATUSES, View
 from ai_geo_audit.audits.stage_names import TITLES
 from ai_geo_audit.storage.session import session_scope
@@ -35,6 +38,8 @@ LIMIT_MAX: Final = 100
 router = APIRouter(prefix="/api/audits", dependencies=[Security(access.working_user)])
 
 Number = Annotated[int, Field(ge=1, le=BIGINT_MAX)]
+#: Номер аудита в адресе карточки (L43).
+AuditNumber = Annotated[int, Path(ge=1, le=BIGINT_MAX)]
 Moment = Annotated[
     datetime,
     PlainSerializer(lambda v: v.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), return_type=str),
@@ -93,6 +98,29 @@ class FinishedItem(ListItem):
     """Элемент вида `finished`: `results` считает и ставит Ч5.7, до неё — `null`."""
 
     results: None = None
+
+
+class SetRef(BaseModel):
+    id: int
+    name: str
+    version: int
+
+
+class AuditCard(ListItem):
+    """Карточка: поля элемента и свои; имена параметров ввода — как в базе."""
+
+    set: SetRef
+    page_limit: int
+    queries: list[str]
+    competitors: list[str]
+    priority_pages: list[str]
+    ignore_robots: bool
+    sc_sitemap_submitted: bool | None
+    sc_video_indexed: bool | None
+    logs_ai_bots: LogsAiBots | None
+    launched_by: None = None
+    started_at: Moment | None
+    reason: str | None
 
 
 class Queue(BaseModel):
@@ -162,3 +190,36 @@ async def listed(query: ListQuery) -> AuditList:
 async def list_audits(query: Annotated[ListQuery, Query()]) -> AuditList:
     """Страница вида с очередью; `no-store` ставит прослойка входа."""
     return await listed(query)
+
+
+def _card(found: Card) -> AuditCard:
+    """Карточка из чтения: поля элемента — как в списке, вид `current` (без `results`)."""
+    return AuditCard(
+        **dict(_item(found.item, View.CURRENT)),
+        set=SetRef(id=found.set_id, name=found.set_name, version=found.version),
+        page_limit=found.page_limit,
+        queries=found.queries,
+        competitors=found.competitors,
+        priority_pages=found.priority_pages,
+        ignore_robots=found.ignore_robots,
+        sc_sitemap_submitted=found.sc_sitemap_submitted,
+        sc_video_indexed=found.sc_video_indexed,
+        logs_ai_bots=found.logs_ai_bots,
+        started_at=found.started_at,
+        reason=found.reason,
+    )
+
+
+async def opened(number: int) -> AuditCard:
+    """Тело маршрута карточки без декоратора — его видят порчи."""
+    async with session_scope() as session:
+        found = await read_card(session, number)
+    if found is None:
+        raise Refusal("not-found")
+    return _card(found)
+
+
+@router.get("/{id}")
+async def read_audit(id: AuditNumber) -> AuditCard:
+    """Карточка аудита; номера нет — 404 `not-found`."""
+    return await opened(id)

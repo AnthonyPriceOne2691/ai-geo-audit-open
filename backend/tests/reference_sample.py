@@ -172,9 +172,11 @@ async def _empty() -> None:
     conn = await asyncpg.connect(dbtools._raw(dbtools.own_url()))
     try:
         # С Ч3.1 — и `audits`: на редакцию ссылается её ключ (A340); с Ч3.1в — и `audit_steps`:
-        # на аудит ссылается ключ шага (A464). Без них `TRUNCATE` — отказ.
+        # на аудит ссылается ключ шага (A464); с Ч3.9б — и журнал смен статуса: ключ строки
+        # журнала. Без них `TRUNCATE` — отказ.
         truncate = (
-            "TRUNCATE audit_steps, audits, reference_params, reference_checks, reference_revisions"
+            "TRUNCATE audit_transitions, audit_steps, audits, reference_params, reference_checks,"
+            " reference_revisions"
         )
         await conn.execute(truncate)
     finally:

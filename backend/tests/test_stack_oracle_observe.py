@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import importlib
+import inspect
 import json
 import subprocess
 import sys
@@ -16,6 +17,11 @@ from typing import Any
 import dbtools
 import pytest
 from deploy_fakes import tool
+from redis import Redis
+
+from ai_geo_audit import config
+from ai_geo_audit.storage import engine as storage_engine
+from ai_geo_audit.worker import jobs
 
 sys.path.insert(0, str(dbtools.ROOT / "scripts"))
 memo = importlib.import_module("deploy_memo")
@@ -29,9 +35,14 @@ WANTED = (
     "observe-migrate-twice",
     "observe-alembic-check",
     "observe-database",
+    "observe-worker-stub",
+    "observe-worker-exits",
+    "observe-worker-journal",
 )
 #: Адрес роли миграций из памятки без пароля — пароль подставляет тест.
 URL_HEAD, URL_TAIL = "postgresql+asyncpg://audit_migrate:", "@db:5432/audit"
+#: Адрес роли сервиса — у worker.
+APP_HEAD = "postgresql+asyncpg://audit_app:"
 #: Шум докера вокруг вывода процесса: суд его не считает.
 NOISE = " Container ai-geo-audit-migrate-run-3abc12  Creating\n"
 
@@ -133,7 +144,10 @@ def test_a213_injected_values_are_the_quoted_assignments() -> None:
     assert short == [URL_HEAD + "short-pw-11" + URL_TAIL, "short-pw-11"]
     stub = memo.injected(found("observe-migrate-stub").command)
     assert stub == [URL_HEAD + "CHANGE_ME" + URL_TAIL, "CHANGE_ME"]
-    assert memo.injected(found("observe-database").command) == []
+    worker = memo.injected(found("observe-worker-stub").command)
+    assert worker == [APP_HEAD + "CHANGE_ME" + URL_TAIL, "CHANGE_ME"]
+    for name in ("observe-database", "observe-worker-exits", "observe-worker-journal"):
+        assert memo.injected(found(name).command) == [], name
 
 
 def test_a213_script_runs_command_after_compose_preamble() -> None:
@@ -144,6 +158,148 @@ def test_a213_script_runs_command_after_compose_preamble() -> None:
     assert text.startswith("set -u\nexec 2>&1\ncd /srv/ai-geo-audit\ndc() {")
     assert text.endswith("dc run --rm -T --no-deps migrate alembic check\n")
     assert "set -e" not in text
+
+
+# Наблюдения worker (A213, сверх строки К6): разовый старт с заглушкой, соединения задач, коды
+# выхода копий и журнал копий. Сценарии — под `bash` с подставными `docker` и `journalctl`.
+
+#: Имя движка задачи worker — им помечены его соединения в `pg_stat_activity`.
+TASK = inspect.signature(storage_engine.task_engine).parameters["name"].default
+#: Выходы за окно: две копии с кодом 0, разовый контейнер и копия чужого проекта — не в счёт.
+EXITS = (
+    "ai-geo-audit-worker-1 0\nai-geo-audit-worker-run-0a1b2c3d4e5f 1\n"
+    "ai-geo-audit-oracle-0123456789-worker-1 137\nai-geo-audit-worker-2 0\n"
+)
+STARTED = '{"message": "воркер: слушаю очередь audits"}\n'
+IDLE = '{"message": "задача аудита: в очереди нет ждущих аудитов"}\n'
+MISSED = '{"message": "воркер: звонок на старте не прошёл: ConnectionError"}\n'
+#: Ответ копии worker о реестре упавших.
+EMPTY = "упавших задач в реестре: 0\n"
+#: Подставные `docker` и `journalctl`: вызов — в файл, ответ — из окружения.
+FAKES = {
+    "docker": (
+        'printf \'%s\\n\' "$*" >> "$CALLS"\n'
+        'case "$1" in\n  events) printf \'%s\' "$EVENTS" ;;\n'
+        "  compose) cat > /dev/null; printf '%s' \"$REGISTRY\" ;;\nesac\n"
+    ),
+    "journalctl": 'printf \'%s\\n\' "$*" >> "$CALLS"\nprintf \'%s\' "$JOURNAL"\n',
+}
+
+
+def worker_block(tmp_path: Path, name: str, **said: str) -> tuple[list[str], str, list[str]]:
+    """Команда наблюдения памятки под `bash`, как `memo.script`, но `dc` — подставной `docker
+    compose` без каталога сервиса. Ответ — причины суда, вывод одним потоком и вызовы."""
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for tool_name, body in FAKES.items():
+        (tools / tool_name).write_text(f"#!/bin/sh\n{body}", encoding="utf-8")
+        (tools / tool_name).chmod(0o755)
+    calls, obs = tmp_path / "calls.txt", found(name)
+    calls.touch()
+    body = f'set -u\nexec 2>&1\ndc() {{ docker compose "$@"; }}\n{obs.command}'
+    env = {"PATH": f"{tools}:/usr/bin:/bin", "CALLS": str(calls), "LC_ALL": "C.UTF-8"}
+    env |= {"EVENTS": "", "REGISTRY": EMPTY, "JOURNAL": STARTED + IDLE} | said
+    done = subprocess.run(
+        ["bash", "-c", body], env=env, capture_output=True, text=True, check=False, timeout=30
+    )
+    out = done.stdout + done.stderr
+    return memo.judge(obs, done.returncode, out), out, calls.read_text(encoding="utf-8").split("\n")
+
+
+def test_a213_worker_stub_refusal_names_the_address() -> None:
+    """Разовый старт worker с заглушкой адреса базы — только ему: отказ словами с именем ключа,
+    код не 0; заглушка — роли сервиса, чужая роль дала бы другую причину."""
+    obs = found("observe-worker-stub")
+    assert 'DATABASE_URL="$stub" dc run --rm -T --no-deps -e DATABASE_URL worker' in obs.command
+    assert obs.code == "!0"
+    assert obs.expected == (
+        "Процесс «worker» не стартует в боевом режиме:",
+        "  DATABASE_URL — стоит заглушка из .env.example — подключение",
+    )
+
+
+def test_a213_database_counts_worker_task_connections() -> None:
+    """Соединения worker без задач — по имени движка задачи: его берёт задача (`task_engine`,
+    исход потолка), в ожидаемом — 0."""
+    name = f"{config.app.service_name}:{TASK}"
+    assert f'build_engine("{TASK}"' in inspect.getsource(jobs)
+    obs = found("observe-database")
+    assert f"application_name = '{name}'" in obs.command
+    assert f"соединений {name}: 0" in obs.expected
+
+
+@pytest.mark.parametrize(
+    ("events", "red"),
+    [
+        (EXITS, ""),
+        (EXITS + "ai-geo-audit-worker-3 137\n", "код выхода не 0 у копий worker: 1"),
+        ("ai-geo-audit-worker-run-0a1b2c3d4e5f 1\n", "выходов копий worker за 2 ч: нет"),
+    ],
+)
+def test_a213_worker_exits_judge_copies_only(tmp_path: Path, events: str, red: str) -> None:
+    """Коды выхода копий worker по событиям докера за окно с концом — команда кончается сама;
+    разовые контейнеры и копии чужого проекта не в счёт; выхода копий нет — тоже красное."""
+    problems, out, calls = worker_block(tmp_path, "observe-worker-exits", EVENTS=events)
+    assert (problems == []) == (not red), out
+    assert not red or red in out.splitlines()
+    assert calls[0].startswith("events --since 2h --until 0s --filter event=die")
+
+
+@pytest.mark.parametrize(
+    ("journal", "registry", "red"),
+    [
+        (STARTED + IDLE, EMPTY, ""),
+        (STARTED + MISSED + IDLE, EMPTY, "звонок на старте не прошёл: 1"),
+        (STARTED, EMPTY, "исход «в очереди нет ждущих аудитов»: нет"),
+        ("", EMPTY, "стартов копий worker за 2 ч: нет"),
+        (STARTED + IDLE, "упавших задач в реестре: 2\n", "упавших задач в реестре: 2"),
+    ],
+)
+def test_a213_worker_journal_ring_outcome_and_failed_registry(
+    tmp_path: Path, journal: str, registry: str, red: str
+) -> None:
+    """Журнал копий за окно: старты есть, звонок на старте без сбоя, исход «в очереди нет ждущих
+    аудитов» есть; реестр упавших rq читает копия worker — пуст."""
+    problems, out, calls = worker_block(
+        tmp_path, "observe-worker-journal", JOURNAL=journal, REGISTRY=registry
+    )
+    assert (problems == []) == (not red), out
+    assert not red or red in out.splitlines()
+    assert calls[0] == "-t ai-geo-audit-worker --since 2 hours ago -o cat --no-pager"
+    assert calls[1].startswith("compose exec -T worker python -")
+
+
+class Registry:
+    """Подставной клиент Redis копии: счёт ключа — в запись, иных вызовов нет."""
+
+    def __init__(self, failed: int) -> None:
+        self.failed, self.keys = failed, list[str]()
+
+    def __enter__(self) -> Registry:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def zcard(self, key: str) -> int:
+        self.keys.append(key)
+        return self.failed
+
+
+@pytest.mark.parametrize("failed", [0, 2])
+def test_a213_worker_registry_reads_failed_jobs_without_cleanup(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], failed: int
+) -> None:
+    """Реестр упавших — очереди аудитов, адресом очереди из конфига, только чтение: уборка rq
+    писала бы в Redis, подставной клиент её не знает."""
+    client, urls = Registry(failed), list[str]()
+    monkeypatch.setattr(Redis, "from_url", lambda url, **_kw: urls.append(url) or client)
+    command = found("observe-worker-journal").command
+    code = command.split("<<'EOF'\n", 1)[1].split("\nEOF\n", 1)[0]
+    exec(compile(code, "observe-worker-journal", "exec"), {"__name__": "__main__"})
+    assert capsys.readouterr().out == f"упавших задач в реестре: {failed}\n"
+    assert client.keys == ["rq:failed:audits"]
+    assert urls == [config.storage.redis_url.get_secret_value()]
 
 
 # Шаг оракула (К7): восстановление по рецепту памятки и наблюдения в живом подъёме.

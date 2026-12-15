@@ -13,7 +13,7 @@
 - **kind:** feature
 - **repro_test:** n/a reason=не bugfix
 - **diagnosis:** n/a reason=не bugfix
-- **phase:** implement
+- **phase:** verify
 - **builder:** agent:ch1-09-session
 - **verifier:** agent:lead-session
 - **human_ok_spec:** yes (by=agent:lead-session at=2026-12-14T11:18:17Z)

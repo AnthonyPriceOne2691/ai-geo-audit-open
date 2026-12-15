@@ -46,9 +46,10 @@ def database(run: Run, query: str) -> str:
     return str(run.docker(*command, limit="docker")).strip()
 
 
-def masked(text: str) -> str:
-    """Вывод для строки красного — значения файла сервера под маской помощника, хвост."""
-    done = sudo(HELPER, "mask", data=text)
+def masked(text: str, prior: dict[str, str] | None = None) -> str:
+    """Вывод для строки красного — значения файла сервера под маской помощника, хвост; после
+    смены пароля роли сервиса — и прежняя пара окружением `prior`: в файле её уже нет."""
+    done = sudo(HELPER, "mask", data=text, env=prior)
     if done.returncode:
         return f"вывод не показан: код {done.returncode}"
     return done.stdout.strip()[-TAIL:]
@@ -79,11 +80,17 @@ def last_line(stdout: str, stderr: str) -> str:
     return found or (stderr.strip().splitlines() or ["вывода нет"])[-1]
 
 
-def restore(run: Run, core: ModuleType, up_args: tuple[str, ...], said: list[str]) -> str:
+def restore(
+    run: Run,
+    core: ModuleType,
+    up_args: tuple[str, ...],
+    said: list[str],
+    prior: dict[str, str] | None = None,
+) -> str:
     """Рецепт памятки на копии последнего удачного `up`: каждый шаг — `set -e` и вступление
     памятки, код не 0 — красное с именем шага; затем `up` того же SHA с аргументами `up_args`
     (живой подъём — `--rehearsal`, репетиция по реестру — дайджесты) — скрипт ролей, migrate и
-    сверка — его шаги; проверочная строка — та же."""
+    сверка — его шаги; проверочная строка — та же. Маска красного — и с `prior`."""
     text = memo.MEMO.read_text(encoding="utf-8")
     copy = latest_copy()
     if not core.COPY_RE.fullmatch(copy):
@@ -95,21 +102,21 @@ def restore(run: Run, core: ModuleType, up_args: tuple[str, ...], said: list[str
         done = root("bash", "-c", f"set -eu -o pipefail\n{preamble}{body}", limit=STEP_LIMIT)
         said.append(done.stdout + done.stderr)
         if done.returncode:
-            out = masked(done.stdout + done.stderr)
+            out = masked(done.stdout + done.stderr, prior)
             raise StepError(f"восстановление, {name}: код {done.returncode}; {out}")
     done = sudo(DEPLOY, "up", *up_args, limit=UP_LIMIT)
     said.append(done.stdout + done.stderr)
     if done.returncode or UP_DONE not in done.stdout:
-        last = masked(last_line(done.stdout, done.stderr))
+        last = masked(last_line(done.stdout, done.stderr), prior)
         raise StepError(f"восстановление: up — код {done.returncode}; {last}")
     if database(run, READ_ROW) != ROW:
         raise StepError("восстановление: проверочной строки нет")
     return f"копия {copy}, шагов {len(steps)}, up — сверка ок, проверочная строка та же"
 
 
-def observe(said: list[str]) -> str:
+def observe(said: list[str], prior: dict[str, str] | None = None) -> str:
     """Каждое наблюдение памятки — её сценарием от root; суд — `deploy_memo.judge`. Красные —
-    все разом, с именами, причинами и выводом под маской."""
+    все разом, с именами, причинами и выводом под маской, и с `prior`."""
     text = memo.MEMO.read_text(encoding="utf-8")
     seen, wrong = memo.observations(text), list[str]()
     for obs in seen:
@@ -117,7 +124,7 @@ def observe(said: list[str]) -> str:
         out = done.stdout + done.stderr
         said.append(out)
         if problems := memo.judge(obs, done.returncode, out):
-            wrong.append(f"{obs.name}: {'; '.join(problems)}; {masked(out)}")
+            wrong.append(f"{obs.name}: {'; '.join(problems)}; {masked(out, prior)}")
     if wrong:
         raise StepError("наблюдения памятки: " + " | ".join(wrong))
     return f"наблюдений памятки {len(seen)} — по ожидаемому"

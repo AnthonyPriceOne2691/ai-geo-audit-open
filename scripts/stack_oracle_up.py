@@ -423,10 +423,10 @@ def step_live_up(run: Run, core: ModuleType) -> str:
     `verify --logs`, пересоздание api и `verify --journal`; строка о хранилище journald — у всех
     сверок (6в-4, `stack_oracle_logs.py`); проверочная строка — после первого `up`; восстановление
     по рецепту памятки и её наблюдения — после четвёртого и счёта сверок: сверка `up`
-    восстановления в счёт не идёт, его судит строка итога (A213); поиск значений — и их вывода,
-    обеих пар роли сервиса и имени чужого стека (A183, A545); снятие заглушки и уборка — и на
-    красном; причина красного до уборки не теряется, запросы к заглушке не того вида до `removed` —
-    тоже."""
+    восстановления в счёт не идёт, его судит строка итога; маска их красного — и с прежней парой
+    (A213, L339); поиск значений — и их вывода, обеих пар роли сервиса и имени чужого стека
+    (A183, A545); снятие заглушки и уборка — и на красном; причина красного до уборки не
+    теряется, запросы к заглушке не того вида до `removed` — тоже."""
     if os.environ.get("GITHUB_ACTIONS") != "true":
         return "пропуск: не машина CI — шаг пишет в /srv и /etc от root"
     if os.environ.get("GITHUB_EVENT_NAME") != "pull_request":
@@ -456,8 +456,8 @@ def step_live_up(run: Run, core: ModuleType) -> str:
         ids = ids_line(green("verify --journal", said, env=prior, flags=("--journal",)))
         refusal = fourth_up(run, sha, api, said, prior)
         storage = stored(said, CHECKS)
-        restored = restore(run, core, ("--rehearsal", sha), said)
-        observed = observe(said)
+        restored = restore(run, core, ("--rehearsal", sha), said, prior)
+        observed = observe(said, prior)
         searched = prior | {"NEIGHBOR_NAME": run.name}
         leaks = sudo(HELPER, "leaks", data="\n".join(said), env=searched)
         must(leaks, "поиск значений")

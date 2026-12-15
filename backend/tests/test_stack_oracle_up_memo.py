@@ -24,12 +24,14 @@ def test_a213_check_row_after_the_first_up_restore_and_observations_before_the_s
 ) -> None:
     """Проверочная строка — сразу после первого `up`, его чтения и `verify`: копии следующих `up`
     несут её. Восстановление — `up` того же SHA с `--rehearsal`, наблюдения — после него; оба —
-    после четвёртого `up` и до поиска значений, их вывод — в поиске."""
+    после четвёртого `up` и до поиска значений, их вывод — в поиске; маска их красного — и с
+    прежней парой роли сервиса окружением: смена пароля была до них (L339)."""
     assert live(step, monkeypatch, machine) == up.LINE
     order = machine.order()
     first, fourth = order.index("verify") + 1, order.index("leaks")
-    restore = ("restore", fourth, ("--rehearsal", rec.SHA))
-    assert machine.memo.calls == [("plant", first), restore, ("observe", fourth)]
+    prior = {f"PRIOR_{name}": value for name, value in up.PRIOR.items()}
+    restore = ("restore", fourth, ("--rehearsal", rec.SHA), prior)
+    assert machine.memo.calls == [("plant", first), restore, ("observe", fourth, prior)]
     data = machine.given[machine.modes().index("leaks")][1] or ""
     assert memo_fakes.RECIPE_OUT in data and memo_fakes.SEEN_OUT in data
 

@@ -183,15 +183,16 @@ class Machine:
         return subprocess.CompletedProcess(list(argv), code, out, "")
 
     def sudo(
-        self, *argv: str, data: str | None = None, **_kw: Any
+        self, *argv: str, data: str | None = None, env: dict[str, str] | None = None, **_kw: Any
     ) -> subprocess.CompletedProcess[str]:
         if argv == (check.HELPER, "read"):
             rows = [json.dumps(row) for row in self.history]
             return subprocess.CompletedProcess(list(argv), 0, json.dumps({"history": rows}), "")
-        if argv == (check.HELPER, "mask"):
-            return subprocess.CompletedProcess(
-                list(argv), 0, (data or "").replace(SERVER_VALUE, "<значение>"), ""
-            )
+        if argv == (check.HELPER, "mask"):  # как помощник: значения файла и окружения
+            shown = (data or "").replace(SERVER_VALUE, "<значение>")
+            for value in (env or {}).values():
+                shown = shown.replace(value, "<значение>")
+            return subprocess.CompletedProcess(list(argv), 0, shown, "")
         assert argv[:2] == (check.DEPLOY, "up")
         self.ups.append(argv[2:])
         return subprocess.CompletedProcess(list(argv), *self.up_answer, "")
@@ -359,3 +360,28 @@ def test_k7_observe_takes_commands_from_memo_not_a_copy(
     with pytest.raises(compose_mod.StepError):
         step.observe([])
     assert any("alembic check  # правка памятки" in script for script in machine.scripts)
+
+
+#: Прежняя пара роли сервиса после смены пароля — окружением маски, как у прочих красных строк
+#: живого подъёма после смены: в файле сервера её уже нет (L339).
+PRIOR_VALUE = "prior-pair-value-0987654321"
+PRIOR = {"PRIOR_POSTGRES_APP_PASSWORD": PRIOR_VALUE}
+
+
+@pytest.mark.parametrize("where", ["шаг рецепта", "up", "наблюдение"])
+def test_k7_red_after_password_change_masks_the_prior_pair(machine: Machine, where: str) -> None:
+    """Живой подъём восстанавливает базу и судит наблюдения после смены пароля роли сервиса:
+    прежняя пара в выводе красного шага рецепта, `up` или наблюдения — под маской окружением
+    `prior`; без него маска по файлу сервера её не прячет."""
+    if where == "наблюдение":
+        answer(machine, {"observe-database": (1, f"нет связи: {PRIOR_VALUE}\n")})
+    elif where == "шаг рецепта":
+        machine.answers["docker volume rm"] = (1, f"Error: volume in use {PRIOR_VALUE}\n")
+    else:
+        machine.up_answer = (1, f"10:00:00 итог: отказ — {PRIOR_VALUE}\n")
+    with pytest.raises(compose_mod.StepError) as red:
+        if where == "наблюдение":
+            step.observe([], prior=PRIOR)
+        else:
+            step.restore(run_with(Db()), tool, LIVE, [], prior=PRIOR)
+    assert "<значение>" in str(red.value) and PRIOR_VALUE not in str(red.value)

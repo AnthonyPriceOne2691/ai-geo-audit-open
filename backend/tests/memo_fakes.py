@@ -20,9 +20,9 @@ NAMES = ("plant", "restore", "observe")
 
 
 class Memo:
-    """Вызовы — `(имя, команд машины до него, аргументы up)`; имя из `red` — красное с его
-    причиной. Восстановление пишет в `said` и вывод `up` того же SHA — со сверкой и строкой
-    хранилища, как у настоящего: до счёта сверок шага он дал бы лишнюю."""
+    """Вызовы — `(имя, команд машины до него, аргументы up, окружение маски)`; имя из `red` —
+    красное с его причиной. Восстановление пишет в `said` и вывод `up` того же SHA — со сверкой и
+    строкой хранилища, как у настоящего: до счёта сверок шага он дал бы лишнюю."""
 
     def __init__(self, order: Callable[[], list[str]], error: type[Exception], up_out: str) -> None:
         self.order, self.error, self.up_out = order, error, up_out
@@ -37,14 +37,21 @@ class Memo:
     def plant(self, _run: Any) -> None:
         self.mark("plant")
 
-    def restore(self, _run: Any, _core: Any, up_args: tuple[str, ...], said: list[str]) -> str:
+    def restore(
+        self,
+        _run: Any,
+        _core: Any,
+        up_args: tuple[str, ...],
+        said: list[str],
+        prior: dict[str, str] | None = None,
+    ) -> str:
         said.append(RECIPE_OUT + self.up_out)
-        self.mark("restore", up_args)
+        self.mark("restore", up_args, prior)
         return RESTORED
 
-    def observe(self, said: list[str]) -> str:
+    def observe(self, said: list[str], prior: dict[str, str] | None = None) -> str:
         said.append(SEEN_OUT)
-        self.mark("observe")
+        self.mark("observe", prior)
         return OBSERVED
 
     def patch(self, step: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -4,11 +4,15 @@
 и одно чтение рискованной части (четвёртая проверяющая); числа прогонов, итог чтения и решения —
 строкой в описании PR.
 
-**asserts_reviewed_by:** deferred (reason=дайджест подписывает ведущая после чтения четвёртой; до handoff)
+**asserts_reviewed_by:** yes (by=agent:lead-session at=2026-12-15T13:49:41Z)
 
 ## Verdict
 
-- [ ] READY FOR HANDOFF
+- [x] READY FOR HANDOFF
+
+Вердикт ведущей (agent:lead-session) 2026-12-15T13:50:21Z на `ba3fbf3`: меньше спеки нет — примеры поставки с тестами; чтение
+риска — «да» четвёртой; дайджест 214/8 — подпись ведущей. Судья — CI запроса №25, номер прогона — в
+описании запроса.
 
 Вершина кода — `94870e8` на main `f87a5cb` (Ч1.9а слита, №18): тесты `6b40f49`, код `59f20b8`; по
 чтению четвёртой — тесты `8297fde` и правка [М]1 `1637075`; срок повтора — тесты `39603b8`, код
@@ -19,12 +23,21 @@
 тесты чтения, `bdc65b0` — правка [М]1. Дерево `backend/` `bdc65b0` отличается от вершины только
 файлом main `tests/test_tests_job.py`.
 
+Вечернее слияние — `1d67473`, вершина Ч1.9б `e7e8609`: №17, №23, №24, №19 и Ч1.9б. Конфликтов
+восемь, все — перечни: маршруты (`api/app.py`, `test_api_app.py`, `test_api_routes.py`) и виды
+отказов (`api/contract.py`, `contracts/api-refusals.json`, `test_api_health.py`,
+`test_api_limits.py`, `contract.test.ts`); сведены объединением. `999f202` — своя ревизия
+сдвинута на 0015 (урок L480). Счёт обхода A52 — по его правилу и прогоном: в `dev` маршрутов
+24, запросов 54, в `prod` — 21 и 42. В дайджесте от этого изменились три
+строки — число видов A58 и две строки A1219 — и прибавилась одна, без примера: A672 Ч1.9б требовал
+у 429 единственный вид, git этого конфликта не видел; тест поправлен в `8a67eda`.
+
 ## Assertion digest (ревью ожиданий, не кода)
 
-База: `f87a5cb` · сгенерировано `assert_digest.sh`
+База: `e7e8609df1693c8c6571ddab9555f43a3c96a0ec` · сгенерировано `assert_digest.sh`
 
-Новых/изменённых утверждений: **212**, из них без ссылки на пример спеки:
-**6**. Вопрос к каждому непривязанному один: **откуда взято ожидаемое
+Новых/изменённых утверждений: **214**, из них без ссылки на пример спеки:
+**8**. Вопрос к каждому непривязанному один: **откуда взято ожидаемое
 значение — из спеки или придумано под реализацию?**
 
 ```
@@ -55,7 +68,8 @@ A1217	assert len(await journal(*ACTIONS)) == LIMIT
 A1217	assert after.status_code == 200, after.text
 -	assert [shaped(answer, "busy") for answer in (edited, stepped)] == [[], []]
 -	assert (await revisions(), await snapshot(), len(await journal())) == before
--	assert (len(contract.KINDS), set(contract.KINDS)) == (13, ids)
+-	assert (len(contract.KINDS), set(contract.KINDS)) == (15, ids)
+-	assert kinds == ["too-many-attempts", "too-many-changes"]
 A1190	assert (response.status_code, response.headers["cache-control"]) == (200, "no-store")
 A1190	assert set(body) == {"revision", "checks", "words"}
 A1190	assert set(revision) == {"number", "source", "created_at", "source_date"}
@@ -130,8 +144,8 @@ A1218	assert (limited.status_code, limited.headers["retry-after"]) == (429, "17"
 A1218	assert limited.json() == {"detail": TOO_MANY, "kind": "too-many-changes", "retry": True}
 A1218	assert (refused.status_code, refused.json()["reasons"]) == (
 A1200	assert set(CH23_KINDS) == set(NEW)
-A1219	assert (dev.findings, dev.routes, dev.requests) == ([], 21, 48)
-A1219	assert (prod.findings, prod.routes, prod.requests) == ([], 18, 36)
+A1219	assert (dev.findings, dev.routes, dev.requests) == ([], 24, 54)
+A1219	assert (prod.findings, prod.routes, prod.requests) == ([], 21, 42)
 A1219	assert set(found) == READS | WRITES
 A1219	assert {key: found[key][0] for key in WRITES} == {key: {"settings"} for key in WRITES}
 A1219	assert {key: found[key] for key in READS} == dict.fromkeys(READS, (set(), True))
@@ -240,25 +254,26 @@ A1200	expect([error.kind, error.message, error.serverKind, error.reasons, error.
 A1200	expect([error.message, error.reasons]).toEqual(['Не принято', []]);
 A1218	expect([error.kind, error.status, error.retry, error.retryAfter, error.reasons]).toEqual([
 A1218	expect(error.retryAfter).toBeNull();
+-	expect((await failure(getHealth())).retryAfter).toBeNull();
 ```
 
 Примеры спеки (`delivery/active/spec.md`): A1190 A1191 A1192 A1193 A1194 A1195 A1196 A1197 A1198 A1199 A1200 A1201 A1202 A1203 A1204 A1205 A1206 A1207 A1208 A1209 A1210 A1211 A1212 A1213 A1214 A1215 A1216 A1217 A1218 A1219.
 
-Привязаны к примерам: **A1190 A1191 A1192 A1193 A1194 A1195 A1196 A1197 A1198 A1199 A1200 A1201 A1202 A1203 A1204 A1205 A1206 A1207 A1208 A1209 A1210 A1211 A1212 A1213 A1214 A1215 A1216 A1217 A1218 A1219**. Остальные 6 — нет.
+Привязаны к примерам: **A1190 A1191 A1192 A1193 A1194 A1195 A1196 A1197 A1198 A1199 A1200 A1201 A1202 A1203 A1204 A1205 A1206 A1207 A1208 A1209 A1210 A1211 A1212 A1213 A1214 A1215 A1216 A1217 A1218 A1219**. Остальные 8 — нет.
 
 Читать нужно **только строки с `-` в первой колонке**: их ожидание
 ничем не подписано. Подпись: `asserts_reviewed_by: human:… at=…`.
 Старый тест, чьё ожидание поменял пример этой спеки, называет в метке и номер нового — прежний к ней не привязывает.
 
-asserts_without_example: 6
+asserts_without_example: 8
 
-Без примера — 7, у каждого причина:
+Без примера — 8, у каждого причина:
 
 1. `reasons` в `reference_http_sample.py` — помощник всех примеров отказа `rejected`: форма
    причины `{"field", "text"}` и `field` — `null` взяты из строки `rejected` таблицы видов отказа
    спеки («`field` — `null`: слой данных причину с полем не связывает»).
-2. `(len(contract.KINDS), set(contract.KINDS)) == (13, ids)` в `test_api_limits.py` — A58 Ч1.3б,
-   число видов по правилу его пары: десять → тринадцать (`conflict`, `rejected`,
+2. `(len(contract.KINDS), set(contract.KINDS)) == (15, ids)` в `test_api_limits.py` — A58 Ч1.3б,
+   число видов по правилу его пары: двенадцать → пятнадцать (`conflict`, `rejected`,
    `too-many-changes`) — строка PR Ч2.3; набор — из образцов `contracts/api-refusals.json` (A1200).
 3. `(response.status_code, set(body)) == (200, OUTCOME_KEYS)` в `test_api_sets_write.py` —
    помощник `outcome` маршрутов записи наборов: 200 `outcome` — таблица маршрутов спеки, ключи —
@@ -274,6 +289,9 @@ asserts_without_example: 6
    нет строки журнала, нет правки (К9).
 7. `(await failure(getHealth())).retryAfter).toBeNull()` в `client.test.ts` — «сверх спеки»: срок
    повтора есть только у отказа с `retry`; решение ведущей 2026-12-15, decisions.
+8. `kinds == ["too-many-attempts", "too-many-changes"]` в `test_api_login.py` — A672 Ч1.9б: у
+   каждого 429 договора вид свой; второй — `too-many-changes` из таблицы видов отказа спеки
+   (A1218). До правки — красный на слиянии `999f202`.
 
 ## Ревью рисковых мест
 
@@ -285,7 +303,7 @@ asserts_without_example: 6
   (К1: A1199, A1211). Учётку берут из `visitor.actor.user_id`, из тела её не берут. Журнал правки
   справочника пишет номера редакций «из» и «в» и ключи `код:поле`, без значений; шаги наборов —
   номер версии, без текстов (К9: A1212–A1215). Сбой записи — 500 без текста исключения (К8).
-  `password` в `0014_change_actions.py` — имена прежних действий журнала (`password_reset`,
+  `password` в `0015_change_actions.py` — имена прежних действий журнала (`password_reset`,
   `password_changed`), `auth` в `access/models.py` и `api/changes.py` — `author`. Новой роли базы
   и новых прав роли приложения нет.
 - Транзакция БД (`rollback`, `commitfailederror`, `transaction`, `commit`): журнал и предел —
@@ -303,8 +321,8 @@ asserts_without_example: 6
   `users`. Модули `access` замков писателей не берут (`pg_advisory` — только у `reference/store`,
   `sets/service` и аудитов), так что цикла нет.
   `rollback` в `reference/view.py`, `reference/edit.py` и `sets/listing.py` закрывает читающую
-  транзакцию. Откат `0014_change_actions` — `DO`-блок с `RAISE EXCEPTION` до правки
-  `ck_audit_log_action`, в той же транзакции alembic: база остаётся на 0014.
+  транзакцию. Откат `0015_change_actions` — `DO`-блок с `RAISE EXCEPTION` до правки
+  `ck_audit_log_action`, в той же транзакции alembic: база остаётся на 0015.
 - Производительность (`re.compile`, `.all()`): `DECIMAL` в `api/reference.py` компилируется один
   раз в модуле, `fullmatch` на строке не длиннее `TEXT_LIMIT` (1024), без вложенных повторов;
   правок в теле — до 1000. `.all()`:
@@ -324,11 +342,12 @@ asserts_without_example: 6
 
 ## Исполнение рисковых путей
 
-- `backend/migrations/versions/` — ревизия `0014_change_actions` исполнена на своём Postgres 16
+- `backend/migrations/versions/` — ревизия `0015_change_actions` исполнена на своём Postgres 16
   (образ — пин CI, порт на 127.0.0.1): `pytest tests/test_migrations_change_actions.py
-  tests/test_migrations.py` в составе зелёного списка; увидел подъём до 0014, откат на журнале без
-  новых действий и отказ отката словами при записи нового действия (A1215) — весь список 880 из
-  880 на вершине `94870e8`, at=2026-12-15T12:45:50Z.
+  tests/test_migrations.py` в составе зелёного списка; увидел подъём до 0015, откат на журнале без
+  новых действий и отказ отката словами при записи нового действия (A1215) — весь список 886 из
+  886 на слиянии `999f202`, at=2026-12-15T13:47:41Z; до слияния, номером 0014, — 880 из 880 на
+  `94870e8`, at=2026-12-15T12:45:50Z.
 - `backend/src/ai_geo_audit/api/` — живой сервер: `python -m ai_geo_audit.api` подпроцессом на
   настоящем сокете, тест A55: `pytest tests/test_api_live.py`; увидел ответы, вывод нашего формата
   и остановку по `SIGTERM` — 2 из 2 на вершине `94870e8`, at=2026-12-15T12:45:54Z. Новые маршруты
@@ -349,6 +368,11 @@ asserts_without_example: 6
   at=2026-12-15T11:39:41Z.
 - Зелёное — вершина `94870e8`, 38 файлов: 880 passed, пропущено 0, at=2026-12-15T12:45:50Z; до
   переноса, на `bdc65b0`, — те же 880, at=2026-12-15T11:42:51Z.
+- Слияние с вершиной Ч1.9б и сдвиг ревизии, `999f202`: список поставки 886 passed, тесты
+  входа, смены пароля, учёток и списка аудитов 346 из 347, упал только A672;
+  после правки, на `8a67eda`, два файла — 41 из 41,
+  at=2026-12-15T13:47:41Z; весь vitest — 583 passed и 1 expected fail из 584,
+  `tsc --noEmit` и `eslint .` — без ошибок, at=2026-12-15T13:48:44Z.
 - Красное срока повтора — тесты `39603b8` на коде `5ac4df5`, `contract.test.ts` и `client.test.ts`:
   1 failed, 137 passed, at=2026-12-15T12:45:55Z; образец `busy` (503 с `Retry-After`) — без срока.
   Тест «отказ без повтора — срока нет» на прежнем коде проходит: срок был только у 429. Условие он
@@ -356,3 +380,26 @@ asserts_without_example: 6
   `null`, at=2026-12-15T12:46:32Z.
 - Фронт — вершина `94870e8`: весь vitest, 23 файла, 476 passed и 1 expected fail из 477,
   at=2026-12-15T12:46:10Z; `tsc --noEmit` и `eslint .` — без ошибок, at=2026-12-15T12:46:12Z.
+
+## Harness metrics (this shipment)
+
+<!-- generated by scripts/delivery_metrics.py --base origin/main; MANUAL — исполнитель на сдаче -->
+
+| Metric | Value |
+|---|---|
+| files_touched / loc_diff | 54 code (+7 outside breakers §3.4) / +3781/-138 (net +3643) |
+| commits | 13 |
+| time_to_accepted_spec | 0.0h |
+| rework_after_done | 0 (handoff not declared yet) |
+| harness_hardened | yes — backend/tests/reference_http_sample.py (новый оракул), backend/tests/test_api_change_journal.py (новый оракул), backend/tests/test_api_change_limit.py (новый оракул), backend/tests/test_api_change_lock.py (новый оракул) |
+| implement_retries | 0 — гейт поставки и хуки на implement зелёные; задуманное красное `6b40f49` не в счёте |
+| verify_fails_before_green | 1 — возврат по чтению четвёртой проверяющей: [П]1 — нет теста на правку и шаг разом, [М]1 — справочник отвечал на занятую строку учётки 500 вместо 503 → `8297fde`, `1637075`. Судья — CI запроса №25, номер прогона — в описании запроса |
+| est_token_or_cost | n/a — работа по подписке, расход сессии не измерялся |
+
+MANUAL-поля заполняет агент/человек на handoff. Если `verify_fails_before_green >= 2` при `harness_hardened: no` — по §9.2 добавь oracle/breaker/hook в этой же поставке.
+
+## Убрано
+
+Убрано исполнителем 2026-12-15: контейнеры прогонов `ch203-pg` и `ch203-redis` — `docker rm -f -v` после
+каждого слота, томов 6 → 6; архивы красных прогонов и порч; бандлы прежних вершин. Рабочая копия
+`open-ch2-03`, клон Ч1.9а, в чьём `.git` она живёт, и бандл сдачи — до слова ведущей «опубликовано».

@@ -83,3 +83,5 @@
 строки учётки в крючке, не дождались — у обоих писателей 503 `busy` (К8) —
 `backend/tests/test_api_change_lock.py::test_the_account_row_held_past_the_wait_is_busy_for_both_writers`,
 без номера примера: примеры A1198 и A1210 называют замки справочника и наборов.
+
+Уроки этой поставки — L502, L503.

@@ -21,10 +21,17 @@ RUN --mount=from=uv,source=/uv,target=/usr/local/bin/uv \
 # закреп ломал бы сборку с каждым выпуском Debian. Поставленную версию сборка печатает в журнал —
 # строка PR оттуда. Шрифты кириллицы и латиницы — с версиями. Процессы — от uid 10002 (не uid
 # worker), группа 10001 — общая с worker: сокет службы 0660.
+# Исправления базы — те же пакеты и версии, что образ backend ставит поверх той же базы (находки
+# скана CI с исправлением Debian, причины — в его файле): без них скан красный по browser. Равенство
+# держит тест; строки уходят вместе со строкой backend при смене дайджеста базы.
 FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b AS browser
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends chromium \
         fonts-dejavu-core=2.37-8 fonts-liberation=1:2.1.5-3 \
+        zlib1g=1:1.3.dfsg+really1.3.1-1+deb13u1 libzstd1=1.5.7+dfsg-1+deb13u1 \
+        libssl3t64=3.5.10-1~deb13u1 openssl=3.5.10-1~deb13u1 \
+        openssl-provider-legacy=3.5.10-1~deb13u1 \
+        libc6=2.41-12+deb13u6 libc-bin=2.41-12+deb13u6 \
     && dpkg-query -W chromium \
     && rm -rf /var/lib/apt/lists/*
 RUN groupadd --gid 10001 app \

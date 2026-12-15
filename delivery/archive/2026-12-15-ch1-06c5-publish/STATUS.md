@@ -12,7 +12,7 @@
 - **kind:** feature
 - **repro_test:** n/a reason=не bugfix
 - **diagnosis:** n/a reason=не bugfix
-- **phase:** verify
+- **phase:** handoff
   <!-- Открытие 2026-12-14 от main `fc35984` открытого репозитория; main `70e150e` с 6в-4в влит
        2026-12-15 (`8219abf`), T3 и T6 — поверх. -->
 - **builder:** agent:hands2-session
@@ -39,5 +39,6 @@
 - **baseline_growth_waiver:** `file_length_baseline.txt` [exemption] `deploy/deploy.py` 3064 → 3070 — снимок равен длине файла (A290), в пределах слова владельца 2026-12-07 (потолок 3100); +6 — вход `up --rehearsal` с дайджестами
 - **observability:** 1
 - **observe_signal:** первый push в main после слияния 6в-5 — джоба `publish`: строка итога с дайджестами обоих образов и «репетиция по реестру — ок»; затем `docker pull` без входа по слову владельца о публичности пакетов
-- **observe_until:** неделя после слияния 6в-5
+- **observe_until:** 2026-12-23 — неделя после слияния 6в-5 (сдача 2026-12-15): первая джоба
+  `publish` на main и скачивание образов без входа (`observe_signal`)
 - **circuit_breakers:** max_loc_diff=6000 max_files_touched=60 max_runtime_paths=3 reason=новый режим: поставка — функция by=human:owner (подпись 14.12)

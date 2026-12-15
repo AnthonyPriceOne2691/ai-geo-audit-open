@@ -255,14 +255,14 @@ def test_a1804_link_guard_that_passes_proves_nothing(tmp_path: Path) -> None:
     """A1804: при `fail` тест глотает исключение и проходит — код ≠ 0, порчи не гоняются."""
     code, seen, runs, out = recheck(tree(tmp_path, {FN: [("test_swallow", 0.01)]}), KILLED)
     assert (code != 0, seen, [mutant for _, mutant in runs]) == (True, [], ["fail"]), out
-    assert "страж связи" in out, out
+    assert ("страж связи" in out, "не доказала ничего" in out) == (True, True), out
 
 
 @pytest.mark.parametrize("names", [(), ("pkg.calc.x_gone__mutmut_1",)], ids=["empty", "no-tests"])
 def test_a1805_empty_choice_proves_nothing(tmp_path: Path, names: tuple[str, ...]) -> None:
     """A1805: выборка пуста или ни у одной порчи нет тестов — код ≠ 0, тесты не гоняются."""
     code, _, runs, out = recheck(tree(tmp_path, {FN: [("test_add", 0.01)]}), *names)
-    assert (code != 0, runs) == (True, []), out
+    assert (code != 0, runs, "не доказала ничего" in out) == (True, [], True), out
 
 
 def test_a1806_looping_mutant_meets_the_wall_limit(tmp_path: Path) -> None:

@@ -409,6 +409,60 @@ def test_one_off_failure_is_not_a_kill(tmp_path: Path) -> None:
     assert (code, [status.startswith("повтор порчи") for status, _ in seen]) == (0, [True]), out
 
 
+NEIGHBOUR = """
+
+def test_a():
+    x_add(1)
+    FLAG.append(1)
+
+
+def test_b():
+    x_add(1)
+    assert not FLAG
+"""
+#: Плагин, который переставляет тесты по прошлому прогону, как `--ff`: у стража порядок обратный.
+REVERSED_GUARD = """import os
+
+
+def pytest_collection_modifyitems(items):
+    if not os.environ.get("MUTANT_UNDER_TEST"):
+        items.reverse()
+"""
+
+
+def test_guard_in_another_order_is_not_a_kill(tmp_path: Path) -> None:
+    """К4: у стража тесты пошли в другом порядке — упавший без соседа прошёл, но это не довод: живая
+    порча — не `killed`."""
+    where = with_tests(tree(tmp_path, {FN: [("test_a", 0.01), ("test_b", 0.02)]}), NEIGHBOUR)
+    (where / "mutants" / "tests" / "conftest.py").write_text(REVERSED_GUARD, encoding="utf-8")
+    code, seen, _, out = recheck(where, ALIVE)
+    said = "страж чистоты: порядок тестов без порчи другой"
+    assert (code, seen) == (0, [(said, ALIVE)]), out
+
+
+FLAKY_PAIR = """
+
+def test_a():
+    x_add(1)
+    with ONCE.open("a") as runs:
+        runs.write("a")
+    assert len(ONCE.read_text()) != 3
+
+
+def test_b():
+    x_add(1)
+    assert len(ONCE.read_text()) != 1
+"""
+
+
+def test_repeat_that_fails_another_test_is_not_a_kill(tmp_path: Path) -> None:
+    """К4: в первом прогоне упал один тест, страж прошёл, в повторе упал другой — сбои разовые,
+    живая порча — не `killed`."""
+    where = with_tests(tree(tmp_path, {FN: [("test_a", 0.01), ("test_b", 0.02)]}), FLAKY_PAIR)
+    code, seen, _, out = recheck(where, ALIVE)
+    assert (code, seen) == (0, [(f"повтор порчи: упал другой тест — {T}test_a", ALIVE)]), out
+
+
 PARENT_GARBAGE = """
 
 def test_g():

@@ -71,6 +71,10 @@ export default defineConfig({
   preview: { port: frontPort },
   test: {
     environment: 'jsdom',
+    // Пояс тестов — UTC: время образцов Ч3.12 показывается в поясе браузера (A809); пример с другим
+    // поясом меняет `process.env.TZ` на время теста. Это действует только в процессе, не в потоке:
+    // Stryker гонит тесты в пуле forks (`stryker.config.json`), как обычный прогон.
+    env: { TZ: 'UTC' },
     // Путь от этого файла, а не от каталога запуска: гейт порч TS зовёт Stryker из корня
     // репозитория, и относительный путь Vitest искал бы там (проба среза 1).
     setupFiles: [fileURLToPath(new URL('./src/test/setup.ts', import.meta.url))],

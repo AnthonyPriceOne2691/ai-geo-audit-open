@@ -151,8 +151,9 @@ async def add_account(
 async def reset_password(
     session: AsyncSession, email: str, *, now: datetime, author: str
 ) -> tuple[User, str]:
-    """Новый разовый пароль, «сменить пароль» и срок заново, запись журнала «сброс пароля» — в
-    сессии вызывающего; учётки нет — `NoAccount`. Возвращает учётку и разовый пароль."""
+    """Новый разовый пароль, «сменить пароль» и срок заново, неудачи входа подряд — 0 (учётка,
+    закрытая сотней неудач, открыта), запись журнала «сброс пароля» — в сессии вызывающего; учётки
+    нет — `NoAccount`. Возвращает учётку и разовый пароль."""
     address = normalize_email(email)
     user = await session.scalar(select(User).where(User.email == address))
     if user is None:
@@ -162,6 +163,7 @@ async def reset_password(
     user.password_hash = await passwords.hash_password_async(password)
     user.must_change_password = True
     user.otp_expires_at = now + TERM
+    user.failed_in_row = 0
     await session.flush()
     await journal.write(
         session,

@@ -1,8 +1,9 @@
 """Учётка в базе (Ч1.7г): таблица `users` на настоящем Postgres — ревизия `0010` и её откат
 (A157), `schema.py` в чистом процессе (A158), умолчания и время транзакции (A159), ограничения
 по имени (A160), пропуск по строке и перечитанная строка (A161), права по строке через
-`User.actor()` (A162); колонки базы — ровно таблица спеки с двумя колонками Ч1.8а, NOT NULL —
-кроме срока разового пароля, и путь личных прав `strict` (тесты без номера).
+`User.actor()` (A162); колонки базы — ровно таблица спеки с двумя колонками Ч1.8а и двумя Ч1.8б,
+NOT NULL — кроме срока разового пароля и последнего входа, путь личных прав `strict`, ревизия
+счёта входа и её откат, умолчания и проверка неудач подряд (тесты без номера).
 
 `P`, `H` и секрет подписи `S` — из Ч1.7а1 и Ч1.7б (`passtools`). Отказы ставят сырые вставки в
 транзакции с откатом (`dbtools.refused_by`); строки моделью — в сессии фикстуры, во внешней
@@ -36,7 +37,7 @@ from ai_geo_audit.access.rights import Role, rights_of
 
 signing, password_hash = passtools.signing, passtools.password_hash
 
-#: Ограничения `users` по соглашению имён — таблица спеки.
+#: Ограничения `users` по соглашению имён — таблица спеки и проверка неудач подряд Ч1.8б.
 USERS_CONSTRAINTS = {
     "pk_users",
     "uq_users_email",
@@ -44,9 +45,10 @@ USERS_CONSTRAINTS = {
     "ck_users_rights",
     "ck_users_password_hash",
     "ck_users_session_epoch",
+    "ck_users_failed_in_row",
 }
-#: Колонки `users` — таблица спеки Ч1.7г и две колонки Ч1.8а: «сменить пароль» и срок разового
-#: пароля.
+#: Колонки `users` — таблица спеки Ч1.7г, две колонки Ч1.8а — «сменить пароль» и срок разового
+#: пароля — и две Ч1.8б: неудачи входа подряд и последний вход.
 COLUMNS = (
     "id",
     "email",
@@ -58,6 +60,8 @@ COLUMNS = (
     "created_at",
     "must_change_password",
     "otp_expires_at",
+    "failed_in_row",
+    "last_login_at",
 )
 _COLUMNS = (
     "SELECT column_name, is_nullable FROM information_schema.columns "
@@ -68,6 +72,9 @@ _COLUMNS = (
 #: Ревизия `users` и ревизия до неё — литералами, как у A529: над `users` — другие ревизии, и
 #: `downgrade -1` с головы снял бы последнюю, а не `users`.
 USERS, BEFORE_USERS = "0010", "0009"
+#: Ревизия счёта входа Ч1.8б и ревизия до неё — литералами, как у журнала: следующая ревизия
+#: сервиса их не сдвигает. Номер — по голове main в день кода (L224).
+LOGIN_COUNTS, BEFORE_LOGIN_COUNTS = "0013", "0012"
 
 #: Правки строки в базе сырым SQL после выдачи пропуска (A161): `:new` — новый хеш.
 CHANGES = {
@@ -298,15 +305,96 @@ async def test_rights_path_is_strict_an_array_value_is_refused(password_hash: st
     assert refused == "ck_users_rights"
 
 
-async def test_users_columns_are_the_spec_table_and_only_the_expiry_is_null() -> None:
+async def test_users_columns_are_the_spec_table_and_only_the_two_times_are_null() -> None:
     """Без номера (L290; чтение второй 2026-12-08): колонки `users` в базе — ровно колонки
-    таблицы спеки и две колонки Ч1.8а, и у каждой NOT NULL, кроме срока разового пароля: NULL —
-    «срока нет». Сверка моделей с базой молчит, если NULL разом в модели и ревизии, CHECK на NULL
-    молчит, правила A15 NULL не смотрят."""
+    таблицы спеки, две колонки Ч1.8а и две Ч1.8б, и у каждой NOT NULL, кроме срока разового пароля
+    — NULL «срока нет» — и последнего входа — NULL «входа не было». Сверка моделей с базой молчит,
+    если NULL разом в модели и ревизии, CHECK на NULL молчит, правила A15 NULL не смотрят."""
     conn = await asyncpg.connect(dbtools._raw(dbtools.own_url()))
     try:
         rows = await conn.fetch(_COLUMNS)
     finally:
         await conn.close()
-    nulls = dict.fromkeys(COLUMNS, "NO") | {"otp_expires_at": "YES"}
+    nulls = dict.fromkeys(COLUMNS, "NO") | {"otp_expires_at": "YES", "last_login_at": "YES"}
     assert {r["column_name"]: r["is_nullable"] for r in rows} == nulls
+
+
+async def commit_account(email: str, good_hash: str) -> None:
+    """Учётка сырой вставкой с фиксацией: строка, что была до ревизии счёта входа."""
+    conn = await asyncpg.connect(dbtools._raw(dbtools.own_url()))
+    try:
+        sql = "INSERT INTO users (email, password_hash) VALUES ($1, $2)"
+        await conn.execute(sql, email, good_hash)
+    finally:
+        await conn.close()
+
+
+#: Колонки счёта входа Ч1.8б.
+LOGIN_COLUMNS = {"failed_in_row", "last_login_at"}
+
+
+async def login_counts_shape() -> tuple[bool, set[str], list[tuple[object, ...]]]:
+    """Есть ли проверка неудач подряд, какие из двух колонок счёта входа есть и строки `users`:
+    почта и — если обе колонки есть — неудачи подряд и последний вход. Откат, что забыл одну
+    колонку, виден во втором члене."""
+    checks = await constraint_names({"users"})
+    conn = await asyncpg.connect(dbtools._raw(dbtools.own_url()))
+    try:
+        present = {r["column_name"] for r in await conn.fetch(_COLUMNS)} & LOGIN_COLUMNS
+        query = (
+            "SELECT email, failed_in_row, last_login_at FROM users ORDER BY email"
+            if present == LOGIN_COLUMNS
+            else "SELECT email FROM users ORDER BY email"
+        )
+        rows = await conn.fetch(query)
+    finally:
+        await conn.close()
+    return "ck_users_failed_in_row" in checks, present, [tuple(r) for r in rows]
+
+
+async def test_login_counts_revision_comes_over_old_users_and_goes_with_its_downgrade(
+    engine: AsyncEngine, password_hash: str
+) -> None:
+    """Без номера (Ч1.8б; L19): с пустой схемы — подъём до ревизии перед счётом входа и
+    учётка `a` фиксацией; `upgrade head` — ревизия счёта своим файлом, у `a` неудач подряд 0,
+    последнего входа нет, проверка неудач подряд на месте; сверка моделей с базой пуста, `alembic
+    check` — код 0; откат на ревизию до счёта — ни двух колонок, ни проверки, `a` на месте; снова
+    `upgrade head` — всё на месте. Голова — в `finally`."""
+    await dbtools.empty_schema(dbtools.own_url())
+    try:
+        below = dbtools.alembic("upgrade", BEFORE_LOGIN_COUNTS)
+        await commit_account("a@example.test", password_hash)
+        up = dbtools.alembic("upgrade", "head")
+        made = await login_counts_shape()
+        found = await diffs(engine, schema.metadata)
+        check = dbtools.alembic("check")
+        down = dbtools.alembic("downgrade", BEFORE_LOGIN_COUNTS)
+        left = await login_counts_shape()
+        again = dbtools.alembic("upgrade", "head")
+        made_again = await login_counts_shape()
+    finally:
+        await dbtools.prepare()
+    script = ScriptDirectory.from_config(Config(str(dbtools.BACKEND / "alembic.ini")))
+    files = {r.revision: Path(r.path).name for r in script.walk_revisions()}
+    runs = {"до счёта": below, "вверх": up, "check": check, "вниз": down, "снова": again}
+    assert {what: run.returncode for what, run in runs.items() if run.returncode} == {}
+    assert (files.get(LOGIN_COUNTS), found) == (f"{LOGIN_COUNTS}_login_counts.py", [])
+    full = (True, LOGIN_COLUMNS, [("a@example.test", 0, None)])
+    gone = (False, set(), [("a@example.test",)])
+    assert (made, made_again, left) == (full, full, gone)
+
+
+async def test_failed_in_row_below_zero_is_refused_by_its_check(password_hash: str) -> None:
+    """Без номера (Ч1.8б; L182): неудачи подряд −1 при годных прочих колонках — отказ
+    базы `ck_users_failed_in_row`: случай ломает только эту проверку."""
+    refused = await refused_by(("users", row(password_hash, failed_in_row=-1)))
+    assert refused == "ck_users_failed_in_row"
+
+
+async def test_new_row_has_no_failures_in_row_and_no_last_login(
+    session: AsyncSession, password_hash: str
+) -> None:
+    """Без номера (Ч1.8б): строка только с почтой и хешем — неудач подряд 0 умолчанием
+    базы, последнего входа нет; модель их читает."""
+    user = await account(session, password_hash)
+    assert (user.failed_in_row, user.last_login_at) == (0, None)

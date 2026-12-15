@@ -1,11 +1,12 @@
 """Учётка в базе (Ч1.7г): таблица `users` — почта, роль, личные права, хеш пароля, флаг
 активности, счётчик сеансов и время заведения; с Ч1.8а — «сменить пароль» и срок разового пароля,
-и журнал действий `audit_log`.
+и журнал действий `audit_log`; с Ч1.8б — неудачи входа подряд и время последнего входа.
 
 Строка подходит как `PassHolder` Ч1.7б по именам: `id`, `password_hash`, `session_epoch`,
 `is_active`; `User.actor()` — `Actor` Ч1.7в по строке. Заведение учёток и первый Админ — Ч1.8,
-права на маршрутах — Ч1.9. Колонки NOT NULL, кроме срока разового пароля (NULL — «срока нет») и
-автора и предмета записи журнала: CHECK с NULL проходит. Выражения проверок записаны так, как их
+права на маршрутах — Ч1.9. Колонки NOT NULL, кроме срока разового пароля (NULL — «срока нет»),
+последнего входа (NULL — «входа не было») и автора и предмета записи журнала: CHECK с NULL
+проходит. Выражения проверок записаны так, как их
 печатает Postgres (A236): приведения `::jsonpath` и `'{}'::jsonb` — его, начало хеша — регуляркой,
 а не `LIKE` (его Postgres печатает `~~`). Путь личных прав — `strict` с `silent`: в `lax` фильтр
 разворачивает массив и пропустил бы `{"keys": [true]}`, а без `silent` отказ не-объекта по имени
@@ -59,6 +60,7 @@ class User(Base):
         CheckConstraint(RIGHTS_CHECK, name="rights"),
         CheckConstraint(HASH_CHECK, name="password_hash"),
         CheckConstraint("session_epoch >= 0", name="session_epoch"),
+        CheckConstraint("failed_in_row >= 0", name="failed_in_row"),
     )
 
     id: Mapped[int] = mapped_column(Identity(), primary_key=True)
@@ -71,6 +73,8 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     must_change_password: Mapped[bool] = mapped_column(server_default=false())
     otp_expires_at: Mapped[datetime | None]
+    failed_in_row: Mapped[int] = mapped_column(server_default=text("0"))
+    last_login_at: Mapped[datetime | None]
 
     def actor(self) -> Actor:
         """Кто действует по этой строке: учётка, роль, активность и личные права поверх роли

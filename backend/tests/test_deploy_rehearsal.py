@@ -2,8 +2,10 @@
 6в-2а): A400 — репетиция только на машине джобы CI; расхождение 10 — метка `docker tag` образа
 прогона вместо дайджеста только при `--rehearsal` и `GITHUB_ACTIONS=true`: обе стороны границы в
 четырёх местах — вход `up`, образы backend и web, строки образов файла сервера в `check` внутри
-`up`, команда `check` — и в пятом, строке истории «выкат» (A420, A422). Машина — подставной
-исполнитель с записями проб (`deploy_records`); без Docker и без сети."""
+`up`, команда `check` — и в пятом, строке истории «выкат» (A420, A422). 6в-5, К4: `--rehearsal`
+с обоими дайджестами — репетиция по реестру, образы со сверкой дайджестов, канарейка по правилу
+репетиции. Машина — подставной исполнитель с записями проб (`deploy_records`); без Docker и без
+сети."""
 
 from __future__ import annotations
 
@@ -16,12 +18,16 @@ import pytest
 from deploy_fakes import server_values, tool, write_env
 from test_deploy_history import PREVIOUS, UNKNOWN, deployed, history, lines, seed
 from test_deploy_raise import FIRST, stack_ctx
-from test_deploy_up import END, GOOD, NO_DIGEST, PATH, PINNED, TAGGED, UNTOUCHED, rows, up
+from test_deploy_up import END, GOOD, NO_DIGEST, PATH, PINNED, TAGGED, UNTOUCHED, WEB, rows, up
 
 #: Репетиция — флаг без дайджестов: образы прогона под метками `<путь>:<SHA>` (проба 1 6в-2а).
 REHEARSAL = (rec.SHA, "--rehearsal")
 OFF_CI = "режим репетиции — только на машине джобы CI"
-NOT_NEEDED = "{} на репетиции не нужен — образы прогона по метке SHA; по реестру — 6в-5"
+#: Репетиция по реестру (6в-5, К4): с `--rehearsal` — оба дайджеста или ни одного.
+BOTH = "нет {} — репетиция по реестру берёт оба дайджеста"
+BY_REGISTRY = "вход сверен: SHA, репетиция по реестру, дерево на SHA, адрес origin"
+PULLED = "образы backend и web: скачаны по метке SHA, дайджесты сверены"
+SKIPPED = "канарейка: пропуск — на репетиции нет адреса заглушки"
 INPUT = "вход сверен: SHA, репетиция без дайджестов, дерево на SHA, адрес origin"
 BY_LABEL = "образы backend и web: метки репетиции на машине, без реестра"
 NO_LABEL = "образ {}: метки репетиции нет на машине — docker tag образа прогона"
@@ -75,14 +81,50 @@ def test_a400_rehearsal_off_the_ci_machine_is_refused_before_any_command(
     assert (ctx.paths.env_file.read_bytes(), history(ctx).read_bytes()) == before
 
 
-@pytest.mark.parametrize("flag", ["--backend-digest", "--web-digest"])
-def test_a400_digest_flag_with_rehearsal_is_refused_before_any_command(ctx: Any, flag: str) -> None:
-    """Расхождение 10: у образов прогона дайджеста нет — дайджест при `--rehearsal` — отказ входа
-    до первой команды; репетиция по реестру, по дайджестам, — путь 6в-5."""
-    code, log = up(ctx, *REHEARSAL, flag, "sha256:" + "be" * 32)
+@pytest.mark.parametrize(
+    ("given", "missing"),
+    [("--backend-digest", "--web-digest"), ("--web-digest", "--backend-digest")],
+)
+def test_rehearsal_with_one_digest_is_refused_before_any_command(
+    ctx: Any, given: str, missing: str
+) -> None:
+    """6в-5, К4: с `--rehearsal` дайджест один — отказ входа до первой команды: репетиция по
+    реестру берёт пару, по метке — ни одного; смеси метки и дайджеста нет."""
+    code, log = up(ctx, *REHEARSAL, given, "sha256:" + "be" * 32)
     assert code == 1
-    assert rows(log)[-1] == f"итог: отказ — вход: {NOT_NEEDED.format(flag)}"
+    assert rows(log)[-1] == f"итог: отказ — вход: {BOTH.format(missing)}"
     assert ctx.runner.calls == []
+
+
+def test_rehearsal_with_a_malformed_digest_is_refused_before_any_command(ctx: Any) -> None:
+    """6в-5, К4: дайджест репетиции по реестру сверяется по виду, как вне репетиции."""
+    code, log = up(ctx, *REHEARSAL, "--backend-digest", "sha256:be", "--web-digest", WEB)
+    assert code == 1
+    assert rows(log)[-1] == "итог: отказ — вход: --backend-digest — не sha256:<64 знака hex>"
+    assert ctx.runner.calls == []
+
+
+def test_registry_rehearsal_pulls_by_sha_label_and_skips_the_canary(
+    ctx: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """6в-5, К4: `up --rehearsal` с обоими дайджестами — backend и web из реестра по метке SHA со
+    сверкой дайджестов, как выкат на сервер; канарейка — по правилу репетиции (A550): без адреса
+    заглушки — пропуск, `curl` в Telegram не зовётся; в файле сервера и строке истории — ссылки по
+    дайджесту."""
+    monkeypatch.delenv(tool.STUB_ENV, raising=False)
+    for role in ("backend", "web"):
+        ctx.runner.images[TAGGED[role]] = (0, rec.repo_digests(PINNED[role]))
+    code, log = up(ctx, *REHEARSAL, *GOOD[1:])
+    assert code == 0
+    found = rows(log)
+    assert {BY_REGISTRY, PULLED, SKIPPED, END} <= set(found)
+    assert BY_LABEL not in found
+    assert set(TAGGED.values()) <= set(pulled(ctx))
+    assert [argv for argv, _env in ctx.runner.calls if argv[:4] == tool.CURL] == []
+    text = ctx.paths.env_file.read_text(encoding="utf-8")
+    assert all(f"\n{name.upper()}_IMAGE={ref}\n" in text for name, ref in PINNED.items())
+    row = lines(ctx)[-1]
+    assert {key: row[key] for key in PINNED} == PINNED
 
 
 def test_a401_first_rehearsal_takes_the_run_images_by_label_without_a_registry(ctx: Any) -> None:

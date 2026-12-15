@@ -6,7 +6,8 @@
 В). Вызов модуля 6в-4 (канарейка на заглушку, `--logs`, пересоздание api, `--journal`; L279) —
 здесь, заглушка — подставная, `curl` трёх `up` ядра отвечает, как она; сам модуль — в
 `test_stack_oracle_logs.py`. Тесты третьего `up` — смены пароля роли сервиса — в
-`test_stack_oracle_up_password.py`. Прогон — в CI."""
+`test_stack_oracle_up_password.py`; команды памятки (6в-5) — подставные (`memo_fakes.py`), их
+красное — в `test_stack_oracle_up_memo.py`. Прогон — в CI."""
 
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ from typing import Any
 
 import dbtools
 import deploy_records as rec
+import memo_fakes
 import params_sample
 import pytest
 import test_deploy_canary as canary
@@ -123,7 +125,8 @@ LINE = (
     f"verify --journal — {TWO_IDS}; четвёртый — разовый migrate: код 255, Id api прежний, ревизия "
     "ffffffffffff, копий 3, строка «отказ», журнал migrate — строка ошибки, verify — красная "
     "ревизия, канарейка — запись прежнего выката; хранилище journald: постоянное — у всех 10 "
-    "сверок; значений файла сервера, прежней пары и имени соседа в выводе, истории и .deploy — 0"
+    f"сверок; восстановление по рецепту памятки — {memo_fakes.RESTORED}; {memo_fakes.OBSERVED}; "
+    "значений файла сервера, прежней пары и имени соседа в выводе, истории и .deploy — 0"
 )
 #: Окружение трёх `up` — адрес подставной заглушки шага (A550); строки канарейки второго и третьего.
 STUBBED = {canary.STUB_ENV: canary.STUB}
@@ -270,6 +273,7 @@ class Machine:
         self.recreated = state(moved=MOVED, renewed=(API,))
         self.queries = ["0003", "0003", "UPDATE 1", FAKE]
         sure_ok = answers["ок"]
+        self.memo = memo_fakes.Memo(self.order, compose_mod.StepError, sure_ok[1])
         self.verifies = [sure_ok, sure_ok, answers["окружение"], sure_ok, answers["ревизия"]]
         #: `verify --logs` и `verify --journal` после третьего `up` (6в-4).
         self.flagged = {flag: answers[flag] for flag in ("--logs", "--journal")}
@@ -403,6 +407,7 @@ def live(step: ModuleType | None, monkeypatch: pytest.MonkeyPatch, machine: Mach
     monkeypatch.setattr(step, "sudo", machine.sudo)
     monkeypatch.setattr(step, "root", machine.root)
     monkeypatch.setattr(step, "Stub", machine.stub.made, raising=False)  # до кода 6в-4 — нет
+    machine.memo.patch(step, monkeypatch)
     if (logs := sys.modules.get("stack_oracle_logs")) is not None:
         monkeypatch.setattr(logs, "root", machine.root)
     run = SimpleNamespace(name=NAME, image=f"{NAME}-backend:oracle", docker=machine)

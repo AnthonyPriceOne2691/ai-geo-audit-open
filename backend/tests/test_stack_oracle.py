@@ -126,6 +126,85 @@ def test_a62_copy_files_skip_python_cache_and_env_canaries(tmp_path: Path) -> No
     assert oracle.files_under(tmp_path / "pkg") == {"a.py", "data.txt"}
 
 
+def publish_flag(monkeypatch: pytest.MonkeyPatch, flag: str | None) -> None:
+    if flag is None:
+        monkeypatch.delenv("ORACLE_PUBLISH", raising=False)
+    else:
+        monkeypatch.setenv("ORACLE_PUBLISH", flag)
+
+
+@pytest.mark.parametrize(
+    ("flag", "planted"),
+    [("1", False), (None, True), ("0", True)],
+    ids=["публикация", "запрос", "флаг-не-1"],
+)
+def test_a62_probe_data_is_planted_only_outside_the_publish_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str | None, planted: bool
+) -> None:
+    """A62, A180 (находка третьей 2026-12-15): образ прогона публикации едет на сервер — файла
+    пробы в его копии нет; прогон публикации — только `ORACLE_PUBLISH=1`, как у самой
+    публикации. Канарейки `.env*` — как в любом прогоне: их держит A61."""
+    publish_flag(monkeypatch, flag)
+    oracle.plant(tmp_path, "oracle-canary-0123456789abcdef")
+    assert (tmp_path / oracle.PACKAGE / oracle.PROBE_DATA).is_file() is planted
+    assert (tmp_path / oracle.PACKAGE / ".env").is_file()
+
+
+def package_run(tmp_path: Path, copy_probe: bool, image_probe: bool) -> SimpleNamespace:
+    """Копия — файл пакета, ревизия и, если `copy_probe`, файл пробы; образ — пакет с кэшем Python
+    и с файлом пробы, если `image_probe`; рабочий каталог — `alembic.ini` и ревизия копии."""
+    package = tmp_path / oracle.PACKAGE
+    for path in (package / "app.py", tmp_path / "backend/migrations/versions/0001_a.py"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+    if copy_probe:
+        (package / oracle.PROBE_DATA).write_text("x", encoding="utf-8")
+    image = ["app.py", "__pycache__/app.cpython-312.pyc", *[oracle.PROBE_DATA] * image_probe]
+    workdir = ["alembic.ini", "migrations/versions/0001_a.py"]
+    return SimpleNamespace(copy=tmp_path, facts={"inspect": {"package": image, "workdir": workdir}})
+
+
+PROBE_EXTRA = "пакет: лишние в образе — _oracle_probe.txt; "
+PROBE_KEPT = "подложенного _oracle_probe.txt в образе есть, а прогон публикации его не подкладывает"
+
+
+@pytest.mark.parametrize(
+    ("flag", "copy_probe", "image_probe", "why"),
+    [
+        ("1", False, False, ""),
+        ("1", False, True, PROBE_EXTRA + PROBE_KEPT),
+        ("1", True, True, PROBE_KEPT),
+        (None, True, True, ""),
+        (
+            None,
+            True,
+            False,
+            "пакет: нет в образе — _oracle_probe.txt; подложенного _oracle_probe.txt в образе нет",
+        ),
+    ],
+    ids=["публикация", "публикация-с-файлом", "публикация-подложила", "запрос", "запрос-без-файла"],
+)
+def test_a62_package_of_the_publish_run_is_the_copy_without_probe_data(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    flag: str | None,
+    copy_probe: bool,
+    image_probe: bool,
+    why: str,
+) -> None:
+    """A62 (находка третьей 2026-12-15): в прогоне публикации пакет образа — как в копии без файла
+    пробы, файл пробы в образе — красное по имени, даже если копия его несёт; в прочих прогонах —
+    как было: файла пробы в образе нет — красное."""
+    publish_flag(monkeypatch, flag)
+    run = package_run(tmp_path, copy_probe, image_probe)
+    if not why:
+        assert oracle.step_package(run).startswith("пакет — ")
+        return
+    with pytest.raises(oracle.StepError) as red:
+        oracle.step_package(run)
+    assert str(red.value) == why
+
+
 def test_a61_stack_name_is_the_prefix_and_ten_signs_of_the_path_hash() -> None:
     """A61: имя стека — `ai-geo-audit-oracle-` и 10 знаков sha256 пути копии."""
     name = oracle.stack_name(Path("/work/copy-a"))
@@ -195,7 +274,7 @@ STEP_EXAMPLES |= {"A85", "A170", "A172"}
 STEP_EXAMPLES |= {"A171", "A173", "A380"}
 STEP_EXAMPLES |= {"A186", "A189"}
 STEP_EXAMPLES |= {"A185", "A183"}
-STEP_EXAMPLES |= {"A401", "A188", "A194", "A190"}
+STEP_EXAMPLES |= {"A401", "A188", "A194", "A190", "A213"}
 STEP_EXAMPLES |= {"A512", "A513"}
 STEP_EXAMPLES |= {"A615"}
 
@@ -215,7 +294,7 @@ def test_a76_steps_table_has_exactly_the_oracle_examples() -> None:
     A80, A81, A82, A83, A84, A86 и A87, с Ч1.5в — A88 и A89, с «Учётками-1» — A85, A170 и
     A172, с «Учётками-2» — A171, A173 и A380, с 6а-2 — A186 и A189, с 6а-3 — A185 и A183, с
     6в-2б — A401, A188, A194 и A190 (живой подъём, L212), с Ч3.2б — A512 и A513, с Ч1.8а —
-    A615."""
+    A615, с 6в-5 — A213 (команды памятки в живом подъёме)."""
     assert steps_problems(oracle.STEPS) == []
 
 

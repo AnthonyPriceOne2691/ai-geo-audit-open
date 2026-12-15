@@ -4,10 +4,12 @@ import {
   Checkbox,
   Container,
   Paper,
+  PasswordInput,
   Radio,
   SegmentedControl,
   Table,
   Text,
+  TextInput,
   createTheme,
   defaultVariantColorsResolver,
   type CSSVariablesResolver,
@@ -138,11 +140,16 @@ const LINK = {
 };
 
 /** Подпись на заливке основного цвета — `onPrimary`: умолчание Mantine — белый библиотеки, а он в
- *  тёмной схеме на `primary` даёт 1,99 : 1. Свой вид — кнопка-ссылка. Остальные виды и цвета — как
- *  у умолчания. */
+ *  тёмной схеме на `primary` даёт 1,99 : 1. Свой вид — кнопка-ссылка. Вид `subtle` серого цвета —
+ *  кнопка показа пароля: `PasswordInput` ставит его после пропсов, а серый библиотеки в тёмной
+ *  схеме и под курсором — мимо токенов (A711): значок — `soft`, под курсором подложка — `tint`.
+ *  Остальные виды и цвета — как у умолчания. */
 export const variantColorResolver: VariantColorsResolver = (input) => {
   if (input.variant === 'link') return LINK;
   const colors = defaultVariantColorsResolver(input);
+  if (input.variant === 'subtle' && input.color === 'gray') {
+    return { ...colors, color: cssVar('soft'), hover: cssVar('tint'), hoverColor: cssVar('soft') };
+  }
   const own = input.variant === 'filled' && input.color === input.theme.primaryColor;
   return own ? { ...colors, color: cssVar('onPrimary') } : colors;
 };
@@ -150,6 +157,24 @@ export const variantColorResolver: VariantColorsResolver = (input) => {
 // Размеры `compact-*` тема не даёт: у них полоса блика заходит на буквы на 0,9–1,3 px (F45).
 // Высота, поля и кегль сводятся к обычному размеру той же буквы.
 const COMPACT = /^compact-(xs|sm|md|lg|xl)$/;
+
+/**
+ * Поля ввода (A711): кромка, фон и кольцо фокуса — переменными на обёртке, где их держит сам
+ * Mantine; правила фокуса и ошибки переписывают `--input-bd` на самом поле, и значение поля сильнее
+ * унаследованного. Инлайн на поле перебил бы их, а jsdom этого не видит (проба T0 4). При ошибке
+ * кромку тема не пишет — её даёт правило ошибки Mantine, `crit` через роль; условие — как у
+ * `data-error`. Текст ошибки — `crit` на `critTint`, подпись — `ink`, подсказка — `soft`.
+ */
+const fieldStyles = (_theme: unknown, props: { error?: unknown; withErrorStyles?: boolean }) => ({
+  wrapper: {
+    ...(props.error && props.withErrorStyles !== false ? {} : { '--input-bd': cssVar('edge') }),
+    '--input-bg': cssVar('surface'),
+    '--input-bd-focus': cssVar('ring'),
+  },
+  label: { color: cssVar('ink') },
+  description: { color: cssVar('soft') },
+  error: { color: cssVar('crit'), backgroundColor: cssVar('critTint') },
+});
 
 /** Значок на заливке флажка и радио — та же подпись; у контурного вида и своего цвета значка —
  *  как у библиотеки. */
@@ -247,5 +272,8 @@ export const theme = createTheme({
         td: { textAlign: 'center' },
       },
     }),
+    // Поля ввода (A711) — одной функцией стилей у обоих: у пароля те же обёртка, подпись и ошибка.
+    TextInput: TextInput.extend({ styles: fieldStyles }),
+    PasswordInput: PasswordInput.extend({ styles: fieldStyles }),
   },
 });

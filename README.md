@@ -60,13 +60,19 @@ React с Vite и Mantine, pytest, docker compose.
 ## CI на GitHub
 
 - `.github/workflows/quality.yml` — джобы `gates` (pre-commit и гейты), `delivery` (фазовый гейт,
-  подпись необратимого) и `tests` (служба Postgres по дайджесту, сверка замка, набор с покрытием,
-  покрытие изменённого), доли порч `mutation-shard` и сумма `mutation` — Python и TS, только на
+  подпись необратимого), доли набора `tests-shard` и их сумма `tests` (службы Postgres и Redis по
+  дайджесту, сверка замка, покрытие изменённого), доли порч `mutation-shard` и сумма `mutation` — Python и TS, только на
   запросе, и `frontend` (Node из `frontend/.nvmrc`, `npm ci`, `npm run check`); `main-guard.yml` —
   задача «RED on main» на красный прогон quality после push в main. Правила держат
   `backend/tests/test_ci_contract.py`, `backend/tests/test_ci_contract_front.py` и
   `backend/tests/test_tests_job.py`. Обязательную проверку `frontend` в защите main включает
   ведущая после слияния В1б.
+- Набор идёт пятью долями, по файлам. Деление — `scripts/tests_shards.py` по таблице времён
+  `scripts/tests_shards.json`; новый файл теста сам встаёт в самую лёгкую долю, таблицу при этом не
+  правят. `tests` собирает полный список сама и красная, если доля не зелёная или тест потерян,
+  повторён или пропущен. Секунды долей — в журнале её шага «Тесты с покрытием (сумма долей)».
+  Разошлись — новая таблица из артефактов `tests-shard-*` одного прогона, сложенных в один каталог:
+  `python3 scripts/tests_shards.py weigh --shards <каталог>`.
 - Будущая джоба образа или выката идёт после проверок: `needs: [gates, delivery, tests]`.
 - Гейт мержа — `scripts/merge_guard.sh`: слитое с main дерево (pre-commit, ратчет снимков, гейт
   поставки) и последним — статус CI ветки. Из рабочей копии поставки — только проверка:

@@ -163,6 +163,8 @@ def test_skipped() -> None:
 def test_expected_failure() -> None:
     raise AssertionError
 """
+#: Ключ проекта: имя теста с не-ASCII и переводом строки остаётся как есть (`pyproject.toml`).
+RAW_IDS = "disable_test_id_escaping_and_forfeit_all_rights_to_community_support=true"
 NODES = [
     "test_probe.py::test_passes[x\ny]",
     "test_probe.py::test_passes[два слова]",
@@ -174,7 +176,8 @@ NODES = [
 def reported(tmp_path: Path, way: str, *extra: str) -> dict[str, Any]:
     """Отчёт прогона пробы ключом `--tests-report`; каталога отчёта до прогона нет."""
     files, plugin = plugin_for(way)
-    command = [*PYTEST, *plugin, "--tests-report=out/report.json", *extra, "test_probe.py"]
+    report = ["--tests-report=out/report.json", "-o", RAW_IDS]
+    command = [*PYTEST, *plugin, *report, *extra, "test_probe.py"]
     done = run_in(tmp_path, {"test_probe.py": REPORTED, **files}, command)
     path = tmp_path / "out" / "report.json"
     assert path.is_file(), done.stdout + done.stderr

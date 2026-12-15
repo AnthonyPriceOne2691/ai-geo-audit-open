@@ -75,7 +75,7 @@ def soft_step(found: dict[str, Any]) -> bool:
     return "if" in found or "continue-on-error" in found
 
 
-def tests_shard_problems(workflow: dict[Any, Any]) -> list[str]:
+def suite_shard_problems(workflow: dict[Any, Any]) -> list[str]:
     """A1888: набор — пять долей на push и на запросе, службы — как у `tests`; доля гонит свои файлы
     с покрытием, отчёт и данные — артефактом только после зелёного шага."""
     jobs = workflow.get("jobs", {})
@@ -105,7 +105,7 @@ def tests_shard_problems(workflow: dict[Any, Any]) -> list[str]:
     return [message for ok, message in checks if not ok]
 
 
-def tests_sum_problems(workflow: dict[Any, Any]) -> list[str]:
+def suite_sum_problems(workflow: dict[Any, Any]) -> list[str]:
     """A1887, A1894: `tests` — сумма долей при любом их исходе, на push и на запросе; исход долей
     судит сценарий, покрытие сводится до «Diff coverage»."""
     job = workflow.get("jobs", {}).get("tests", {})
@@ -184,8 +184,8 @@ def job_contract_problems(workflow: dict[Any, Any]) -> list[str]:
     ]
     return (
         [message for ok, message in checks if not ok]
-        + tests_shard_problems(workflow)
-        + tests_sum_problems(workflow)
+        + suite_shard_problems(workflow)
+        + suite_sum_problems(workflow)
         + mutation_jobs_problems(workflow)
         + ts_shard_problems(workflow)
         + ts_sum_problems(workflow)
@@ -448,7 +448,12 @@ COPIES = [
     ("A289-sum-not-always", r"if: always\(\) && ", "if: ", "без `if: always()`"),
     ("A289-sum-no-needs", r" {4}needs: mutation-shard\n", "", "needs не на доли"),
     ("A289-three-shards", r"shard: \[1, 2, 3, 4\]", "shard: [1, 2, 3]", "долей не 4"),
-    ("A289-fail-fast", r"fail-fast: false", "fail-fast: true", "fail-fast"),
+    (
+        "A289-fail-fast",
+        r"fail-fast: false(?= +# упавшая доля не снимает соседей: сумма)",
+        "fail-fast: true",
+        "доли: fail-fast",
+    ),
     ("A289-shard-of-3", r"\{\{ matrix\.shard \}\}/4", "{{ matrix.shard }}/3", "не k/4"),
     ("A289-sum-of-3", r'MUTATION_SUM: "4"', 'MUTATION_SUM: "3"', "сумма: не 4"),
     ("A289-sum-threshold-50", r'MIN_KILLED: "60"', 'MIN_KILLED: "50"', "сумма: порог не 60 %"),
@@ -493,7 +498,7 @@ COPIES = [
     ("redis-ready-no-auth", r"\n {10}REDISCLI_AUTH: \S+", "", "REDISCLI_AUTH"),
     (
         "A289-step-back-in-tests",
-        r"(?=\n  # Ход 3 «Скорости CI»)",
+        r"(?=\n  # Набор — на пяти машинах)",
         "\n      - name: Mutation testing (changed files, budgeted)\n"
         "        run: bash scripts/lint/check_mutation_gate.sh\n",
         "шаг остался в tests",

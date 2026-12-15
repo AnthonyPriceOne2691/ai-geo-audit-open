@@ -4,7 +4,7 @@
 
 - [x] T1 — открытие: ветка от main 022614a, STATUS, спека и план; подпись ведущей 2026-12-15T13:56:53Z
 - [x] T2 — красное: тесты контракта, деления, суммы и отчёта — коммит до кода; 46 из 109 красные
-- [ ] T3 — код: `scripts/tests_shards.py`, `scripts/tests_shards.json`, `backend/tests/run_summary.py`,
+- [x] T3 — код: `scripts/tests_shards.py`, `scripts/tests_shards.json`, `backend/tests/run_summary.py`,
       `.github/workflows/quality.yml`, описания
 
 | Пример | Тесты |

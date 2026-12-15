@@ -34,6 +34,8 @@
 - `test_login.py::test_a_success_zeroes_the_failures_in_a_row` — удача обнуляет неудачи подряд.
 - `test_login.py::test_a_reset_during_the_check_refuses_and_keeps_the_one_time_hash` — сброс во
   время сверки — отказ, хеш — разового пароля.
+- `test_login.py::test_an_account_closed_during_the_check_is_not_signed_in` — сотая неудача подряд
+  или выключение во время сверки — отказ, записи «вход» нет.
 - `test_login.py::test_the_dummy_hash_is_ready_after_the_first_sign_in_of_a_known_email` —
   подставной хеш готов после первого входа знакомой почтой: первый запрос незнакомой почты не стоит
   двух хешей.

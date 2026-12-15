@@ -22,7 +22,7 @@ import redis.asyncio as aredis
 import redistools
 from argon2 import PasswordHasher
 from passtools import P
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from test_accounts import NOT_EMAILS
 from test_accounts_command import use
@@ -338,6 +338,32 @@ async def test_a_reset_during_the_check_refuses_and_keeps_the_one_time_hash(
     after = await account(committed, user)
     assert passwords.verify_password(shown[0], after.password_hash)
     assert (await records(committed))[-1][3] == failed(A, AD1, "учётку изменили во время сверки")
+
+
+@pytest.mark.parametrize("closed", [{"failed_in_row": login.LOCK_AFTER}, {"is_active": False}])
+async def test_an_account_closed_during_the_check_is_not_signed_in(
+    committed: AsyncEngine,
+    client: aredis.Redis,
+    password_hash: str,
+    monkeypatch: MP,
+    closed: dict[str, Any],
+) -> None:
+    """Между сверкой и записью входа учётку закрыли — сотой неудачей подряд или выключением:
+    вход — отказ, записи «вход» нет, последний вход пуст; причина — «учётку изменили во время
+    сверки»."""
+    user = await seed(committed, A, password_hash)
+    real = login._enter
+
+    async def close_first(*args: Any, **kwargs: Any) -> User | None:
+        async with session_scope(committed) as session:
+            await session.execute(update(User).where(User.id == user).values(**closed))
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(login, "_enter", close_first)
+    assert await refused(committed, client, A, P) == REFUSED
+    details = failed(A, AD1, "учётку изменили во время сверки")
+    assert await records(committed) == [(None, "login_failed", f"user:{user}", details)]
+    assert (await account(committed, user)).last_login_at is None
 
 
 async def test_a634_the_hash_is_checked_off_the_event_loop(

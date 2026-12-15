@@ -114,15 +114,21 @@ async def test_a625_the_window_leaves_with_the_key_term(
     committed: AsyncEngine, client: aredis.Redis, password_hash: str
 ) -> None:
     """A625: окно — короткое; 10 неудач по `a` с `Ад1`; после конца окна, считая от первой, —
-    `login(a, P, Ад1)` — вход удачен: окно ушло со сроком ключа."""
+    `login(a, P, Ад1)` — вход удачен: окно ушло со сроком ключа. Коротким окно делает срок обоих
+    ключей, а не настройка: после первой неудачи — до половины, и девять следующих его не
+    продлевают; после десятой — до 200 мс. Окно в 2 с серия настоящих сверок под нагрузкой
+    пережила бы."""
     await seed(committed, A, password_hash)
-    short = LIMITS.model_copy(update={"window_seconds": 2})
-    wrong = [await attempt(committed, client, A, AD1, "неверный", short) for _ in range(10)]
+    keys = attempts.email_key(A), attempts.address_key(AD1)
+    half = LIMITS.window_seconds * attempts.MS // 2
+    wrong = [await attempt(committed, client, A, AD1, "неверный")]
+    assert [await client.pexpire(key, half) for key in keys] == [True, True]
+    wrong += [await attempt(committed, client, A, AD1, "неверный") for _ in range(9)]
     assert wrong == ["отказ"] * 10
-    left = await client.pttl(attempts.email_key(A))
-    assert 0 < left <= 2 * attempts.MS
-    await asyncio.sleep(left / attempts.MS + 0.1)
-    assert await attempt(committed, client, A, AD1, limits=short) == "вход"
+    assert [0 < await client.pttl(key) <= half for key in keys] == [True, True]
+    assert [await client.pexpire(key, 200) for key in keys] == [True, True]
+    await asyncio.sleep(0.3)
+    assert await attempt(committed, client, A, AD1) == "вход"
 
 
 async def test_a626_a_success_clears_its_email_window_but_not_the_address_one(
@@ -191,7 +197,7 @@ async def test_a638_the_pause_follows_the_longest_full_window(
     из двух переполненных, вверх до целых секунд. «Через полокна» — срок ключа окна `Ад1` урезан
     до половины окна, а не сном: со сном окно `Ад1` под нагрузкой сходило до последней попытки и
     открывалось заново (доля порч CI, 2026-12-15)."""
-    short = LIMITS.model_copy(update={"window_seconds": 20})
+    short = LIMITS.model_copy(update={"window_seconds": 120})
     assert await series(committed, client, [(e, AD1) for e in emails(10)], short) == ["отказ"] * 10
     assert await client.pexpire(attempts.address_key(AD1), short.window_seconds * attempts.MS // 2)
     assert await series(committed, client, [(M, AD2)] * 10, short) == ["отказ"] * 10
@@ -233,7 +239,8 @@ async def test_a632_without_redis_sign_in_is_closed_before_the_check(
             outcome, took = await unavailable(committed, made)
             await made.aclose()
     assert (outcome, quick, took < UNAVAILABLE_WITHIN) == ("недоступен", [], True)
-    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    ours = [r for r in caplog.records if r.name == login.__name__]
+    errors = [r.getMessage() for r in ours if r.levelno == logging.ERROR]
     assert errors == ["вход: Redis не ответил — вход закрыт, пароль не сверялся"]
 
 

@@ -1,0 +1,147 @@
+// Договор списка аудитов (Ч3.12а1): типы ответа `GET /api/audits`, проверка его формы по полю и
+// путь запроса из разобранных значений. Незнакомое значение перечисления, число вне границ, время
+// не того вида — ответ не по договору: клиент назовёт его своими словами (вид `not-service`).
+// Лишнее поле не читается: сервер вправе прибавить поле раньше экрана (A800).
+import { getJson } from './client';
+
+const STATUSES = ['queued', 'running', 'paused', 'review', 'done', 'cancelled', 'failed'] as const;
+
+export type AuditStatus = (typeof STATUSES)[number];
+export type AuditMode = 'urgent' | 'economy';
+export type AuditAction = 'pause' | 'resume' | 'cancel' | 'retry' | 'repeat';
+export type QueueAction = 'cancel-queue' | 'user-pause';
+export type PauseReason = 'person' | 'limit';
+export type AuditView = 'current' | 'finished';
+
+/** Элемент списка; у вида `finished` сервер шлёт ещё `results` — экран его не читает. */
+export interface AuditItem {
+  id: number;
+  domain: string;
+  language: string;
+  country: string;
+  mode: AuditMode;
+  status: AuditStatus;
+  stage: { name: string; title: string | null } | null;
+  place: number | null;
+  progress: number | null;
+  ready_at: string | null;
+  created_at: string;
+  finished_at: string | null;
+  duration: { fact: number | null; forecast: number | null };
+  after_hang: boolean;
+  pause_reason: PauseReason | null;
+  actions: AuditAction[];
+}
+
+/** Очередь целиком: предел одновременных, числа по статусам, граница отмены, выключатель. */
+export interface AuditQueue {
+  limit: number | null;
+  counts: Record<AuditStatus, number>;
+  waiting_max_id: number | null;
+  user_pause: boolean;
+  actions: QueueAction[];
+}
+
+export interface AuditList {
+  items: AuditItem[];
+  total: number;
+  page: number;
+  limit: number;
+  queue: AuditQueue;
+}
+
+/** Запрос списка: вид, страница от 1, размер страницы от 1 до 100. */
+export interface ListQuery {
+  view: AuditView;
+  page: number;
+  limit: number;
+}
+
+type Check = (value: unknown) => boolean;
+
+/** Безопасное целое JS в границах: номера, счётчики, секунды, проценты. */
+function whole(min: number, max = Number.MAX_SAFE_INTEGER): Check {
+  return (value) => Number.isSafeInteger(value) && Number(value) >= min && Number(value) <= max;
+}
+
+const oneOf =
+  (values: readonly unknown[]): Check =>
+  (value) =>
+    values.includes(value);
+const orNull =
+  (check: Check): Check =>
+  (value) =>
+    value === null || check(value);
+const listOf =
+  (check: Check): Check =>
+  (value) =>
+    Array.isArray(value) && value.every(check);
+const matches =
+  (re: RegExp): Check =>
+  (value) =>
+    typeof value === 'string' && re.test(value);
+const isString: Check = (value) => typeof value === 'string';
+const isBoolean: Check = (value) => typeof value === 'boolean';
+
+// Время договора — ISO 8601 в UTC до секунд, с `Z`: строка равна записи своего же момента. Так
+// отпадают и даты, которых нет в календаре (30 февраля), и доли секунды, и лишние знаки.
+const isMoment: Check = (value) => {
+  const time = Date.parse(String(value));
+  return !Number.isNaN(time) && `${new Date(time).toISOString().slice(0, 19)}Z` === value;
+};
+
+/** Объект по проверкам полей: каждое поле — своя строка, лишние поля не читаются. */
+const shape =
+  (checks: Readonly<Record<string, Check>>): Check =>
+  (value) =>
+    Object.entries(checks).every(([name, check]) =>
+      check((value as Readonly<Record<string, unknown>> | null | undefined)?.[name]),
+    );
+
+const isItem = shape({
+  id: whole(1),
+  domain: isString,
+  language: matches(/^[a-z]{2}$/),
+  country: matches(/^[A-Z]{2}$/),
+  mode: oneOf(['urgent', 'economy'] satisfies AuditMode[]),
+  status: oneOf(STATUSES),
+  stage: orNull(shape({ name: isString, title: orNull(isString) })),
+  place: orNull(whole(1)),
+  progress: orNull(whole(0, 100)),
+  ready_at: orNull(isMoment),
+  created_at: isMoment,
+  finished_at: orNull(isMoment),
+  duration: shape({ fact: orNull(whole(0)), forecast: orNull(whole(0)) }),
+  after_hang: isBoolean,
+  pause_reason: orNull(oneOf(['person', 'limit'] satisfies PauseReason[])),
+  actions: listOf(oneOf(['pause', 'resume', 'cancel', 'retry', 'repeat'] satisfies AuditAction[])),
+});
+
+const isQueue = shape({
+  limit: orNull(whole(1)),
+  counts: shape(Object.fromEntries(STATUSES.map((status) => [status, whole(0)]))),
+  waiting_max_id: orNull(whole(1)),
+  user_pause: isBoolean,
+  actions: listOf(oneOf(['cancel-queue', 'user-pause'] satisfies QueueAction[])),
+});
+
+const isList = shape({
+  items: listOf(isItem),
+  total: whole(0),
+  page: whole(1),
+  limit: whole(1, 100),
+  queue: isQueue,
+});
+
+/** Ответ `GET /api/audits` по договору — или нет (A800). */
+export const isAuditList = (body: unknown): body is AuditList => isList(body);
+
+/** Путь запроса из разобранных значений: строку собирает `URLSearchParams`. */
+export function listPath({ view, page, limit }: ListQuery): string {
+  const query = new URLSearchParams({ view, page: String(page), limit: String(limit) });
+  return `/api/audits?${query.toString()}`;
+}
+
+/** Список аудитов: данные по договору или ошибка клиента словами; сигнал — от кэша запросов. */
+export const fetchAuditList = (query: ListQuery, signal: AbortSignal): Promise<AuditList> =>
+  getJson(listPath(query), isAuditList, { signal });

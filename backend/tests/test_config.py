@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import sys
 import typing
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -59,6 +62,10 @@ CASES = [
     ("JWT_ALGORITHM", "HS256", config.AccessSettings, "jwt_algorithm", "HS256"),
     ("JWT_TTL_HOURS", "24", config.AccessSettings, "jwt_ttl_hours", 24),
     ("SESSION_IDLE_MINUTES", "30", config.AccessSettings, "session_idle_minutes", 30),
+    ("LOGIN_ATTEMPTS_LIMIT", "7", config.LoginSettings, "attempts_limit", 7),
+    ("LOGIN_WINDOW_SECONDS", "90", config.LoginSettings, "window_seconds", 90),
+    ("LOGIN_BURST_THRESHOLD", "25", config.LoginSettings, "burst_threshold", 25),
+    ("LOGIN_BURST_WINDOW_SECONDS", "120", config.LoginSettings, "burst_window_seconds", 120),
     ("KEYS_MASTER_KEY_FILE", "/run/key", config.KeySettings, "master_key_file", None),
     ("WORKER_NAME_FILE", "/run/name", config.WorkerSettings, "name_file", Path("/run/name")),
     ("LOG_FORMAT", "json", config.LogSettings, "format", "json"),
@@ -250,6 +257,55 @@ def test_a154_login_term_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
     assert config.AccessSettings().jwt_ttl_hours == 24
 
 
+#: Настройки входа — переменная и поле `LoginSettings`, по строке на настройку (L37).
+LOGIN_FIELDS = [
+    ("LOGIN_ATTEMPTS_LIMIT", "attempts_limit"),
+    ("LOGIN_WINDOW_SECONDS", "window_seconds"),
+    ("LOGIN_BURST_THRESHOLD", "burst_threshold"),
+    ("LOGIN_BURST_WINDOW_SECONDS", "burst_window_seconds"),
+]
+
+
+def config_check(extra: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """`python -m ai_geo_audit.ops.config_check api` из `backend/` в режиме dev, окружение с
+    нуля: без `.env` и переменных разработчика; `PYTHONPATH` и `COVERAGE_*` проходят — порчам на
+    копии `src` и покрытию (L6, L12)."""
+    keep = {k: v for k, v in os.environ.items() if k == "PYTHONPATH" or k.startswith("COVERAGE_")}
+    env = {"PATH": os.environ.get("PATH", ""), "PYTHONUTF8": "1", "ENV_FILE": os.devnull, **keep}
+    return subprocess.run(
+        [sys.executable, "-m", "ai_geo_audit.ops.config_check", "api"],
+        cwd=dbtools.BACKEND,
+        env=env | extra,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("env_name", [name for name, _ in LOGIN_FIELDS])
+def test_a635_a_zero_login_setting_refuses_the_start_by_name(env_name: str) -> None:
+    """A635: настройки входа по одной — 0: проверка конфига процесса настоящей командой
+    подпроцессом — код 1 и отказ старта с именем настройки; вывод сверяется целиком — ни
+    `Traceback`, ни текста pydantic о значении (L29, L186)."""
+    done = config_check({env_name: "0"})
+    head = "Процесс «api» не стартует, негодные настройки:"
+    reason = "Input should be greater than or equal to 1"
+    assert (done.returncode, done.stdout) == (1, ""), done.stdout + done.stderr
+    assert done.stderr == f"{head}\n  {env_name} — {reason}\n"
+    assert ("Traceback" in done.stderr, "input_value" in done.stderr) == (False, False)
+
+
+@pytest.mark.parametrize(("env_name", "field"), LOGIN_FIELDS)
+def test_login_setting_of_one_is_accepted(
+    monkeypatch: pytest.MonkeyPatch, env_name: str, field: str
+) -> None:
+    """Без номера (край правила, L225, L306): настройка входа 1 — принята, у каждой из четырёх;
+    0 судит строка выше."""
+    monkeypatch.setenv(env_name, "1")
+    assert getattr(config.LoginSettings(), field) == 1
+
+
 def _example() -> dict[str, str]:
     text = ENV_EXAMPLE.read_text(encoding="utf-8")
     return dict(re.findall(r"(?m)^([A-Z][A-Z0-9_]*)=(.*)$", text))
@@ -263,6 +319,14 @@ def test_a8_env_example_lists_every_setting_and_nothing_else() -> None:
 def test_a154_env_example_has_idle() -> None:
     """A154: `.env.example` — строка `SESSION_IDLE_MINUTES=60`; тест «образец полон» (A8) — выше."""
     assert _example().get("SESSION_IDLE_MINUTES") == "60"
+
+
+def test_login_defaults_are_the_example_values() -> None:
+    """Без номера (Ч1.8б): у каждой настройки входа значение в `.env.example` — её
+    умолчание в коде: образец и код не расходятся, чисел в тесте нет."""
+    fields = config.LoginSettings.model_fields
+    defaults = {name: str(fields[field].default) for name, field in LOGIN_FIELDS}
+    assert {name: _example().get(name) for name, _ in LOGIN_FIELDS} == defaults
 
 
 #: Имя переменной, по которому настройка — секрет, как бы её ни объявили.

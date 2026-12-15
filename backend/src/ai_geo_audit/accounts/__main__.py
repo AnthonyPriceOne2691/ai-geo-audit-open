@@ -8,7 +8,9 @@
 L55); проверка старта процесса `accounts`; действие — одной фиксацией в своём движке
 (`build_engine`: параметры запроса в отказ базы не попадают); вывод — после фиксации; тревога
 «новый Админ» — после вывода, вне цикла событий (L148). Пароль — только в вывод: ни в лог, ни в
-аргументы, ни в журнал (A612).
+аргументы, ни в журнал (A612). `user-reset` после вывода снимает окно попыток входа почты той же
+функцией ключа, что у входа; Redis не ответил — в поток ошибок «окно попыток сойдёт само», код тот
+же: сброс в базе уже зафиксирован.
 
 Сбой после фиксации пароль не теряет (L205): сбой уборки движка — строкой ERROR при том же коде 0;
 вывод не принял строк — «пароль не показан» и сброс, код 1; общий сбой — тип без текста исключения
@@ -31,9 +33,10 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from ai_geo_audit.refusal import invalid_settings
 
 try:
-    from ai_geo_audit import alerts
-    from ai_geo_audit.access import accounts, journal
+    from ai_geo_audit import alerts, config
+    from ai_geo_audit.access import accounts, attempts, journal
     from ai_geo_audit.access.models import JournalAction, User
+    from ai_geo_audit.access.refusals import LoginUnavailable
     from ai_geo_audit.access.rights import ROLE_WORDS, Role
     from ai_geo_audit.config.startup_checks import ConfigError, check_startup
     from ai_geo_audit.logs.setup import guard_process, setup_logging
@@ -65,6 +68,8 @@ _FAILED = "сбой {} — проверьте учётку, сброс — user-
 _NOT_SHOWN = "учётка заведена, пароль не показан — user-reset <почта>"
 _NOT_SHOWN_RESET = "пароль сброшен, новый не показан — user-reset <почта>"
 _CLEANUP = "сбой уборки %s: %s"
+#: Окно попыток почты не снято: Redis не ответил, сброс в базе уже есть.
+_WINDOW_LEFT = "окно попыток входа не снято, Redis не ответил — окно попыток сойдёт само"
 #: «Что делать» тревоги «новый Админ».
 _TODO = "не вы — проверьте, у кого доступ к серверу, и сбросьте пароль этой учётки user-reset"
 #: Логгер пакета: под `python -m` имя модуля — `__main__`.
@@ -110,6 +115,8 @@ def main(argv: Sequence[str]) -> int:
         sys.stderr.write(_FAILED.format(type(failure).__name__) + "\n")
         return 1
     shown = _shown(user, password, added=role is not None)
+    if role is None:
+        _release(call.email)
     if role is Role.admin:
         _alert(user)
     return 0 if shown else 1
@@ -160,6 +167,24 @@ def _shown(user: User, password: str, *, added: bool) -> bool:
         sys.stderr.write((_NOT_SHOWN if added else _NOT_SHOWN_RESET) + "\n")
         return False
     return True
+
+
+def _release(email: str) -> None:
+    """Снять окно попыток входа почты после сброса и вывода; Redis не ответил — строка в поток
+    ошибок, код тот же: сброс в базе уже зафиксирован."""
+    try:
+        asyncio.run(_forget(email))
+    except LoginUnavailable:
+        sys.stderr.write(_WINDOW_LEFT + "\n")
+
+
+async def _forget(email: str) -> None:
+    """Снятие окна клиентом входа от `REDIS_URL` процесса; клиент закрыт и при отказе."""
+    client = attempts.redis_client(config.storage.redis_url.get_secret_value())
+    try:
+        await attempts.forget_email(client, attempts.email_key(email))
+    finally:
+        await client.aclose()
 
 
 def _alert(user: User) -> None:

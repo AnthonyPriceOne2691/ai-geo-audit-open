@@ -251,14 +251,16 @@ async def test_a54_every_outcome_frees_its_place(
 
 
 def test_a58_kinds_in_code_and_the_numbers_in_both_texts(limits: ModuleType) -> None:
-    """A58: видов в коде — тринадцать, набор равен `id` раздела `samples` без `health-ok` (сверка
-    A43 в обе стороны; другие разделы файла не читаются). «1 МБ» — это `BODY_LIMIT_BYTES / 2**20`,
-    нацело; «через минуту» — это `BUSY_RETRY_AFTER_SECONDS`, 60, он же в `retry-after` образца.
-    Константа поменялась без правки текста — тест красный и печатает оба значения."""
+    """A58: видов в коде — пятнадцать (два — входа Ч1.9б, три — Ч2.3), набор равен `id` раздела
+    `samples` без `health-ok` (сверка A43 в обе стороны; другие разделы файла не читаются). «1 МБ» —
+    это `BODY_LIMIT_BYTES / 2**20`, нацело; «через минуту» — это `BUSY_RETRY_AFTER_SECONDS`, 60, он
+    же в `retry-after` образца. Константа поменялась без правки текста — тест красный и печатает
+    оба значения."""
     ids = {s["id"] for s in probes.SAMPLES["samples"]} - {"health-ok"}
-    # A58 Ч1.3б: видов восемь → десять (`permission`, `change-password`) — строка PR Ч1.9а;
-    # десять → тринадцать (`conflict`, `rejected`, `too-many-changes`) — строка PR Ч2.3
-    assert (len(contract.KINDS), set(contract.KINDS)) == (13, ids)
+    # A58 Ч1.3б: видов двенадцать → пятнадцать (`conflict`, `rejected`, `too-many-changes`) —
+    # строка PR Ч2.3; десять → двенадцать (`bad-credentials`, `too-many-attempts`) — строка PR
+    # Ч1.9б; восемь → десять — строка PR Ч1.9а
+    assert (len(contract.KINDS), set(contract.KINDS)) == (15, ids)
     megabytes, rest = divmod(limits.BODY_LIMIT_BYTES, 2**20)
     too_large = contract.KINDS["too-large"].detail
     assert (rest, f"не больше {megabytes} МБ" in too_large) == (0, True), (

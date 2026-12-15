@@ -2,8 +2,10 @@
 
 `create_app()` — фабрика для uvicorn: проверка старта `api` — до сборки; схема и консоли API — в
 `dev` и `test`, в бою их нет, маршрута oauth2-redirect нет ни в одном режиме (A51). Собранное
-приложение несёт в `app.state.open_paths` тот же список открытых, что его ворота. Остановка
-закрывает движок процесса: соединения пула не живут до конца процесса (A37). `server_settings()`
+приложение несёт в `app.state.open_paths` тот же список открытых, что его ворота. Запуск заводит
+клиента Redis входа в `app.state.login_redis` — им вход и смена пароля держат окна попыток
+(Ч1.9б); остановка закрывает его, затем движок процесса: соединения пула не живут до конца
+процесса (A37). `server_settings()`
 — все поля uvicorn явно: своё окружение (`FORWARDED_ALLOW_IPS`, `WEB_CONCURRENCY`) uvicorn тогда
 не читает.
 """
@@ -18,7 +20,8 @@ from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException
 
 from ai_geo_audit import config
-from ai_geo_audit.api import access, auth, contract, health, reference, sets
+from ai_geo_audit.access import attempts
+from ai_geo_audit.api import access, audits, auth, contract, health, reference, sets
 from ai_geo_audit.api.middleware import EntryLayer
 from ai_geo_audit.config.startup_checks import check_startup
 from ai_geo_audit.logs.setup import setup_logging
@@ -29,10 +32,16 @@ GRACEFUL_SHUTDOWN_SECONDS = 20
 
 
 @asynccontextmanager
-async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Остановка закрывает движок процесса (A37): иначе соединения пула живут до конца процесса."""
+async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Запуск заводит клиента Redis входа; остановка закрывает его, затем движок процесса (A37):
+    иначе соединения живут до конца процесса. Клиент не соединяется до первой команды."""
+    client = attempts.redis_client(config.storage.redis_url.get_secret_value())
+    app.state.login_redis = client
     yield
-    await dispose_engine()
+    try:
+        await client.aclose()
+    finally:
+        await dispose_engine()
 
 
 def create_app(
@@ -62,6 +71,7 @@ def create_app(
     app.add_exception_handler(RequestValidationError, contract.on_validation_error)
     app.include_router(health.router)
     app.include_router(auth.router)
+    app.include_router(audits.router)
     app.include_router(reference.router)
     app.include_router(sets.router)
     app.add_middleware(EntryLayer, visitor_for=visitor_for, open_paths=listed)

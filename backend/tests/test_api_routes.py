@@ -116,10 +116,10 @@ async def test_a52_every_route_of_the_app_is_listed_or_gated(
     """A52: обход по дереву `create_app()` с настоящей проверкой пропуска, в `dev` и в `prod`:
     тестовый пропуск — `issue_pass` учётки Админа тестовой базы, свежий к каждому запросу (выход
     гасит прежние); список открытых — у собранного приложения: находок ноль — ни 401, ни
-    `WWW-Authenticate`, ни 500, у каждой строки списка есть маршрут. В `dev` — 21 маршрут и 48
-    запросов (к `GET` у схемы и консолей Starlette добавляет `HEAD`), в `prod` — 18 и 36 (проба
-    9): маршруты входа и здоровья и 14 маршрутов Ч2.3 по два запроса (A1219); часть «путь вне
-    списка без пропуска — 403» идёт на маршрутах входа."""
+    `WWW-Authenticate`, ни 500, у каждой строки списка есть маршрут. В `dev` — 24 маршрута и 54
+    запроса (к `GET` у схемы и консолей Starlette добавляет `HEAD`), в `prod` — 21 и 42 (проба 9):
+    маршруты входа, списка аудитов и здоровья и 14 маршрутов Ч2.3 по два запроса (A1219); часть
+    «путь вне списка без пропуска — 403» идёт на маршрутах входа."""
     probes.use_database(monkeypatch, dbtools.own_url())
     passtools.use_secret(monkeypatch, passtools.S)
     fresh = await admin_pass(committed, hashes["P"])
@@ -132,8 +132,8 @@ async def test_a52_every_route_of_the_app_is_listed_or_gated(
         f"A52: dev — маршрутов {dev.routes}, запросов {dev.requests}; "
         f"prod — маршрутов {prod.routes}, запросов {prod.requests}"
     )
-    assert (dev.findings, dev.routes, dev.requests) == ([], 21, 48)
-    assert (prod.findings, prod.routes, prod.requests) == ([], 18, 36)
+    assert (dev.findings, dev.routes, dev.requests) == ([], 24, 54)
+    assert (prod.findings, prod.routes, prod.requests) == ([], 21, 42)
 
 
 DEFECTS = [

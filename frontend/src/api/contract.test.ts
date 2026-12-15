@@ -21,6 +21,8 @@ const REFUSALS: Record<string, ApiErrorKind> = {
   busy: 'server',
   permission: 'refused',
   'change-password': 'refused', // pragma: allowlist secret
+  'bad-credentials': 'server',
+  'too-many-attempts': 'server',
   conflict: 'server',
   rejected: 'server',
   'too-many-changes': 'server',
@@ -70,5 +72,28 @@ describe('клиент на образцах файла договора', () =>
       (e: unknown) => e,
     )) as ApiError;
     expect([error.kind, error.refusal]).toEqual(['signed-out', 'signed-out']);
+  });
+
+  // Строка теста — 429 предела запросов прокси до его образца (Ч1.6): вид свой, не из файла.
+  const RATE_LIMITED = {
+    status: 429,
+    headers: { 'content-type': 'application/json' },
+    body: { detail: 'Слишком много запросов', kind: 'rate-limited', retry: true },
+  };
+
+  it('F24: два 429 — образец too-many-attempts и строка rate-limited — различимы по виду', async () => {
+    const kinds: unknown[] = [];
+    for (const s of [named('too-many-attempts'), { id: 'rate-limited', ...RATE_LIMITED }]) {
+      answer('GET', '/api/health', reply(s));
+      const error = (await getHealth().then(
+        () => undefined,
+        (e: unknown) => e,
+      )) as ApiError;
+      kinds.push([error.status, error.serverKind]);
+    }
+    expect(kinds).toEqual([
+      [429, 'too-many-attempts'],
+      [429, 'rate-limited'],
+    ]);
   });
 });

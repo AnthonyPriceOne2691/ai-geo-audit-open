@@ -14,7 +14,7 @@ from typing import Any
 from stack_oracle_compose import StepError
 
 #: Пределы команд, секунды: зависший шаг называется своим пределом, а не висит.
-LIMITS = {"docker": 30, "build": 1200, "run": 120, "export": 300, "up": 300}
+LIMITS = {"docker": 30, "build": 1200, "run": 120, "export": 300, "up": 300, "push": 600}
 
 
 @dataclass

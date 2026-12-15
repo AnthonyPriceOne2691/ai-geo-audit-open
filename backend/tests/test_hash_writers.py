@@ -1,13 +1,13 @@
 """Страж записей хеша пароля: путь, который задаёт пароль без правила, — обещание подписанной Ч1.7б.
 Обход читает модули `backend/src` и `backend/migrations` и находит каждую запись `password_hash`:
 присваивание полю, в том числе в кортеже; `setattr` с именем строкой; ключ `password_hash=` у
-вызовов записи — `values`, `dict`, конструктора `User`; ключ словаря — строкой, полем модели или
-колонкой таблицы; SQL с ним и `UPDATE` или `INSERT` в любом регистре, кроме докстрингов. Запись вне
-поимённого списка с причиной — красный с файлом, строкой и функцией; функция списка без записи —
-красный «строка списка лишняя».
+вызовов записи — `values`, `dict`, `update`, конструктора `User`; ключ словаря — строкой, полем
+модели или колонкой таблицы, в литерале и в скобках (`values["password_hash"] = …`); SQL с ним и
+`UPDATE` или `INSERT` в любом регистре, кроме докстрингов. Запись вне поимённого списка с причиной —
+красный с файлом, строкой и функцией; функция списка без записи — красный «строка списка лишняя».
 
-Чего страж не видит — имени поля из данных: `setattr` с переменной, `**поля`, SQL, склеенный из
-кусков. Такую запись держат ревью и пример правила её пути.
+Чего страж не видит — `setdefault` с ключом и имени поля из данных: `setattr` с переменной,
+`**поля`, SQL, склеенный из кусков. Такую запись держат ревью и пример правила её пути.
 """
 
 from __future__ import annotations
@@ -20,17 +20,24 @@ import envguard
 
 FIELD = "password_hash"
 #: Вызовы записи: ключ `password_hash=` у них — запись; у прочих вызовов — нет.
-WRITE_CALLS = frozenset({"values", "dict", "User"})
+WRITE_CALLS = frozenset({"values", "dict", "User", "update"})
 #: Деревья обхода — от корня копии.
 TREES = ("backend/src", "backend/migrations")
 #: Кто пишет хеш — по main на день кода: модуль, функция и причина. Пароль здесь выбирает не
-#: человек или он тот же, поэтому правило нового пароля не нужно.
+#: человек или он тот же — правило нового пароля не нужно; у смены пароля правило стоит до записи,
+#: в функции, что её зовёт.
 LISTED = {
+    ("backend/src/ai_geo_audit/access/password_change.py", "_change"): (
+        "смена своего пароля: правило нового — в `change_password` до окна и хеша (Ч1.9б)"
+    ),
     ("backend/src/ai_geo_audit/access/accounts.py", "add_account"): (
         "разовый пароль новой учётки: его выбирает сервис, не человек (Ч1.8а)"
     ),
     ("backend/src/ai_geo_audit/access/accounts.py", "reset_password"): (
         "сброс командой: новый разовый пароль выбирает сервис, не человек (Ч1.8а)"
+    ),
+    ("backend/src/ai_geo_audit/access/login.py", "_enter"): (
+        "перехеш при входе: пароль тот же, что человек ввёл, меняются параметры хеша (Ч1.8б)"
     ),
 }
 #: Проба — модуль ревизии в памяти: двенадцать записей в `sneak`, ни одной в `calm`.
@@ -61,6 +68,22 @@ def calm(user, User, select, check, h):
     check(password_hash=h)
     return seen
 '''
+
+#: Записи по ключу: четыре в `sneak` — ключ в скобках строкой, полем модели и колонкой таблицы,
+#: `update(…)`; в `calm` — чтение по ключу и запись другого ключа.
+KEYED = """
+
+def sneak(values, User, users, h):
+    values["password_hash"] = h
+    values[User.password_hash], other = h, 1
+    values[users.c.password_hash] = h
+    values.update(password_hash=h)
+
+
+def calm(values, h):
+    values["seen"] = values["password_hash"]
+    values.update(seen=h)
+"""
 
 
 @dataclass(frozen=True, order=True)
@@ -123,8 +146,9 @@ class Writers(ast.NodeVisitor):
     def _assigned(self, node: ast.AST, targets: list[ast.expr]) -> None:
         for target in targets:
             for leaf in self._targets(target):
-                if isinstance(leaf, ast.Attribute) and leaf.attr == FIELD:
-                    self._add(node)
+                keyed = isinstance(leaf, ast.Subscript) and self._names_field(leaf.slice)
+                field = isinstance(leaf, ast.Attribute) and leaf.attr == FIELD
+                self._add_if(node, keyed or field)
         self.generic_visit(node)
 
     def visit_Assign(self, node: ast.Assign) -> None:
@@ -146,10 +170,16 @@ class Writers(ast.NodeVisitor):
             self._add(node)
         self.generic_visit(node)
 
+    @staticmethod
+    def _names_field(key: ast.expr | None) -> bool:
+        """Ключ словаря — имя поля: строкой, полем модели или колонкой таблицы."""
+        if isinstance(key, ast.Constant):
+            return key.value == FIELD
+        return isinstance(key, ast.Attribute) and key.attr == FIELD
+
     def visit_Dict(self, node: ast.Dict) -> None:
         for key in node.keys:
-            named = isinstance(key, ast.Constant) and key.value == FIELD
-            self._add_if(key, named or (isinstance(key, ast.Attribute) and key.attr == FIELD))
+            self._add_if(key or node, self._names_field(key))
         self.generic_visit(node)
 
     def visit_Constant(self, node: ast.Constant) -> None:
@@ -220,4 +250,14 @@ def test_a687_a_list_line_without_a_write_is_extra() -> None:
     listed = {**LISTED, ("backend/src/ai_geo_audit/access/models.py", "User.actor"): "проба"}
     assert guard(modules(), listed) == [
         "строка списка лишняя: backend/src/ai_geo_audit/access/models.py User.actor"
+    ]
+
+
+def test_a_write_by_a_key_in_brackets_and_by_update_is_named() -> None:
+    """Без номера: запись хеша в словарь значений — ключом в скобках (`values["password_hash"] = h`,
+    так пишет перехеш входа Ч1.8б; тот же ключ полем модели и колонкой таблицы) и
+    `values.update(password_hash=h)` — находка с файлом, строкой и функцией; чтение по ключу и
+    запись другого ключа — нет."""
+    assert [(f.file, f.line, f.function) for f in writers(PROBE_PATH, KEYED)] == [
+        (PROBE_PATH, line, "sneak") for line in (4, 5, 6, 7)
     ]

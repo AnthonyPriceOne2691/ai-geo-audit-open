@@ -67,14 +67,14 @@ def compose_calls(made: Any) -> list[tuple[str, ...]]:
 def test_a933_compose_takes_the_audit_keys_with_an_empty_default() -> None:
     """A933 (часть compose): ключи параметров аудита в файлах compose — подстановкой с пустым
     умолчанием `${ИМЯ:-}`, без `:?`: файл сервера без этих ключей compose разбирает, `config`,
-    `ps` и `logs` работают, а «не задан» судит старт процесса. api получает четыре ключа
-    параметров, worker — копии и запас роста."""
+    `ps` и `logs` работают, а «не задан» судит старт процесса. api получает шесть ключей
+    параметров — с одновременными, их отдаёт список, — worker — копии и запас роста."""
     found = {
         name: {k: v for k, v in item["environment"].items() if k.startswith("AUDIT_")}
         for name, item in stack_files().items()
     }
     api = ("AUDIT_PAGE_LIMITS", "AUDIT_PAGE_LIMIT_DEFAULT", "AUDIT_PRIORITY_PAGES_MAX")
-    api += ("AUDIT_COMPETITORS_MAX",)
+    api += ("AUDIT_COMPETITORS_MAX", KEY, GROWTH)
     assert {name: keys for name, keys in found.items() if keys} == {
         "api": {key: f"${{{key}:-}}" for key in api},
         "worker": {key: f"${{{key}:-}}" for key in (KEY, GROWTH)},

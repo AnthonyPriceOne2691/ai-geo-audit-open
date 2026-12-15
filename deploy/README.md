@@ -134,19 +134,428 @@ python3 -I deploy/deploy.py verify
 сверка судит каждую копию — метки `worker-N` — и их число против наложения копий: «как
 задано», меньше или больше заданного — без чисел.
 
+## Выкат по шагам
+
+SHA и дайджесты — из итога джобы публикации на main: строка на образ, `<путь>@<дайджест>`.
+Метка `:<SHA>` в реестре перезаписывается: перезапуск публикации того же SHA даёт новые
+дайджесты, и прежний итог с меткой уже не сходится — `up` откажет на сверке. Дайджесты — из итога
+последнего прогона публикации этого SHA. Выкат на сервер — только словом владельца.
+
+```sh
+cd /srv/ai-geo-audit
+git fetch origin
+git checkout --detach <SHA>
+tmux new -d -s ai-geo-audit-up python3 -I deploy/deploy.py up <SHA> \
+  --backend-digest <дайджест backend> --web-digest <дайджест web>
+python3 -I deploy/deploy.py last
+python3 -I deploy/deploy.py verify
+```
+
+1. **`git checkout --detach`** — дерево на SHA выката: `up` сверяет `HEAD` с SHA и чистоту дерева,
+   иначе отказ с этой же командой.
+2. **`up` под `tmux`** — обрыв связи выкат не роняет. Пока он идёт, `last` отвечает «идёт выкат»;
+   конец — «стек поднят, сверка — ок» или красная сверка с темами.
+3. **`verify`** — та же сверка ещё раз, только чтение. Обрыв посреди `up` — повтор той же
+   команды доводит выкат; метку «идёт выкат» снимает повтор.
+
+## Смена пароля роли сервиса
+
+Пара — пароль роли `audit_app` у db и адреса api и worker с ним. Команда ниже правит в файле
+сервера все три строки разом: новый пароль — 48 знаков hex, как у `env-init`; значений нет ни в
+выводе, ни в аргументах; файл — целиком через временный и переименование, права 600. Пароля нет
+или он в адресе не ровно раз — отказ, файл прежний.
+
+```sh id=password-app
+python3 -I - <<'EOF'
+import os, secrets
+names = ("POSTGRES_APP_PASSWORD", "API_DATABASE_URL", "WORKER_DATABASE_URL")
+rows = open(".env", encoding="utf-8").read().splitlines(keepends=True)
+found = {n: v.rstrip("\n") for n, s, v in (r.partition("=") for r in rows) if s and n in names}
+old = found.get(names[0], "")
+if len(old) < 12 or any(found.get(n, "").count(old) != 1 for n in names[1:]):
+    raise SystemExit("пары роли сервиса нет — пароль в адресе не ровно раз; файл прежний")
+new = secrets.token_hex(24)
+
+
+def swap(row):
+    name = row.partition("=")[0]
+    if name == names[0]:
+        return f"{name}={new}\n"
+    return row.replace(old, new) if name in names else row
+
+
+tmp = f".env.{os.getpid()}.tmp"
+try:
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write("".join(swap(row) for row in rows))
+    os.replace(tmp, ".env")
+finally:
+    if os.path.exists(tmp):
+        os.unlink(tmp)
+print("пара роли сервиса: пароль и адреса api и worker — новые")
+EOF
+python3 -I deploy/deploy.py check
+```
+
+Затем `up` того же SHA (раздел «Выкат по шагам»). `check` — «пары «пароль — адрес»: ок». `up`
+снимает копию, пересоздаёт db с новым паролем в окружении, скрипт ролей ставит его роли, api и
+копии worker пересоздаются с новым адресом; migrate ходит своей ролью и не пересоздаётся. Прежний
+адрес больше не входит — `28P01`.
+
+## Восстановление копии — только словом владельца
+
+Копии `up` — `/srv/ai-geo-audit-backups/predeploy/<имя>/`: `db.dump`, рядом `revision` —
+ревизия базы, `version` — SHA выката и образы, с которыми база работала. Владелец называет копию;
+снос тома необратим, поэтому сначала — копия нынешней базы той же командой, что у `up`. Паролей
+ролей в копии нет: роли с паролями файла сервера ставит скрипт ролей.
+
+```sh id=compose
+cd /srv/ai-geo-audit
+dc() { docker compose --project-name ai-geo-audit --file docker-compose.yml \
+  --file docker-compose.prod.yml --file .deploy/copies.yml "$@"; }
+```
+
+```sh id=restore-keep
+(umask 077; dc exec -T db sh -c \
+  'exec pg_dump -Fc --lock-wait-timeout=10s -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+  > "/srv/ai-geo-audit-backups/before-restore-$(date -u +%Y%m%dT%H%M%SZ).dump")
+```
+
+```sh id=restore-stop
+dc stop api worker
+dc rm --stop --force db
+docker volume rm ai-geo-audit_db-data
+```
+
+```sh id=restore-db
+dc up -d --no-deps --wait db
+```
+
+```sh id=restore-load
+dc exec -T db sh -c 'exec pg_restore --exit-on-error -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+  < <копия>/db.dump
+```
+
+1. Копия нынешней базы — код 0; база уже не читается — дальше только словом владельца.
+2. db на пустом томе: образ заводит суперпользователя и роли скриптом ролей.
+3. `pg_restore` суперпользователем — код 0; таблицы — снова у роли миграций, как в копии.
+4. Затем `up` того же SHA: скрипт ролей, migrate, подъём api и worker и сверка — его шаги. Копия
+   старше кода — migrate доводит её ревизию до кода; копия новее кода — это откат, не этот рецепт.
+
+## Разовые наблюдения
+
+Готовые команды с ожидаемым выводом — после выката, из корня сервиса, с `dc` из раздела выше.
+Подменённое значение — только этому разовому контейнеру: окружением команды и `-e ИМЯ` без
+значения, в строке процесса его нет. В выводе отказа нет ни `Traceback`, ни подменённого
+значения; ожидаемые строки идут подряд, прочие строки докера — не в счёт. База — движком сервиса
+из контейнера api, код — в самой команде.
+
+Разовый старт api с заглушкой секрета подписи:
+
+```sh id=observe-api-stub
+JWT_SECRET='CHANGE_ME' dc run --rm -T --no-deps -e JWT_SECRET api  # pragma: allowlist secret
+```
+
+```text id=observe-api-stub code=!0
+Процесс «api» не стартует в боевом режиме:
+  JWT_SECRET — стоит заглушка из .env.example — подпись пропусков: openssl rand -hex 32
+```
+
+Разовый старт migrate с заглушкой адреса базы:
+
+```sh id=observe-migrate-stub
+stub='postgresql+asyncpg://audit_migrate:CHANGE_ME@db:5432/audit'  # pragma: allowlist secret
+DATABASE_URL="$stub" dc run --rm -T --no-deps -e DATABASE_URL migrate
+```
+
+```text id=observe-migrate-stub code=!0
+Процесс «migrate» не стартует в боевом режиме:
+  DATABASE_URL — стоит заглушка из .env.example — подключение
+```
+
+Разовый migrate с негодной настройкой ожидания замка:
+
+```sh id=observe-migrate-lock-wait
+MIGRATION_LOCK_WAIT_SECONDS='abc' dc run --rm -T --no-deps -e MIGRATION_LOCK_WAIT_SECONDS migrate
+```
+
+```text id=observe-migrate-lock-wait code=!0
+Процесс «migrate» не стартует, негодные настройки:
+  MIGRATION_LOCK_WAIT_SECONDS — Input should be a valid integer, unable to parse string as an integer
+```
+
+Разовый migrate с паролем базы короче 12 знаков:
+
+```sh id=observe-migrate-short-password
+short='postgresql+asyncpg://audit_migrate:short-pw-11@db:5432/audit'  # pragma: allowlist secret
+DATABASE_URL="$short" dc run --rm -T --no-deps -e DATABASE_URL migrate
+```
+
+```text id=observe-migrate-short-password code=!0
+Процесс «migrate» не стартует в боевом режиме:
+  DATABASE_URL — пароль базы короче 12 знаков
+```
+
+Два migrate разом — оба код 0:
+
+```sh id=observe-migrate-twice
+dc run --rm -T --no-deps migrate & one=$!
+dc run --rm -T --no-deps migrate & two=$!
+wait "$one"; first=$?; wait "$two"; second=$?
+echo "migrate разом: коды $first и $second"
+[ "$first" = 0 ] && [ "$second" = 0 ]
+```
+
+```text id=observe-migrate-twice code=0
+migrate разом: коды 0 и 0
+```
+
+Сверка моделей и базы из образа:
+
+```sh id=observe-alembic-check
+dc run --rm -T --no-deps migrate alembic check
+```
+
+```text id=observe-alembic-check code=0
+No new upgrade operations detected.
+```
+
+Ревизия, соединения api, соединения задач worker и пояс сеанса — движком сервиса из контейнера
+api. Задача worker ходит в базу своим движком `ai-geo-audit:task` и закрывает его в конце: на
+пустой очереди таких соединений нет.
+
+```sh id=observe-database
+dc exec -T api python - <<'EOF'
+import asyncio
+from sqlalchemy import text
+from ai_geo_audit.storage import build_engine
+
+ASK = {
+    "rows": "SELECT count(*) FROM alembic_version",
+    "api": "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'ai-geo-audit:api'",
+    "task": "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'ai-geo-audit:task'",
+    "zone": "SHOW timezone",
+}
+
+
+async def main() -> int:
+    engine = build_engine("observe")
+    async with engine.connect() as db:
+        got = {key: (await db.execute(text(sql))).scalar_one() for key, sql in ASK.items()}
+    await engine.dispose()
+    print(f"строк alembic_version: {got['rows']}")
+    many = "не больше 10" if got["api"] <= 10 else f"{got['api']} — больше 10"
+    print(f"соединений ai-geo-audit:api: {many}")
+    print(f"соединений ai-geo-audit:task: {got['task']}")
+    print(f"пояс сеанса: {got['zone']}")
+    good = got["rows"] == 1 and got["api"] <= 10 and got["task"] == 0 and got["zone"] == "UTC"
+    return 0 if good else 1
+
+
+raise SystemExit(asyncio.run(main()))
+EOF
+```
+
+```text id=observe-database code=0
+строк alembic_version: 1
+соединений ai-geo-audit:api: не больше 10
+соединений ai-geo-audit:task: 0
+пояс сеанса: UTC
+```
+
+Разовый старт worker с заглушкой адреса базы. Очередь у разовой копии — неотвечающий адрес на
+петле контейнера: пропусти проверка старта заглушку, копия не возьмёт ждущие аудиты из настоящей
+очереди, а откажет «очередь не ответила».
+
+```sh id=observe-worker-stub
+stub='postgresql+asyncpg://audit_app:CHANGE_ME@db:5432/audit'  # pragma: allowlist secret
+silent='redis://:observe-stub-queue-0123@127.0.0.1:1/0'  # pragma: allowlist secret
+DATABASE_URL="$stub" REDIS_URL="$silent" \
+  dc run --rm -T --no-deps -e DATABASE_URL -e REDIS_URL worker
+```
+
+```text id=observe-worker-stub code=!0
+Процесс «worker» не стартует в боевом режиме:
+  DATABASE_URL — стоит заглушка из .env.example — подключение
+```
+
+Мягкий перезапуск копий worker по одной: `docker restart` с пределом остановки из файла compose.
+Блок — в скобках: отказ не закрывает оболочку. По шагам:
+
+1. Копия worker читает, без уборки, задачи в работе и ждущие в очереди аудитов: перезапуск занятой
+   копии остановил бы аудит на границе шага. Не ноль или счёт не прочитан — красное, ни одна копия
+   не перезапущена. Счёт читается один раз: аудит, поставленный до конца цикла, копия может прервать
+   на границе шага.
+2. Список — все копии стека, и остановленные, без разовых контейнеров. Лежащую копию блок поднимет,
+   но красным: мягкого выхода у неё нет. Копий нет — красное.
+3. У каждой копии — событие докера `die` с кодом 0 и одна запись «воркер: остановлен» в её журнале,
+   по Id копии и с секунды её перезапуска. Окно событий кончается на секунду позже «сейчас»: команда
+   кончается сама, а выход в последнюю секунду в окно попадает. Выходы прежних `up` не судятся:
+   события докер отдаёт не за всё время.
+4. Перезапуск не удался или цикл прерван (Ctrl-C, и на чтении исхода тоже) — остальные копии блок
+   не трогает и называет.
+5. После всех перезапусков каждая копия должна снова слушать очередь: её старт ждём в журнале раз в
+   секунду, до 30 раз. Не поднялась — красное «k из n»: посмотреть `dc ps -a worker` и её журнал.
+   Упала одна — аудиты берут оставшиеся; при общей причине — файл сервера, Redis — лягут все: блок
+   перезапускает следующую, не дождавшись прежней.
+
+```sh id=observe-worker-exits
+(
+busy=$(dc exec -T worker python - <<'EOF'
+from redis import Redis
+from rq import Queue
+from rq.registry import StartedJobRegistry
+
+from ai_geo_audit import config
+from ai_geo_audit.queue.contract import QUEUE_NAME
+
+url = config.storage.redis_url.get_secret_value()
+with Redis.from_url(url, socket_timeout=10) as client:
+    started = StartedJobRegistry(QUEUE_NAME, connection=client).get_job_count(cleanup=False)
+    waiting = Queue(QUEUE_NAME, connection=client).count
+print(f"задач в работе: {started}, ждут в очереди: {waiting}")
+EOF
+)
+echo "${busy:-задачи копий worker не прочитаны}"
+if [ "$busy" != "задач в работе: 0, ждут в очереди: 0" ]; then
+  echo "перезапуск копий не делаю"
+  exit 1
+fi
+copies=$(docker ps -aq --no-trunc --filter label=com.docker.compose.project=ai-geo-audit \
+  --filter label=com.docker.compose.service=worker --filter label=com.docker.compose.oneoff=False)
+all=0; soft=0; said=0; marks=""; stuck=""; left=""; cut=""
+trap 'cut=да' INT
+for id in $copies; do
+  if [ -n "$stuck" ]; then left="$left $id"; continue; fi
+  since=$(date -u +%s)
+  marks="$marks $id@$since"
+  if ! docker restart "$id" >/dev/null; then stuck=$id; continue; fi
+  code=$(docker events --since "$since" --until "$(( $(date -u +%s) + 1 ))" \
+    --filter "container=$id" --filter event=die --format '{{.Actor.Attributes.exitCode}}')
+  stops=$(journalctl -t ai-geo-audit-worker "CONTAINER_ID_FULL=$id" --since "@$since" -o cat \
+    --no-pager | grep -c 'воркер: остановлен')
+  all=$((all + 1))
+  if [ "$code" = 0 ]; then soft=$((soft + 1)); fi
+  if [ "$stops" = 1 ]; then said=$((said + 1)); fi
+  if [ -n "$cut" ]; then stuck=$id; fi
+done
+trap - INT
+if [ -n "$stuck" ]; then
+  echo "копия $stuck: перезапуск или чтение исхода не удались или прерваны — остальные не трогаю"
+  echo "не перезапускались:${left:- нет}"
+  exit 1
+fi
+reads=0
+while :; do
+  back=0
+  for mark in $marks; do
+    starts=$(journalctl -t ai-geo-audit-worker "CONTAINER_ID_FULL=${mark%@*}" \
+      --since "@${mark#*@}" -o cat --no-pager | grep -c 'воркер: слушаю очередь')
+    if [ "$starts" -gt 0 ]; then back=$((back + 1)); fi
+  done
+  reads=$((reads + 1))
+  if [ "$back" = "$all" ] || [ "$reads" -ge 30 ]; then break; fi
+  sleep 1
+done
+zero=$([ "$all" -gt 0 ] && [ "$soft" = "$all" ] && echo все || echo "$soft из $all")
+once=$([ "$all" -gt 0 ] && [ "$said" = "$all" ] && echo все || echo "$said из $all")
+live=$([ "$all" -gt 0 ] && [ "$back" = "$all" ] && echo все || echo "$back из $all")
+echo "копии worker с кодом выхода 0 после мягкого перезапуска: $zero"
+echo "копии worker с одной записью «воркер: остановлен»: $once"
+echo "копии worker снова слушают очередь: $live"
+[ "$zero" = все ] && [ "$once" = все ] && [ "$live" = все ]
+)
+```
+
+```text id=observe-worker-exits code=0
+задач в работе: 0, ждут в очереди: 0
+копии worker с кодом выхода 0 после мягкого перезапуска: все
+копии worker с одной записью «воркер: остановлен»: все
+копии worker снова слушают очередь: все
+```
+
+Затем — и после зелёного, и после красного или обрыва — `python3 -I deploy/deploy.py verify`: он
+судит число копий и их здоровье и ловит копию, которая записала «слушаю очередь» и упала, и лежащую.
+
+Журнал копий worker за последние 2 ч. У каждой нынешней копии — по её Id — старт и звонок на старте
+без сбоя. Звонок идёт на каждый старт копии, а его задачу берёт любая слушающая копия, поэтому исход
+звонка на пустой очереди — «в очереди нет ждущих аудитов» — считается по всем копиям: таких строк не
+меньше, чем стартов за то же окно. Исход после недавнего старта пишется не сразу: журнал
+перечитывается раз в секунду, до 30 раз. Реестр упавших задач rq читает копия worker, без уборки:
+наблюдение в Redis не пишет.
+
+```sh id=observe-worker-journal
+all=0; started=0; missed=0
+for id in $(dc ps -q worker); do
+  log=$(journalctl -t ai-geo-audit-worker "CONTAINER_ID_FULL=$id" --since '2 hours ago' -o cat \
+    --no-pager)
+  all=$((all + 1))
+  if printf '%s\n' "$log" | grep -q 'воркер: слушаю очередь'; then started=$((started + 1)); fi
+  missed=$((missed + $(printf '%s\n' "$log" | grep -c 'воркер: звонок на старте не прошёл')))
+done
+reads=0
+while :; do
+  log=$(journalctl -t ai-geo-audit-worker --since '2 hours ago' -o cat --no-pager)
+  starts=$(printf '%s\n' "$log" | grep -c 'воркер: слушаю очередь')
+  idle=$(printf '%s\n' "$log" | grep -c 'задача аудита: в очереди нет ждущих аудитов')
+  reads=$((reads + 1))
+  if [ "$idle" -ge "$starts" ] || [ "$reads" -ge 30 ]; then break; fi
+  sleep 1
+done
+whole=$([ "$all" -gt 0 ] && [ "$started" = "$all" ] && echo все || echo "$started из $all")
+enough=$([ "$idle" -ge "$starts" ] && echo да || echo "нет — $idle при стартах $starts")
+echo "копии worker со стартом за 2 ч: $whole"
+echo "звонок на старте не прошёл: $missed"
+echo "исходов «в очереди нет ждущих аудитов» не меньше стартов: $enough"
+registry=$(dc exec -T worker python - <<'EOF'
+from redis import Redis
+from rq.registry import FailedJobRegistry
+
+from ai_geo_audit import config
+from ai_geo_audit.queue.contract import QUEUE_NAME
+
+url = config.storage.redis_url.get_secret_value()
+with Redis.from_url(url, socket_timeout=10) as client:
+    failed = FailedJobRegistry(QUEUE_NAME, connection=client).get_job_count(cleanup=False)
+print(f"упавших задач в реестре: {failed}")
+EOF
+)
+echo "$registry"
+[ "$whole" = все ] && [ "$missed" = 0 ] && [ "$enough" = да ] \
+  && [ "$registry" = "упавших задач в реестре: 0" ]
+```
+
+```text id=observe-worker-journal code=0
+копии worker со стартом за 2 ч: все
+звонок на старте не прошёл: 0
+исходов «в очереди нет ждущих аудитов» не меньше стартов: да
+упавших задач в реестре: 0
+```
+
 ## Наблюдение после выката — копии worker
 
 `up` пересоздаёт копии worker по очереди: каждой — сигнал остановки и до 90 с на мягкий выход.
-Старых контейнеров после `up` нет — код выхода копии дают события докера за окно выката, запись
-«воркер: остановлен» — её журнал в journald. Начало и конец окна — по строкам хода `up`, время
-UTC: у `docker events` — `ГГГГ-ММ-ДДTЧЧ:ММ:ССZ`, у `journalctl` — `ГГГГ-ММ-ДД ЧЧ:ММ:СС UTC`.
+Старых контейнеров после `up` нет — код выхода копии дают события докера, запись «воркер:
+остановлен» — её журнал в journald. События снимают не после `up`, а во время него: докер держит в
+памяти только последние 256 событий, и проверки здоровья копий вытесняют выходы за минуты. Команда —
+во втором сеансе, до `up`, без конца окна; файл — вне клона: лишний файл в клоне `verify` назовёт
+красным. У первого выката прежних копий нет — снимать нечего.
 
 ```sh
-docker events --since <начало> --until <конец> --filter event=die \
-  --filter label=com.docker.compose.project=ai-geo-audit \
-  --format '{{.Actor.Attributes.name}} {{.Actor.Attributes.exitCode}}' | grep '^ai-geo-audit-worker-'
+service='{{index .Actor.Attributes "com.docker.compose.service"}}'
+docker events --filter event=die --filter label=com.docker.compose.project=ai-geo-audit \
+  --format "$service {{.Actor.Attributes.exitCode}}" > ~/worker-exits.txt
+```
+
+После `up` — Ctrl-C во втором сеансе; затем коды копий и их записи. Начало и конец окна журнала — по
+строкам хода `up`, время UTC: `ГГГГ-ММ-ДД ЧЧ:ММ:СС UTC`.
+
+```sh
+grep '^worker ' ~/worker-exits.txt
 journalctl -t ai-geo-audit-worker --since '<начало>' --until '<конец>' -o cat --no-pager \
   | grep -c 'воркер: остановлен'
+rm ~/worker-exits.txt
 ```
 
 Ждём код 0 у каждой копии и столько же записей «воркер: остановлен», сколько было копий.

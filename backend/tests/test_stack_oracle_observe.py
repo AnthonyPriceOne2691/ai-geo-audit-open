@@ -293,7 +293,12 @@ def test_a213_worker_registry_reads_failed_jobs_without_cleanup(
     """Реестр упавших — очереди аудитов, адресом очереди из конфига, только чтение: уборка rq
     писала бы в Redis, подставной клиент её не знает."""
     client, urls = Registry(failed), list[str]()
-    monkeypatch.setattr(Redis, "from_url", lambda url, **_kw: urls.append(url) or client)
+
+    def connect(url: str, **_kw: object) -> Registry:
+        urls.append(url)
+        return client
+
+    monkeypatch.setattr(Redis, "from_url", connect)
     command = found("observe-worker-journal").command
     code = command.split("<<'EOF'\n", 1)[1].split("\nEOF\n", 1)[0]
     exec(compile(code, "observe-worker-journal", "exec"), {"__name__": "__main__"})

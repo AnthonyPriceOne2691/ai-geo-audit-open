@@ -2,7 +2,8 @@
 // A384: гейт слоёв TS — dependency-cruiser с конфигом корня на копиях `frontend/src`, как у гейта:
 // дерево ветки — без нарушений, модулей больше нуля; каждая копия — ненулевой код и ровно свои
 // правила (находка 1 второй проверяющей: цикл прятал правило темы, помощников тестов не держало
-// ничто, `severity: 'warn'` проходил молча).
+// ничто, `severity: 'warn'` проходил молча). Слой сеанса (Ч1.10а) — ниже страниц, выше API: копии с
+// двух его файлов, чтобы правило держало весь слой (L195).
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -83,6 +84,21 @@ const COPIES: [string, (src: string) => void, string[]][] = [
     'слой API берёт тему — F52',
     (src) => append(src, 'api/health.ts', "import '../theme/tokens';"),
     ['api-below-pages'],
+  ],
+  [
+    'экран входа берёт страницу заглушки — сеанс ниже страниц, цикла нет',
+    (src) => append(src, 'session/LoginPage.tsx', "import '../StubPage';"),
+    ['session-below-pages'],
+  ],
+  [
+    'провайдер сеанса берёт имя сервиса — правило держит весь слой, а не один файл',
+    (src) => append(src, 'session/SessionProvider.tsx', "import '../brand';"),
+    ['session-below-pages'],
+  ],
+  [
+    'клиент API берёт провайдер сеанса — копия спеки «Слои», она же цикл',
+    (src) => append(src, 'api/client.ts', "import '../session/SessionProvider';"),
+    ['api-below-pages', 'no-circular'],
   ],
 ];
 

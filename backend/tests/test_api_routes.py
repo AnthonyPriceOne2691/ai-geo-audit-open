@@ -9,23 +9,35 @@
 
 from __future__ import annotations
 
-import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import api_probes as probes
+import authtools
 import dbtools
-import httpx
+import passtools
 import pytest
+from authtools import hashes  # noqa: F401 -- фикстура по имени
 from fastapi import FastAPI
-from fastapi.routing import APIWebSocketRoute, iter_route_contexts
-from starlette.routing import BaseRoute, Mount, WebSocketRoute
+from fastapi.routing import APIWebSocketRoute
+from routetools import concrete, flatten, judge
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from starlette.routing import WebSocketRoute
 
+from ai_geo_audit.access.models import User
+from ai_geo_audit.access.passes import issue_pass
+from ai_geo_audit.access.rights import Role
+from ai_geo_audit.api import access
 from ai_geo_audit.api.app import create_app
 
 PASS = {"X-Access-Token": probes.PASS}
-PATH_PARAM = re.compile(r"\{[^}]+\}")
+Sent = Callable[[], Awaitable[dict[str, str]]]
+
+
+async def probe_pass() -> dict[str, str]:
+    """Тестовый пропуск подставной проверки — у приложений тестов."""
+    return PASS
 
 
 @dataclass
@@ -38,51 +50,10 @@ class Walk:
     paths: list[str] = field(default_factory=list)
 
 
-def flatten(
-    routes: Sequence[BaseRoute], prefix: str = ""
-) -> Iterator[tuple[str, BaseRoute, set[str]]]:
-    """Маршруты дерева с полным путём и методами; `Mount` раскрывается здесь. У маршрута вебсокета
-    из включённого роутера путь контекста пуст — тогда путь самого маршрута."""
-    for context in iter_route_contexts(routes):
-        route = context.original_route
-        if isinstance(route, Mount):
-            yield from flatten(route.routes, prefix + route.path)
-            continue
-        path = context.path or getattr(route, "path", "")
-        yield prefix + path, route, set(context.methods or ())
-
-
-def forbids_extra(response: httpx.Response) -> bool:
-    if response.status_code != 422:
-        return False
-    errors = response.json().get("errors", [])
-    return {"loc": ["body", "zz_unknown"], "type": "extra_forbidden"} in errors
-
-
-def judge(
-    where: str, response: httpx.Response, *, passed: bool, listed: bool, body: bool
-) -> list[str]:
-    """Находки по одному ответу."""
-    found = []
-    if response.status_code == 401 or "www-authenticate" in response.headers:
-        found.append(f"{where}: 401")
-    if response.status_code >= 500:
-        found.append(f"{where}: {response.status_code}")
-    refused = response.headers.get("x-access-refusal") == "signed-out"
-    if refused and passed:
-        found.append(f"{where}: 401 с пропуском")
-    elif refused and listed:
-        found.append(f"{where}: 401 без пропуска на открытом пути")
-    if not passed and not listed and not refused:
-        found.append(f"{where}: вне списка без пропуска — {response.status_code}, а не 403")
-    if body and passed and not refused and not forbids_extra(response):
-        found.append(f"{where}: тело без запрета лишних полей")
-    return found
-
-
-async def walk(app: FastAPI) -> Walk:
-    """Каждый метод каждого маршрута — без пропуска и с тестовым пропуском; параметры пути — `1`;
-    маршруту с телом — `{"zz_unknown": 1}`. Список открытых — у собранного приложения."""
+async def walk(app: FastAPI, sent: Sent = probe_pass) -> Walk:
+    """Каждый метод каждого маршрута — без пропуска и с тестовым пропуском, свежим к каждому
+    запросу; параметры пути — `1`; маршруту с телом — `{"zz_unknown": 1}`. Список открытых — у
+    собранного приложения."""
     listed = dict(getattr(app.state, "open_paths", {}))
     result = Walk()
     routes = list(flatten(app.routes))
@@ -95,7 +66,7 @@ async def walk(app: FastAPI) -> Walk:
             if isinstance(route, APIWebSocketRoute | WebSocketRoute):
                 result.findings.append(f"WEBSOCKET {path}: вебсокет мимо ворот")
                 continue
-            target = PATH_PARAM.sub("1", path)
+            target = concrete(path)
             body = getattr(route, "body_field", None) is not None
             for method in sorted(methods):
                 for passed in (False, True):
@@ -103,7 +74,7 @@ async def walk(app: FastAPI) -> Walk:
                     response = await http.request(
                         method,
                         target,
-                        headers=PASS if passed else {},
+                        headers=await sent() if passed else {},
                         json={"zz_unknown": 1} if body else None,
                     )
                     result.findings += judge(
@@ -119,25 +90,48 @@ async def walk(app: FastAPI) -> Walk:
     return result
 
 
+async def admin_pass(engine: AsyncEngine, admin_hash: str) -> Sent:
+    """Учётка Админа в тестовой базе фиксацией; пропуск — свежий к каждому запросу по счётчику
+    сеансов из базы: выход обхода гасит прежние."""
+    async with AsyncSession(engine, expire_on_commit=False) as session:
+        await session.execute(authtools.SETVAL)
+        admin = User(email="a@example.test", role=Role.admin, password_hash=admin_hash)
+        session.add(admin)
+        await session.commit()
+
+    async def fresh() -> dict[str, str]:
+        admin.session_epoch = await authtools.epoch_of(engine, admin)
+        return {"X-Access-Token": issue_pass(admin)}
+
+    return fresh
+
+
 async def test_a52_every_route_of_the_app_is_listed_or_gated(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    committed: AsyncEngine,
+    hashes: dict[str, str],  # noqa: F811 -- фикстура
 ) -> None:
-    """A52: обход по дереву `create_app()` с подставной проверкой пропуска, в `dev` и в `prod`;
-    список открытых — у собранного приложения: находок ноль — ни 401, ни `WWW-Authenticate`, ни
-    500, у каждой строки списка есть маршрут. В `dev` — 4 маршрута и 14 запросов (к `GET` у схемы
-    и консолей Starlette добавляет `HEAD`), в `prod` — 1 и 2 (проба 9)."""
+    """A52: обход по дереву `create_app()` с настоящей проверкой пропуска, в `dev` и в `prod`:
+    тестовый пропуск — `issue_pass` учётки Админа тестовой базы, свежий к каждому запросу (выход
+    гасит прежние); список открытых — у собранного приложения: находок ноль — ни 401, ни
+    `WWW-Authenticate`, ни 500, у каждой строки списка есть маршрут. В `dev` — 7 маршрутов и 20
+    запросов (к `GET` у схемы и консолей Starlette добавляет `HEAD`), в `prod` — 4 и 8 (проба 9);
+    часть «путь вне списка без пропуска — 403» идёт на маршрутах входа."""
     probes.use_database(monkeypatch, dbtools.own_url())
-    dev = await walk(create_app(visitor_for=probes.known_pass))
+    passtools.use_secret(monkeypatch, passtools.S)
+    fresh = await admin_pass(committed, hashes["P"])
+    dev = await walk(create_app(), fresh)
     probes.prod_settings(monkeypatch, tmp_path)
-    in_production = create_app(visitor_for=probes.known_pass)
+    in_production = create_app()
     probes.use_database(monkeypatch, dbtools.own_url())
-    prod = await walk(in_production)
+    prod = await walk(in_production, fresh)
     print(
         f"A52: dev — маршрутов {dev.routes}, запросов {dev.requests}; "
         f"prod — маршрутов {prod.routes}, запросов {prod.requests}"
     )
-    assert (dev.findings, dev.routes, dev.requests) == ([], 4, 14)
-    assert (prod.findings, prod.routes, prod.requests) == ([], 1, 2)
+    assert (dev.findings, dev.routes, dev.requests) == ([], 7, 20)
+    assert (prod.findings, prod.routes, prod.requests) == ([], 4, 8)
 
 
 DEFECTS = [
@@ -154,25 +148,37 @@ DEFECTS = [
 
 @pytest.mark.parametrize(("name", "defect"), DEFECTS, ids=[d[0] for d in DEFECTS])
 async def test_a52_each_defect_probe_is_named_exactly(
-    monkeypatch: pytest.MonkeyPatch, name: str, defect: str
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    defect: str,
+    committed: AsyncEngine,
+    hashes: dict[str, str],  # noqa: F811 -- фикстура
 ) -> None:
     """A52: приложения тестов с одним дефектом — `HTTPBearer()`, `OAuth2PasswordBearer`,
     `APIKeyHeader` на открытом пути (проба 5), маршрут бросает 401, тело без запрета лишних полей,
     строка списка без маршрута, маршрут вебсокета, ноль маршрутов: обход называет ровно свой
-    дефект, с методом и путём."""
+    дефект, с методом и путём. Проверка пропуска — настоящая, как у обхода `create_app()`: с
+    подставной продление и выход отвечали бы `signed-out` на пропуск, которого нет в базе."""
     probes.use_database(monkeypatch, dbtools.own_url())
-    found = (await walk(probes.defect_app(name))).findings
+    passtools.use_secret(monkeypatch, passtools.S)
+    fresh = await admin_pass(committed, hashes["P"])
+    found = (await walk(probes.defect_app(name, access.visitor_for), fresh)).findings
     assert found == [defect]
 
 
 async def test_a52_routes_without_defects_are_all_found_and_clean(
     monkeypatch: pytest.MonkeyPatch,
+    committed: AsyncEngine,
+    hashes: dict[str, str],  # noqa: F811 -- фикстура
 ) -> None:
     """A52: маршруты во включённом роутере, в роутере, включённом в роутер, внутри `Mount`, со
     скрытой схемой и с телом на базе схем запросов найдены все и без находок: без пропуска — 403
     `signed-out`, у маршрута с телом — 422 `extra_forbidden` на `["body", "zz_unknown"]`. Обход
-    по схеме API не увидел бы скрытого, по `app.routes` без раскрытия — включённого и вложенного."""
+    по схеме API не увидел бы скрытого, по `app.routes` без раскрытия — включённого и вложенного.
+    Проверка пропуска — настоящая, как у дефектов."""
     probes.use_database(monkeypatch, dbtools.own_url())
-    result = await walk(probes.clean_app())
+    passtools.use_secret(monkeypatch, passtools.S)
+    fresh = await admin_pass(committed, hashes["P"])
+    result = await walk(probes.clean_app(access.visitor_for), fresh)
     assert result.findings == []
     assert [path for path in probes.CLEAN_PATHS if path not in result.paths] == []

@@ -1,6 +1,7 @@
 // F31–F36 и половины F24, F28, F29 о заглушке: блок «Связь с сервером» на общем клиенте кэша —
 // состояние словами в области role="status", повтор только кнопкой, прежний ответ — пока едет новый.
-// Тексты блока — точными строками спеки: поиск подстроки дал бы ложный зелёный (F31).
+// Тексты блока — точными строками спеки: поиск подстроки дал бы ложный зелёный (F31). Блок — на
+// заглушке под провайдерами: `App` без пропуска рисует вход (Ч1.10а); F34 — `App` с пропуском.
 import { type QueryClient, useQueryClient } from '@tanstack/react-query';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -10,7 +11,9 @@ import { TIMEOUT_MS } from './api/client';
 import { App, AppProviders } from './App';
 import { StubPage } from './StubPage';
 import { reply, sample } from './test/contract';
+import { renderWithProviders } from './test/render';
 import { answer, json, requests } from './test/server';
+import { signIn } from './test/session';
 import { words } from './words';
 
 const ASKING = 'Спрашиваем сервер…';
@@ -59,7 +62,7 @@ describe('F31: состояние проверки связи — словами
   ])('F31: %s — до ответа «Спрашиваем сервер…», затем точный текст', async (_, make, text) => {
     const late = gate();
     answer('GET', '/api/health', late.reply);
-    render(<App />);
+    renderWithProviders(<StubPage />);
     expect(status()).toBe(ASKING);
     act(() => late.settle(make));
     await waitFor(() => expect(status()).toBe(text));
@@ -69,7 +72,7 @@ describe('F31: состояние проверки связи — словами
   it('F31: сервер молчит дольше предела — «не ответил» с числом предела', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     answer('GET', '/api/health', () => new Promise<Response>(() => undefined));
-    render(<App />);
+    renderWithProviders(<StubPage />);
     expect(status()).toBe(ASKING);
     await act(() => vi.advanceTimersByTimeAsync(TIMEOUT_MS));
     await waitFor(() => expect(status()).toBe(words.api.timeout(15)));
@@ -79,7 +82,7 @@ describe('F31: состояние проверки связи — словами
 describe('F32, F33, F35, F36: повтор только кнопкой, один на два нажатия, прежний ответ', () => {
   it('F32: 503, возврат во вкладку и сеть пропала и появилась — запрос один', async () => {
     answer('GET', '/api/health', reply(sample('unavailable')));
-    render(<App />);
+    renderWithProviders(<StubPage />);
     await waitFor(() => expect(status()).toBe(UNAVAILABLE));
     act(() => {
       window.dispatchEvent(new Event('visibilitychange'));
@@ -94,7 +97,7 @@ describe('F32, F33, F35, F36: повтор только кнопкой, один
 
   it('F33: два нажатия в одном такте — один новый запрос, пока ждём — кнопка в загрузке', async () => {
     answer('GET', '/api/health', reply(sample('health-ok')));
-    render(<App />);
+    renderWithProviders(<StubPage />);
     await waitFor(() => expect(status()).toBe(OK));
     const late = gate();
     answer('GET', '/api/health', late.reply);
@@ -112,7 +115,7 @@ describe('F32, F33, F35, F36: повтор только кнопкой, один
 
   it('F35: после offline проверка уходит и кончается «Ответа нет…»; пока ждём — в загрузке', async () => {
     answer('GET', '/api/health', reply(sample('health-ok')));
-    render(<App />);
+    renderWithProviders(<StubPage />);
     await waitFor(() => expect(status()).toBe(OK));
     act(() => {
       window.dispatchEvent(new Event('offline'));
@@ -128,7 +131,7 @@ describe('F32, F33, F35, F36: повтор только кнопкой, один
 
   it('F36: «Ответа нет…», затем повтор — прежний ответ на экране, кнопка в загрузке', async () => {
     answer('GET', '/api/health', dropped);
-    render(<App />);
+    renderWithProviders(<StubPage />);
     await waitFor(() => expect(status()).toBe(words.api.noResponse));
     const late = gate();
     answer('GET', '/api/health', late.reply);
@@ -143,12 +146,13 @@ describe('F32, F33, F35, F36: повтор только кнопкой, один
 describe('F34: клиент кэша — один на жизнь провайдеров', () => {
   it('F34: родитель отрисовал App заново — клиент кэша тот же, проверка не уходит снова', async () => {
     answer('GET', '/api/health', reply(sample('health-ok')));
+    signIn();
     const { rerender } = render(<App />);
     await waitFor(() => expect(status()).toBe(OK));
     rerender(<App />);
     await tick();
     expect(status()).toBe(OK);
-    expect(requests()).toHaveLength(1);
+    expect(requests('/api/health')).toHaveLength(1);
   });
 
   // Запрос второй раз не уходит и при клиенте, созданном в разметке: `useQuery` держит наблюдателя
@@ -178,7 +182,7 @@ describe('F24, F28, F29 на заглушке', () => {
   it('F24: detail с разметкой — текстом, элемента img в документе нет', async () => {
     const detail = '<img src=x onerror=alert(1)>';
     answer('GET', '/api/health', json(503, { detail, kind: 'unavailable', retry: true }));
-    render(<App />);
+    renderWithProviders(<StubPage />);
     await waitFor(() => expect(status()).toBe(detail));
     expect(document.querySelector('img')).toBeNull();
   });
@@ -211,7 +215,7 @@ describe('F24, F28, F29 на заглушке', () => {
           headers: { 'content-type': 'text/html' },
         }),
     );
-    render(<App />);
+    renderWithProviders(<StubPage />);
     await waitFor(() => expect(status()).toBe(words.api.notService));
     expect(screen.queryByText(OK)).toBeNull();
   });

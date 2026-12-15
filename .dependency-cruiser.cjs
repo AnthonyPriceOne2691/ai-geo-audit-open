@@ -48,6 +48,13 @@ module.exports = {
       to: { path: '^frontend/src/', pathNot: '^frontend/src/(sets/|api/|theme/|words\\.ts$)' },
     },
     {
+      name: 'audits-layer',
+      comment: 'экран аудитов не знает сеанса и страниц: берёт себя, API, тему и слова (A813)',
+      severity: 'error',
+      from: { path: '^frontend/src/audits/' },
+      to: { path: '^frontend/src/', pathNot: '^frontend/src/(audits/|api/|theme/|words\\.ts$)' },
+    },
+    {
       name: 'no-test-helpers-in-app',
       comment: 'код приложения не берёт помощников тестов из src/test/',
       severity: 'error',

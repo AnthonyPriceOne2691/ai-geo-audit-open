@@ -1,7 +1,8 @@
-// Договор списка аудитов (Ч3.12а1): типы ответа `GET /api/audits`, проверка его формы по полю и
-// путь запроса из разобранных значений. Незнакомое значение перечисления, число вне границ, время
-// не того вида — ответ не по договору: клиент назовёт его своими словами (вид `not-service`).
-// Лишнее поле не читается: сервер вправе прибавить поле раньше экрана (A800).
+// Договор списка аудитов (Ч3.12а1) и карточки (Ч3.12б2): типы ответов `GET /api/audits` и
+// `GET /api/audits/{id}`, проверка их формы по полю и путь запроса из разобранных значений.
+// Незнакомое значение перечисления, число вне границ, время не того вида — ответ не по договору:
+// клиент назовёт его своими словами (вид `not-service`). Лишнее поле не читается: сервер вправе
+// прибавить поле раньше экрана (A800).
 import { getJson } from './client';
 
 const STATUSES = ['queued', 'running', 'paused', 'review', 'done', 'cancelled', 'failed'] as const;
@@ -31,6 +32,25 @@ export interface AuditItem {
   after_hang: boolean;
   pause_reason: PauseReason | null;
   actions: AuditAction[];
+}
+
+export type LaunchRole = 'user' | 'manager' | 'admin';
+export type AiBots = 'served' | 'blocked';
+
+/** Карточка аудита: поля строки и параметры запуска; отметки специалиста `null` — «не отмечено». */
+export interface AuditCard extends AuditItem {
+  set: { id: number; name: string; version: number };
+  page_limit: number;
+  priority_pages: string[];
+  queries: string[];
+  competitors: string[];
+  ignore_robots: boolean;
+  sc_sitemap_submitted: boolean | null;
+  sc_video_indexed: boolean | null;
+  logs_ai_bots: AiBots | null;
+  launched_by: { role: LaunchRole; email: string | null } | null;
+  started_at: string | null;
+  reason: string | null;
 }
 
 /** Очередь целиком: предел одновременных, числа по статусам, граница отмены, выключатель. */
@@ -145,3 +165,35 @@ export function listPath({ view, page, limit }: ListQuery): string {
 /** Список аудитов: данные по договору или ошибка клиента словами; сигнал — от кэша запросов. */
 export const fetchAuditList = (query: ListQuery, signal: AbortSignal): Promise<AuditList> =>
   getJson(listPath(query), isAuditList, { signal });
+
+// Карточка — поля строки и свои; отметки специалиста — значения как в базе, `null` — «не
+// отмечено». Путь страницы — строкой как есть: раскодирует экран.
+const isCardOwn = shape({
+  set: shape({ id: whole(1), name: isString, version: whole(1) }),
+  page_limit: whole(1),
+  priority_pages: listOf(isString),
+  queries: listOf(isString),
+  competitors: listOf(isString),
+  ignore_robots: isBoolean,
+  sc_sitemap_submitted: orNull(isBoolean),
+  sc_video_indexed: orNull(isBoolean),
+  logs_ai_bots: orNull(oneOf(['served', 'blocked'] satisfies AiBots[])),
+  launched_by: orNull(
+    shape({
+      role: oneOf(['user', 'manager', 'admin'] satisfies LaunchRole[]),
+      email: orNull(isString),
+    }),
+  ),
+  started_at: orNull(isMoment),
+  reason: orNull(isString),
+});
+
+/** Ответ `GET /api/audits/{id}` по договору — или нет (A817). */
+export const isAuditCard = (body: unknown): body is AuditCard => isItem(body) && isCardOwn(body);
+
+/** Путь карточки аудита № `id`: номер — из проверенных данных, безопасное целое от 1. */
+export const cardPath = (id: number): string => `/api/audits/${String(id)}`;
+
+/** Карточка аудита: данные по договору или ошибка клиента словами; сигнал — от кэша запросов. */
+export const fetchAuditCard = (id: number, signal: AbortSignal): Promise<AuditCard> =>
+  getJson(cardPath(id), isAuditCard, { signal });

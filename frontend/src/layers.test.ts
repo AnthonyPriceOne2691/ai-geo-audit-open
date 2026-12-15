@@ -4,9 +4,10 @@
 // правила (находка 1 второй проверяющей: цикл прятал правило темы, помощников тестов не держало
 // ничто, `severity: 'warn'` проходил молча). Слой сеанса (Ч1.10а) — ниже страниц, выше API: копии с
 // двух его файлов, чтобы правило держало весь слой (L195). Экран справочника (Ч2.4, A1660) берёт
-// только себя, API, тему и слова: копии с трёх его файлов.
+// только себя, API, тему и слова: копии с трёх его файлов. Экран аудитов (A813) — ниже страниц и
+// сеанса: копия с вложенным модулем, чтобы правило держало весь каталог, а не верхний уровень.
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -133,6 +134,21 @@ const COPIES: [string, (src: string) => void, string[]][] = [
   ],
 ];
 
+const AUDITS_COPIES: [string, (src: string) => void][] = [
+  [
+    'вложенный модуль экрана аудитов берёт провайдер сеанса',
+    (src) => {
+      mkdirSync(join(src, 'audits', 'card'));
+      const probe = join(src, 'audits', 'card', 'probe.ts');
+      writeFileSync(probe, "import '../../session/SessionProvider';\n");
+    },
+  ],
+  [
+    'экран аудитов берёт страницу заглушки — не сеанс, цикла нет',
+    (src) => append(src, 'audits/QueuePage.tsx', "import '../StubPage';"),
+  ],
+];
+
 describe('слои фронта — dependency-cruiser', () => {
   it('A384: дерево ветки — нарушений нет, модулей больше нуля', () => {
     const { code, out } = cruise(() => undefined);
@@ -153,5 +169,21 @@ describe('слои фронта — dependency-cruiser', () => {
     const { code, out } = cruise(change);
     expect(code, out).not.toBe(0);
     expect(named(out), out).toEqual(rules);
+  });
+});
+
+describe('слой экрана аудитов — dependency-cruiser', () => {
+  it('A813: исходное дерево — код 0, модули src/audits/ правило видит', () => {
+    const { code, out } = cruise(() => undefined, 'json');
+    expect(code, out).toBe(0);
+    const modules = (JSON.parse(out) as { modules: { source: string }[] }).modules;
+    const audits = modules.filter((m) => m.source.startsWith('frontend/src/audits/'));
+    expect(audits.length).toBeGreaterThan(0);
+  });
+
+  it.each(AUDITS_COPIES)('A813: %s — код не 0, правило одно — audits-layer', (_, change) => {
+    const { code, out } = cruise(change);
+    expect(code, out).not.toBe(0);
+    expect(named(out), out).toEqual(['audits-layer']);
   });
 });

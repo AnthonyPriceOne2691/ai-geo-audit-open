@@ -1,0 +1,34 @@
+/* Поверхности темы (A816): тени карточки и бегунка переключателя, подпись переключателя под
+   курсором. Тень — токеном своей схемы: у Mantine тень бегунка в тёмной схеме прямо `none`, мимо
+   переменной, а у карточки тени нет. Подпись под курсором у Mantine — белый и чёрный библиотеки;
+   здесь — `ink`, как у выбранной. Каждое правило сильнее правила Mantine при любом порядке
+   файлов. */
+
+:root[data-mantine-color-scheme='light'] .card {
+  box-shadow: var(--audit-shadow-card-light);
+}
+
+:root[data-mantine-color-scheme='dark'] .card {
+  box-shadow: var(--audit-shadow-card-dark);
+}
+
+:root[data-mantine-color-scheme='light'] .indicator {
+  box-shadow: var(--audit-shadow-segment-light);
+}
+
+:root[data-mantine-color-scheme='dark'] .indicator {
+  box-shadow: var(--audit-shadow-segment-dark);
+}
+
+/* Мышь — под курсором, касание — пока палец на положении: так же, как у Mantine. */
+@media (hover: hover) {
+  .label:not([data-disabled], [data-active], [data-read-only]):hover {
+    color: var(--audit-ink);
+  }
+}
+
+@media (hover: none) {
+  .label:not([data-disabled], [data-active], [data-read-only]):active {
+    color: var(--audit-ink);
+  }
+}

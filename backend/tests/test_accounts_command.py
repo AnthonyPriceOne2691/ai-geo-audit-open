@@ -29,10 +29,13 @@ from test_alerts_commands import process_env, run
 from test_startup_checks import LONG, db, prod, queue
 
 from ai_geo_audit import alerts, config
-from ai_geo_audit.access import accounts
+from ai_geo_audit.access import accounts, attempts, login
 from ai_geo_audit.access.passwords import verify_password
+from ai_geo_audit.access.refusals import LoginRefused, TooManyAttempts
 from ai_geo_audit.accounts import __main__ as command
 from ai_geo_audit.config import startup_checks as sc
+from ai_geo_audit.config.login import LoginSettings
+from ai_geo_audit.storage import build_engine
 
 password_hash = passtools.password_hash
 MP, Cap, Log = pytest.MonkeyPatch, pytest.CaptureFixture[str], pytest.LogCaptureFixture
@@ -440,3 +443,74 @@ def test_a_cleanup_failure_after_a_refusal_keeps_the_refusal(
         patch.setattr(AsyncEngine, "dispose", failed_cleanup)
         got = cli(*ADD_A)
     assert (got, errors(caplog)) == ((4, "", TAKEN + NL), [CLEANUP_REFUSED])
+
+
+#: Окно попыток Ч1.8б — умолчания спеки; адреса из документации (RFC 5737).
+LIMITS = LoginSettings(attempts_limit=10, window_seconds=60)
+AD1, AD2, U = "203.0.113.7", "198.51.100.2", "u@example.test"
+WINDOW_LEFT = "окно попыток входа не снято, Redis не ответил — окно попыток сойдёт само"
+
+
+async def _signed_in(redis: str, email: str, password: str, address: str) -> str:
+    engine, client = build_engine("test", url=dbtools.own_url()), attempts.redis_client(redis)
+    try:
+        now = datetime.now(UTC)
+        await login.login(engine, client, email, password, address, now=now, limits=LIMITS)
+    except TooManyAttempts:
+        return "предел"
+    except LoginRefused:
+        return "отказ"
+    finally:
+        await client.aclose()
+        await engine.dispose()
+    return "вход"
+
+
+def signed_in(redis: str, email: str, password: str, address: str) -> str:
+    """Попытка входа своим движком и клиентом вне цикла команды: «вход», «отказ» или «предел»."""
+    return asyncio.run(_signed_in(redis, email, password, address))
+
+
+def test_a637_a_reset_clears_the_email_window(
+    cli: Run, monkeypatch: MP, redis_url: str, password_hash: str
+) -> None:
+    """A637: 10 неудач по `u` с `Ад1` — окно почты полно; `user-reset u` — неудачи подряд 0;
+    `login(u, T2, Ад2)` — вход удачен: ключ почты снят."""
+    fetch(SEED, U, password_hash, "user")
+    assert [signed_in(redis_url, U, "неверный", AD1) for _ in range(10)] == ["отказ"] * 10
+    assert signed_in(redis_url, U, "неверный", AD2) == "предел"
+    drawing(monkeypatch, T2)
+    assert cli("user-reset", U) == (0, printed(RESET, 42, "user", T2), "")
+    assert fetch("SELECT failed_in_row FROM users") == [(0,)]
+    assert signed_in(redis_url, U, T2, AD2) == "вход"
+
+
+def test_a_reset_by_a_variant_of_the_email_clears_its_window(
+    cli: Run, monkeypatch: MP, redis_url: str, password_hash: str
+) -> None:
+    """Без номера (правило почты Ч1.8): 10 неудач по `u` с `Ад1` — окно почты полно;
+    `user-reset " U@EXAMPLE.TEST "` — та же учётка, окно `u` снято: `login(u, T2, Ад2)` — вход."""
+    fetch(SEED, U, password_hash, "user")
+    assert [signed_in(redis_url, U, "неверный", AD1) for _ in range(10)] == ["отказ"] * 10
+    drawing(monkeypatch, T2)
+    assert cli("user-reset", " U@EXAMPLE.TEST ") == (0, printed(RESET, 42, "user", T2), "")
+    assert signed_in(redis_url, U, T2, AD2) == "вход"
+
+
+def test_a637_without_redis_the_reset_is_done_and_the_window_is_left(
+    cli: Run, password_hash: str
+) -> None:
+    """A637, второй случай: Redis недоступен; `user-reset u` подпроцессом `python -m` — новый
+    пароль напечатан, код 0, неудачи подряд — 0; в потоке ошибок — «окно попыток сойдёт само»."""
+    fetch(SEED, U, password_hash, "user")
+    fetch("UPDATE users SET failed_in_row = 10")
+    closed = redis_fakes.url(redis_fakes.closed_port())
+    env = process_env(DATABASE_URL=dbtools.own_url(), REDIS_URL=closed)
+    ran = run(["-m", MODULE, "user-reset", U], env)
+    head = f"{RESET}: user:42, роль user{NL}разовый пароль: "
+    assert (ran.returncode, ran.stdout.startswith(head), ran.stderr.splitlines()) == (
+        0,
+        True,
+        [WINDOW_LEFT],
+    )
+    assert fetch("SELECT failed_in_row FROM users") == [(0,)]

@@ -348,6 +348,17 @@ async def test_the_reset_entry_tells_before_and_after(
     assert await details(session) == [{"before": before, "after": after}]
 
 
+async def test_a_reset_zeroes_the_failures_in_a_row_in_its_transaction(
+    session: AsyncSession, password_hash: str
+) -> None:
+    """Без номера (Ч1.8б, A637): учётка закрыта сотней неудач подряд; сброс — неудачи подряд 0 в
+    сессии сброса, до её фиксации: открыта тем же действием, что выдало новый пароль."""
+    u = await existing(session, password_hash, "u@example.test", failed_in_row=100)
+    await accounts.reset_password(session, "u@example.test", now=NOW, author=journal.CONSOLE)
+    query = select(User.failed_in_row).where(User.id == u.id)
+    assert await session.scalar(query) == 0
+
+
 async def test_a_reset_finds_the_account_by_its_raw_email(
     session: AsyncSession, password_hash: str
 ) -> None:

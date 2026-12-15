@@ -12,7 +12,7 @@
 - **kind:** bugfix
 - **repro_test:** backend/tests/test_mutation_recheck.py::test_a1808_py_recheck_runs_the_runner_not_mutmut_run
 - **diagnosis:** active/diagnosis.md
-- **phase:** verify
+- **phase:** handoff
   <!-- Открыта 2026-12-15: ветка `ci-recheck-per-mutant` от вершины «Суда самопроверки» ff967a9;
        сдача — поверх main f87a5cb, одним запросом с «Судом». -->
 - **builder:** agent:front3-session
@@ -35,6 +35,6 @@
 - **baseline_growth_waiver:** no
 - **observability:** 1
 - **observe_signal:** шаги «Mutation testing» долей Python в CI на main после слияния: самопроверка укладывается в 240 с; «не подтвердила» и «не доказала ничего» называют порчу и статус
-- **observe_until:** неделя после слияния — дату ставит сдача
+- **observe_until:** 2026-12-23 — неделя после слияния
 - **circuit_breakers:** max_loc_diff=6000 max_files_touched=60 max_runtime_paths=3 reason=новый режим: поставка — функция by=human:owner (подпись 14.12)
 - **waivers:** none

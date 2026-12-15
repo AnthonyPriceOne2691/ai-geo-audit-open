@@ -221,15 +221,25 @@ def recheck(
     return done.returncode, [(a, b) for a, b in pairs], [(a, b) for a, b in runs], out
 
 
+def with_tests(where: Path, body: str) -> Path:
+    """Дерево со своим файлом тестов вместо общего: в шапке — порченая функция и метка `ONCE`."""
+    head = "import gc\nimport os\nimport socket\nfrom pathlib import Path\n\nimport pytest\n\n"
+    head += "import pkg\nfrom pkg.calc import x_add\n\nFLAG = []\n"
+    head += 'ONCE = Path(os.environ["RUN_LOG"] + ".once")\n'
+    (where / "mutants" / "tests" / "test_calc.py").write_text(head + body, encoding="utf-8")
+    return where
+
+
 def read(path: Path) -> str:
     return path.read_text(encoding="utf-8") if path.is_file() else ""
 
 
 def test_a1800_killed_mutant_with_a_clean_guard_is_killed(tmp_path: Path) -> None:
-    """A1800: порча роняет тест, тот же тест без порчи проходит — `killed`, код 0."""
+    """A1800: порча роняет тест, тот же тест без порчи проходит, повтор порчи роняет его снова —
+    `killed`, код 0."""
     code, seen, runs, out = recheck(tree(tmp_path, {FN: [("test_add", 0.01)]}), KILLED)
     assert (code, seen) == (0, [("killed", KILLED)]), out
-    assert runs[-2:] == [("test_add", KILLED), ("test_add", "")], out
+    assert runs[-3:] == [("test_add", KILLED), ("test_add", ""), ("test_add", KILLED)], out
 
 
 def test_a1801_living_mutant_is_survived(tmp_path: Path) -> None:
@@ -289,11 +299,11 @@ def test_a1806_child_runs_under_the_cpu_limit_of_mutmut(tmp_path: Path) -> None:
 
 def test_a1807_fast_tests_first_and_the_guard_reruns_the_same_order(tmp_path: Path) -> None:
     """A1807: тесты функции — быстрые первыми; `-x` останавливает на первом упавшем; страж чистоты
-    гонит тот же порядок до него без порчи."""
+    и повтор порчи гонят тот же порядок до него."""
     stats = {FN: [("test_slow", 0.5), ("test_add", 0.01)]}
     code, seen, runs, out = recheck(tree(tmp_path, stats), KILLED)
     assert (code, seen) == (0, [("killed", KILLED)]), out
-    assert runs[1:] == [("test_add", KILLED), ("test_add", "")], out
+    assert runs[1:] == [("test_add", KILLED), ("test_add", ""), ("test_add", KILLED)], out
 
 
 def test_a1807_failure_in_fixture_setup_is_judged_by_the_guard(tmp_path: Path) -> None:
@@ -312,6 +322,118 @@ def test_a1807_failure_left_by_a_neighbour_is_not_a_kill(tmp_path: Path) -> None
     ], out
 
 
+def test_code_1_without_a_named_test_is_not_a_kill(tmp_path: Path) -> None:
+    """К3: процесс ребёнка кончился кодом 1, а упавшего теста отчёт не назвал — не `killed`."""
+    where = tree(tmp_path, {FN: [("test_add", 0.01)]})
+    calc = where / "mutants" / "src" / "pkg" / "calc.py"
+    calc.write_text(
+        CALC.replace("        return a + 2\n", "        os._exit(1)\n"), encoding="utf-8"
+    )
+    code, seen, _, out = recheck(where, KILLED)
+    said = [status.startswith("код 1 без упавшего теста") for status, _ in seen]
+    assert (code, said) == (0, [True]), out
+
+
+#: Фикстура модуля с `params`: pytest группирует тесты по параметру, и порядок — не порядок доводов.
+REORDERED = """
+
+@pytest.fixture(scope="module", params=[0, 1])
+def wide(request):
+    return request.param
+
+
+def test_a(wide):
+    x_add(1)
+    if wide == 1:
+        FLAG.append(1)
+
+
+def test_b(wide):
+    x_add(1)
+    if wide == 0:
+        assert not FLAG
+
+
+def test_c(wide):
+    x_add(1)
+    assert wide == 1 or not FLAG
+"""
+
+
+def test_guard_reruns_what_pytest_ran_not_the_arguments(tmp_path: Path) -> None:
+    """К4: pytest переставил тесты, и падение оставил сосед, стоявший в доводах позже, — страж гонит
+    порядок, в каком тесты шли: живая порча — не `killed`."""
+    order = [("test_b[1]", 0.01), ("test_c[0]", 0.02), ("test_a[1]", 0.03), ("test_b[0]", 0.04)]
+    code, seen, _, out = recheck(with_tests(tree(tmp_path, {FN: order}), REORDERED), ALIVE)
+    assert (code, [status.startswith("страж чистоты") for status, _ in seen]) == (0, [True]), out
+
+
+SKIPPED_LATER = """
+
+def test_s():
+    if os.environ["MUTANT_UNDER_TEST"] == "fail":
+        x_add(1)
+    if ONCE.exists():
+        pytest.skip("ресурс занят")
+    ONCE.write_text("1")
+    assert x_add(1) == 3
+"""
+
+
+def test_killer_skipped_by_the_guard_is_not_a_kill(tmp_path: Path) -> None:
+    """К4: убивший тест у стража пропущен — pytest отвечает 0, но тест не прошёл: не `killed`."""
+    where = with_tests(tree(tmp_path, {FN: [("test_s", 0.01)]}), SKIPPED_LATER)
+    code, seen, _, out = recheck(where, ALIVE)
+    assert (code, [status.startswith("страж чистоты") for status, _ in seen]) == (0, [True]), out
+
+
+ONE_OFF = """
+
+@pytest.fixture
+def resource():
+    x_add(1)
+    if not ONCE.exists():
+        ONCE.write_text("1")
+        raise ConnectionError("разовый сбой фикстуры")
+
+
+def test_f(resource):
+    assert x_add(1) == 2
+"""
+
+
+def test_one_off_failure_is_not_a_kill(tmp_path: Path) -> None:
+    """К4: фикстура упала один раз, страж прошёл, повтор порчи тоже — не `killed`."""
+    where = with_tests(tree(tmp_path, {FN: [("test_f", 0.01)]}), ONE_OFF)
+    code, seen, _, out = recheck(where, ALIVE)
+    assert (code, [status.startswith("повтор порчи") for status, _ in seen]) == (0, [True]), out
+
+
+PARENT_GARBAGE = """
+
+def test_g():
+    if os.environ["MUTANT_UNDER_TEST"] == "fail":
+        box = [socket.socket()]
+        box.append(box)
+        pkg.KEEP = box
+        x_add(1)
+    pkg.__dict__.pop("KEEP", None)
+    gc.collect()
+    assert x_add(1) == 2
+"""
+
+
+def test_parent_garbage_is_not_collected_by_the_child(tmp_path: Path) -> None:
+    """К2: родитель замораживает кучу до порч, как `ForkRunner.startup` mutmut: его брошенный сокет
+    под `filterwarnings = error` тест ребёнка не роняет, живая порча — `survived`."""
+    where = with_tests(tree(tmp_path, {FN: [("test_g", 0.01)]}), PARENT_GARBAGE)
+    config = '[tool.pytest.ini_options]\nasyncio_default_fixture_loop_scope = "function"\n'
+    config += 'filterwarnings = ["error"]\n'
+    (where / "mutants" / "pyproject.toml").write_text(config, encoding="utf-8")
+    code, seen, _, out = recheck(where, ALIVE)
+    assert (code, seen) == (0, [("survived", ALIVE)]), out
+
+
 def test_code_run_at_import_is_loaded_without_a_mutant(tmp_path: Path) -> None:
     """К5, К6: функцию выборки зовёт импорт модуля, как `audit = AuditSettings()` конфига. Первая
     сессия родителя — сбор тестов без порчи, как у mutmut: `fail` роняет тест, а не импорт."""
@@ -320,7 +442,7 @@ def test_code_run_at_import_is_loaded_without_a_mutant(tmp_path: Path) -> None:
         module.write("\n\nREADY = x_add(1)\n")
     code, seen, runs, out = recheck(where, KILLED)
     assert (code, seen) == (0, [("killed", KILLED)]), out
-    assert [mutant for _, mutant in runs] == ["fail", KILLED, ""], out
+    assert [mutant for _, mutant in runs] == ["fail", KILLED, "", KILLED], out
 
 
 def test_failed_collection_is_not_an_empty_choice(tmp_path: Path) -> None:
@@ -433,7 +555,8 @@ def test_a1809_one_template_in_the_parent_and_a_copy_per_session(
         assert seen[0][0] != "killed", seen
         assert read(run / "failed" / f"{KILLED}.txt").startswith("копия базы не создана"), out
     else:
-        assert sessions == [*mine, (False, KILLED), (False, ""), (False, ALIVE)], rows
+        judged = [(False, KILLED), (False, ""), (False, KILLED), (False, ALIVE)]
+        assert sessions == [*mine, *judged], rows
         assert seen == [("killed", KILLED), ("survived", ALIVE)], out
     drops = [label for _, event, label in rows if event == "drop"]
     assert drops == [label for _, label in sessions if not broken or label != broken], rows

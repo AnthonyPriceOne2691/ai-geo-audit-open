@@ -1,0 +1,13 @@
+# Замер книги отчёта у предела размера (Ч5.6б): второй `-f` — только в команде шага оракула
+# `scripts/stack_oracle_book.py`. Тот же образ, окружение, сеть и права, что у worker, и предел
+# памяти его копии: число шаг берёт из боевого наложения. Подкачки нет — она спрятала бы пик.
+services:
+  book:
+    extends:
+      file: docker-compose.yml
+      service: worker
+    command: ["python", "/oracle_book/oracle_book.py"]
+    mem_limit: ${BOOK_MEM_LIMIT:?предел копии worker}
+    memswap_limit: ${BOOK_MEM_LIMIT:?предел копии worker}
+    volumes:
+      - ./scripts/oracle_book:/oracle_book:ro

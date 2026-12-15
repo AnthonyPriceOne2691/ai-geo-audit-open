@@ -112,6 +112,8 @@ WORDS: Final = {
     AuditStatus.CANCELLED: "отменён",
     AuditStatus.FAILED: "остановлен сбоем",
 }
+#: Режимы словами — то же одно место: паспорт файла отчёта (Ч5.6б) и экран.
+MODE_WORDS: Final = {AuditMode.URGENT: "срочный", AuditMode.ECONOMY: "экономный"}
 #: Условие индекса «такого же» — из `ACTIVE`, по его порядку.
 ACTIVE_WHERE: Final = "status IN ({})".format(", ".join(f"'{status}'" for status in ACTIVE))
 #: Колонки паузы — только у «на паузе»; пауза человека — с учёткой и ролью (Ч3.5а).

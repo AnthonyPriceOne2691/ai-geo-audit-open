@@ -29,6 +29,7 @@ from urllib.parse import quote
 
 from oracle_guard import LockBusyError, copy_lock, guarded, say, stack_name, start_cleanup
 from stack_oracle_audits import AUDIT_STEPS
+from stack_oracle_book import WORKER_AND_BOOK_STEPS
 from stack_oracle_compose import APP_UID, BREAKING_STEPS, STACK_STEPS, StepError, write_master_key
 from stack_oracle_compose import cleanup as stack_cleanup
 from stack_oracle_deploy import DEPLOY_STEPS
@@ -42,7 +43,6 @@ from stack_oracle_search import FINAL_SEARCH, LIVE_SEARCH
 from stack_oracle_start import START_STEPS
 from stack_oracle_stop import STOP_STEPS
 from stack_oracle_web import WEB_BUILD_STEPS, WEB_STACK_STEPS
-from stack_oracle_worker import WORKER_STEPS
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCKERFILE = "deploy/backend/Dockerfile"
@@ -385,7 +385,7 @@ STEPS: list[tuple[str, str, Callable[[Run], str], bool]] = [
     *STOP_STEPS,
     *ROLE_STEPS,
     *START_STEPS,
-    *WORKER_STEPS,
+    *WORKER_AND_BOOK_STEPS,
     *AUDIT_STEPS,
     *LIVE_SEARCH,
     *BREAKING_STEPS,

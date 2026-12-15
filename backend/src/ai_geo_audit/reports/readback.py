@@ -1,14 +1,16 @@
 """Проверка собранного (Ч5.6а): книга читается обратно своим чтением архива, без структур писателя.
 
-Сперва имена частей архива. Листы — по `workbook.xml` и его связям, текст ячейки — с адресом `r`;
-текст листа вне ячеек и значения атрибутов всех его элементов, ячеек тоже, — пачкой, место — часть;
-прочие части — текст и значения атрибутов (имена листов — атрибуты `workbook.xml`). Разбор —
-`xml.parsers.expat` потоком: объявление DTD — «файл не читается», сущностей он не раскрывает. Текст
+Сперва имена частей архива, затем их состав: ровно те, что объявлены в `[Content_Types].xml`, по
+одному разу и только видов, что пишет писатель, — иначе «файл не читается». Листы — по
+`workbook.xml` и его связям, текст ячейки — с адресом `r`; текст листа вне ячеек и значения
+атрибутов всех его элементов, ячеек тоже, — пачкой, место — часть; прочие части — текст и значения
+атрибутов (имена листов — атрибуты `workbook.xml`). Разбор — `xml.parsers.expat` потоком: объявление
+DTD, комментарий и инструкция обработки — «файл не читается», сущностей он не раскрывает. Текст
 судится как записан и как его покажет таблица — коды знаков `_xHHHH_` раскрыты (ECMA-376,
-ST_Xstring); формы адреса — проценты, `+` как пробел, домен в обоих видах — судит стоп-лист.
-Причина — первая найденная, в листе ячейка раньше части, без текста ячейки и записи; место — через
-тире: экран ставит причину за «Файл не выпущен:». Место с записью — имя листа или адрес — не
-печатается: причина называет часть; имя части с записью — «имя части архива».
+ST_Xstring); формы адреса — проценты, `+` как пробел, домен в обоих видах — судит стоп-лист. Причина
+— первая найденная, в листе ячейка раньше части, без текста ячейки и записи; место — через тире:
+экран ставит причину за «Файл не выпущен:». Место с записью — имя листа или адрес — не печатается:
+причина называет часть; имя части с записью — «имя части архива».
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ import io
 import posixpath
 import re
 import zipfile
+import zlib
 from dataclasses import dataclass
 from typing import IO, Final
 from xml.parsers import expat
@@ -30,13 +33,37 @@ _SHEET: Final = "http://schemas.openxmlformats.org/spreadsheetml/2006/main sheet
 _CELL: Final = "http://schemas.openxmlformats.org/spreadsheetml/2006/main c"
 _REL_ID: Final = "http://schemas.openxmlformats.org/officeDocument/2006/relationships id"
 _RELATION: Final = "http://schemas.openxmlformats.org/package/2006/relationships Relationship"
+_OVERRIDE: Final = "http://schemas.openxmlformats.org/package/2006/content-types Override"
+_TYPES: Final = "[Content_Types].xml"
+#: Части без своего объявления: сами типы и две связи — их вид задан расширением `rels`.
+_UNDECLARED: Final = frozenset((_TYPES, "_rels/.rels", "xl/_rels/workbook.xml.rels"))
+#: Виды частей книги по «Виду файла»: макросов, внешних связей, рисунков и гиперссылок нет.
+_KINDS: Final = frozenset(
+    (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml",
+        "application/vnd.openxmlformats-officedocument.extended-properties+xml",
+        "application/vnd.openxmlformats-package.core-properties+xml",
+    )
+)
 _XSTRING: Final = re.compile("_x([0-9A-Fa-f]{4})_")
 #: Сколько кусков пачки вне ячеек копится до суда: суд по одному — в разы дольше на большом листе.
 _BATCH: Final = 4096
 
 
-class _DoctypeError(ValueError):
-    """Объявление DTD в части книги: свой писатель его не пишет."""
+class _ForeignError(ValueError):
+    """В книге то, чего писатель не пишет: DTD, комментарий, инструкция обработки, чужая часть."""
+
+
+#: Сбои чтения, при которых книга — «файл не читается»; их же ловит сверка чисел Ч5.6б.
+UNREADABLE_ERRORS: Final = (
+    zipfile.BadZipFile,
+    zlib.error,
+    expat.ExpatError,
+    _ForeignError,
+    KeyError,
+)
 
 
 def place(sheet: str, ref: str) -> str:
@@ -56,7 +83,7 @@ def inspect(body: bytes, stoplist: StopList) -> Verdict:
     try:
         with zipfile.ZipFile(io.BytesIO(body)) as book:
             reason = _first_found(book, stoplist)
-    except (zipfile.BadZipFile, expat.ExpatError, _DoctypeError, KeyError):
+    except UNREADABLE_ERRORS:
         return Verdict(ok=False, reason=UNREADABLE)
     return Verdict(ok=reason is None, reason=reason)
 
@@ -64,7 +91,8 @@ def inspect(body: bytes, stoplist: StopList) -> Verdict:
 def _first_found(book: zipfile.ZipFile, stoplist: StopList) -> str | None:
     if _found("\n".join(book.namelist()), stoplist):
         return NAMED
-    listed = _sheets(book)
+    _refuse_foreign_parts(book)
+    listed = sheet_parts(book)
     for part, name in listed.items():
         with book.open(part) as stream:
             ref, outside = _sheet_found(stream, stoplist)
@@ -80,7 +108,20 @@ def _first_found(book: zipfile.ZipFile, stoplist: StopList) -> str | None:
     return None
 
 
-def _sheets(book: zipfile.ZipFile) -> dict[str, str]:
+def _refuse_foreign_parts(book: zipfile.ZipFile) -> None:
+    """Состав архива — не тот, что объявлен, имя дважды или вид части чужой: отказ."""
+    with book.open(_TYPES) as stream:
+        declared = {
+            part.get("PartName", "").removeprefix("/"): part.get("ContentType")
+            for part in _elements(stream, _OVERRIDE)
+        }
+    if sorted(book.namelist()) != sorted(_UNDECLARED | declared.keys()):
+        raise _ForeignError(UNREADABLE)
+    if not _KINDS.issuperset(declared.values()):
+        raise _ForeignError(UNREADABLE)
+
+
+def sheet_parts(book: zipfile.ZipFile) -> dict[str, str]:
     """Часть листа → имя листа, в порядке книги."""
     with book.open("xl/_rels/workbook.xml.rels") as stream:
         rels = _elements(stream, _RELATION)
@@ -98,14 +139,18 @@ def _found(text: str, stoplist: StopList) -> bool:
     return stoplist.found(text) or (shown != text and stoplist.found(shown))
 
 
-def _parser() -> expat.XMLParserType:
-    parser = expat.ParserCreate(namespace_separator=" ")
-    parser.StartDoctypeDeclHandler = _refuse_doctype
-    return parser
+def parser() -> expat.XMLParserType:
+    """Разбор части книги потоком: имена с пространством через пробел; DTD, комментарий и
+    инструкция обработки — отказ."""
+    reader = expat.ParserCreate(namespace_separator=" ")
+    reader.StartDoctypeDeclHandler = _refuse
+    reader.CommentHandler = _refuse
+    reader.ProcessingInstructionHandler = _refuse
+    return reader
 
 
-def _refuse_doctype(*_: object) -> None:
-    raise _DoctypeError(UNREADABLE)
+def _refuse(*_: object) -> None:
+    raise _ForeignError(UNREADABLE)
 
 
 def _elements(stream: IO[bytes], tag: str) -> list[dict[str, str]]:
@@ -116,20 +161,20 @@ def _elements(stream: IO[bytes], tag: str) -> list[dict[str, str]]:
         if name == tag:
             found.append(attrs)
 
-    parser = _parser()
-    parser.StartElementHandler = start
-    parser.ParseFile(stream)
+    reader = parser()
+    reader.StartElementHandler = start
+    reader.ParseFile(stream)
     return found
 
 
 def _sheet_found(stream: IO[bytes], stoplist: StopList) -> tuple[str | None, bool]:
     """Адрес первой ячейки листа с записью и запись вне текста ячеек; лист читается потоком."""
     sheet = _Sheet(stoplist)
-    parser = _parser()
-    parser.StartElementHandler = sheet.start
-    parser.EndElementHandler = sheet.end
-    parser.CharacterDataHandler = sheet.chars
-    parser.ParseFile(stream)
+    reader = parser()
+    reader.StartElementHandler = sheet.start
+    reader.EndElementHandler = sheet.end
+    reader.CharacterDataHandler = sheet.chars
+    reader.ParseFile(stream)
     sheet.judge()
     return sheet.found, sheet.beyond
 
@@ -209,9 +254,9 @@ def _part_found(stream: IO[bytes], stoplist: StopList) -> bool:
         flush()
         found = found or any(_found(value, stoplist) for value in attrs.values())
 
-    parser = _parser()
-    parser.StartElementHandler = start
-    parser.EndElementHandler = lambda _: flush()
-    parser.CharacterDataHandler = text.append
-    parser.ParseFile(stream)
+    reader = parser()
+    reader.StartElementHandler = start
+    reader.EndElementHandler = lambda _: flush()
+    reader.CharacterDataHandler = text.append
+    reader.ParseFile(stream)
     return found

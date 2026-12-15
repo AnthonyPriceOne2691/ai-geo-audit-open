@@ -14,6 +14,7 @@ import ai_geo_audit.audits.models  # таблица аудитов в общих
 import ai_geo_audit.audits.transitions  # журнал смен статуса в общих метаданных
 import ai_geo_audit.checks.models  # таблицы итогов проверок в общих метаданных
 import ai_geo_audit.reference.models  # таблицы справочника в общих метаданных
+import ai_geo_audit.reports.models  # таблица версий файлов отчёта в общих метаданных
 import ai_geo_audit.sets.models  # таблицы наборов в общих метаданных
 import ai_geo_audit.settings.models  # noqa: F401 -- таблицы ключей и настроек в общих метаданных
 from ai_geo_audit.storage import models

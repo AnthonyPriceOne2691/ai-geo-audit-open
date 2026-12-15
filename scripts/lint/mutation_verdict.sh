@@ -175,7 +175,7 @@ printf 'mutation: убито %d из %d (%d%%), выжило %d\n' "$killed" "$t
 # Адаптация (adapted.json; находка 2026-12-15 — починка дефекта канона): выборку гонит не
 # `mutmut run <имена>`, а `scripts/mutation_recheck.py` — по одной порче, как ребёнок mutmut.
 # mutmut 3.8.1 перед порчами безусловно гоняет чистый прогон объединения их тестов, и
-# самопроверка доли Python в предел джобы не влезала.
+# самопроверка доли Python в свой предел (RECHECK_SEC) не влезала.
 py_recheck() {
   local sample rc m py seen verdicts
   local -a names=()

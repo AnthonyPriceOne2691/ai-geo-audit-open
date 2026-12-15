@@ -9,7 +9,9 @@
 ожидания и замок `REFERENCE`, как у миграций (`env.py`); активная читается после замка (decisions,
 проба 2). Фиксация — явная, в своей ветке: сбой до неё — «справочник не тронут», на ней — «запись
 могла пройти» (decisions, проба 4). Крючок `after` (Ч2.3) — после записи до фиксации: журнал и
-предел правок пишутся в той же транзакции, номер новой редакции — из записи.
+предел правок пишутся в той же транзакции, номер новой редакции — из записи. Предел ожидания
+действует на всю транзакцию: код 55P03 на любом её запросе — и на замке строки учётки в крючке —
+тот же отказ «занято», что у замка `REFERENCE`, как у записи наборов.
 
 Отказы, которые маршрут Ч2.3 переводит по классу, а не по тексту, — подклассы `FileRefusedError`:
 «устарело» — `StaleRevisionError`, «занято» — `ReferenceBusyError`, «не загружен» у правки —
@@ -249,10 +251,11 @@ async def write_revision(
 ) -> Written:
     """Запись редакции одной транзакцией в сессии вызывающего — до вызова в ней не пишут: замок,
     активная после него, решение `decide`, запись, крючок `after` и явная фиксация. Отказ — и
-    отказ крючка — уходит как есть, сбой до фиксации — `WriteFailedError`: то и другое откатывает
-    сессию — база не тронута, замок снят и при открытой сессии; сбой на фиксации —
-    `CommitFailedError`. Тексты исключений в них не идут (L57). «Уже загружено» не пишет и крючка
-    не зовёт: транзакцию закрывает вызывающий — `load`."""
+    отказ крючка — уходит как есть, предел ожидания на любом запросе — `ReferenceBusyError`, иной
+    сбой до фиксации — `WriteFailedError`: всё это откатывает сессию — база не тронута, замок
+    снят и при открытой сессии; сбой на фиксации — `CommitFailedError`. Тексты исключений в них не
+    идут (L57). «Уже загружено» не пишет и крючка не зовёт: транзакцию закрывает вызывающий —
+    `load`."""
     try:
         await _lock(session)
         active = await active_or_none(session)
@@ -267,6 +270,8 @@ async def write_revision(
         raise
     except Exception as failure:
         await session.rollback()
+        if _timed_out(failure):
+            raise ReferenceBusyError([BUSY.format(LOCK_WAIT_SECONDS)]) from None
         kind = type(failure).__name__
         raise WriteFailedError(f"сбой записи: {kind} — справочник не тронут") from failure
     try:
@@ -278,17 +283,17 @@ async def write_revision(
 
 
 async def _lock(session: AsyncSession) -> None:
-    """Первые запросы транзакции: предел ожидания и замок `REFERENCE`; не дождались — отказ по
-    коду 55P03, как `_timed_out` у `env.py` (decisions, проба 1)."""
-    limit = LOCK_WAIT_SECONDS
+    """Первые запросы транзакции: предел ожидания и замок `REFERENCE`; не дождались — код 55P03,
+    его переводит в отказ `write_revision` (decisions, проба 1)."""
     setting = text("SELECT set_config('lock_timeout', :value, true)")
-    await session.execute(setting, {"value": f"{limit}s"})
-    try:
-        await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": locks.REFERENCE})
-    except DBAPIError as exc:
-        if getattr(exc.orig, "sqlstate", None) != _LOCK_NOT_AVAILABLE:
-            raise
-        raise ReferenceBusyError([BUSY.format(limit)]) from None
+    await session.execute(setting, {"value": f"{LOCK_WAIT_SECONDS}s"})
+    await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": locks.REFERENCE})
+
+
+def _timed_out(failure: Exception) -> bool:
+    """Предел ожидания замка вышел — код 55P03, как `_timed_out` у `env.py`."""
+    sqlstate = getattr(failure.orig, "sqlstate", None) if isinstance(failure, DBAPIError) else None
+    return sqlstate == _LOCK_NOT_AVAILABLE
 
 
 async def active_or_none(session: AsyncSession) -> ReferenceRevision | None:

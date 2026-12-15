@@ -207,8 +207,11 @@ mut_dir="$REPO_ROOT/$MUT_CWD/mutants"
 # `stats-shard` (`MUTATION_STATS` — их каталог): с ней mutmut весь набор не гоняет. Кладётся после
 # сноса `mutants/`, поэтому статистика прошлого прогона сюда не доживает. Части не сошлись — не
 # просудил. Без `MUTATION_STATS` — прежний ход: статистику снимает сам mutmut.
-run_names=("${mut_globs[@]}"); plan=""
+# С нею mutmut зовёт `scripts/mutation_run.py`: безусловный чистый прогон всех тестов порч у него
+# короткий, зато убившие тесты после порч идут без порчи ещё раз (A1924).
+run_names=("${mut_globs[@]}"); plan=""; mut_run=("$MUTMUT" run)
 if [[ -n "${MUTATION_STATS:-}" ]]; then
+  mut_run=("${MUTMUT%/*}/python" "$REPO_ROOT/scripts/mutation_run.py")
   ready=(--parts "$MUTATION_STATS" --head "$(git rev-parse HEAD)")
   python3 "$REPO_ROOT/scripts/mutation_stats.py" merge "${ready[@]}" \
     --out "$mut_dir/mutmut-stats.json" || not_judged
@@ -233,10 +236,10 @@ printf 'mutation: область — %s (глобы: %s), запуск из %s, 
   "$(printf '%s файл(ов)' "$n")" "${mut_globs[*]}" "$MUT_CWD" "${MUTATION_WORKERS:-по числу ядер}"
 
 if [[ -n "$TIMEOUT_BIN" ]]; then
-  ( cd "$REPO_ROOT/$MUT_CWD" && "$TIMEOUT_BIN" "$BUDGET_SEC" "$MUTMUT" run \
+  ( cd "$REPO_ROOT/$MUT_CWD" && "$TIMEOUT_BIN" "$BUDGET_SEC" "${mut_run[@]}" \
       ${MUTATION_WORKERS:+--max-children "$MUTATION_WORKERS"} "${run_names[@]}" ) >"$out" 2>&1
 else
-  ( cd "$REPO_ROOT/$MUT_CWD" && "$MUTMUT" run \
+  ( cd "$REPO_ROOT/$MUT_CWD" && "${mut_run[@]}" \
       ${MUTATION_WORKERS:+--max-children "$MUTATION_WORKERS"} "${run_names[@]}" ) >"$out" 2>&1
 fi
 rc=$?
@@ -279,6 +282,18 @@ db_marks() {
 }
 [[ -s "$db_run/report.txt" ]] && cat "$db_run/report.txt"
 db_marks
+
+# Адаптация (A1924): код `mutation_run.py` кроме нуля — «убита» не доказана: чистый прогон до порч
+# не прошёл, убивший тест без порчи упал, пропущен или не назван. Код самого `mutmut run` вердиктом
+# не служит, как и прежде.
+if [[ -n "${MUTATION_STATS:-}" ]]; then
+  grep -aE '^(mutation_run:|✗ )' "$out" || true
+  if (( rc != 0 )); then
+    printf '%s⚠ mutation: прогон порч кончился кодом %s — гейт не судит:%s\n' "$yellow" "$rc" "$reset"
+    tail -n 15 "$out" >&2
+    not_judged
+  fi
+fi
 
 # Счётчики. Три источника, по убыванию надёжности — потому что формат менялся, и
 # «не распарсилось» обязано отличаться от «мутантов нет» (иначе гейт зелен на

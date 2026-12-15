@@ -223,8 +223,8 @@ def recheck(
 
 def with_tests(where: Path, body: str) -> Path:
     """Дерево со своим файлом тестов вместо общего: в шапке — порченая функция и метка `ONCE`."""
-    head = "import gc\nimport os\nimport socket\nfrom pathlib import Path\n\nimport pytest\n\n"
-    head += "import pkg\nfrom pkg.calc import x_add\n\nFLAG = []\n"
+    head = "import gc\nimport os\nimport socket\nimport time\nfrom pathlib import Path\n\n"
+    head += "import pytest\n\nimport pkg\nfrom pkg.calc import x_add\n\nFLAG = []\n"
     head += 'ONCE = Path(os.environ["RUN_LOG"] + ".once")\n'
     (where / "mutants" / "tests" / "test_calc.py").write_text(head + body, encoding="utf-8")
     return where
@@ -461,6 +461,31 @@ def test_repeat_that_fails_another_test_is_not_a_kill(tmp_path: Path) -> None:
     where = with_tests(tree(tmp_path, {FN: [("test_a", 0.01), ("test_b", 0.02)]}), FLAKY_PAIR)
     code, seen, _, out = recheck(where, ALIVE)
     assert (code, seen) == (0, [(f"повтор порчи: упал другой тест — {T}test_a", ALIVE)]), out
+
+
+SLOW_FIXTURE = """
+
+@pytest.fixture
+def base():
+    time.sleep(1.5)
+
+
+def test_quick(base):
+    assert x_add(1) == 2
+
+
+def test_long():
+    x_add(1)
+"""
+
+
+def test_all_three_runs_have_the_time_of_the_whole_mutant(tmp_path: Path) -> None:
+    """К7: mutmut пишет тесту только время тела, без фикстур. У убившего записан ноль, а идёт он
+    дольше срока по своему списку (1 с) и меньше срока по всем тестам порчи (6 с) — `killed`."""
+    stats: dict[str, list[tuple[str, float]]] = {FN: [("test_quick", 0.0), ("test_long", 5.0)]}
+    where = with_tests(tree(tmp_path, stats, "timeout_multiplier = 1.0\n"), SLOW_FIXTURE)
+    code, seen, _, out = recheck(where, KILLED)
+    assert (code, seen) == (0, [("killed", KILLED)]), out
 
 
 PARENT_GARBAGE = """

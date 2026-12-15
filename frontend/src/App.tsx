@@ -6,6 +6,7 @@ import { createQueryClient } from './api/cache';
 import { QueuePage } from './audits/QueuePage';
 import { ReferencePage } from './reference/ReferencePage';
 import { useRight } from './session/rights';
+import { SetsPage } from './sets/SetsPage';
 import { SessionProvider } from './session/SessionProvider';
 import { StubPage } from './StubPage';
 import { installRipple } from './theme/ripple';
@@ -34,15 +35,17 @@ export function AppProviders({ children }: { children: ReactNode }) {
   );
 }
 
-/** Временная рамка до меню (A855, A1661): разделы — на главной странице после входа, без меню и
- *  адреса; «Аудиты» первыми, под ними справочник — над заглушкой, заглушка — как была. Правка
- *  справочника — тому, у кого право «Основные настройки» (`settings`, A1653). */
+/** Временная рамка до меню (A855, A1661, A1694): разделы — на главной странице после входа, без
+ *  меню и адреса; «Аудиты» первыми, под ними справочник, под ним наборы — над заглушкой, заглушка —
+ *  как была. Правка справочника и шаги наборов — тому, у кого право «Основные настройки»
+ *  (`settings`, A1653, A1683). */
 function Workspace() {
   const canEdit = useRight('settings');
   return (
     <>
       <QueuePage />
       <ReferencePage canEdit={canEdit} />
+      <SetsPage canEdit={canEdit} />
       <StubPage />
     </>
   );

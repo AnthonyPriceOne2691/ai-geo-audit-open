@@ -8,7 +8,7 @@ import { words } from '../words';
 
 import { ApiError } from './client';
 
-type FailureKind = 'conflict' | 'rejected' | 'limit' | 'busy' | 'unavailable' | 'other';
+type FailureKind = 'conflict' | 'rejected' | 'limit' | 'busy' | 'unavailable' | 'gone' | 'other';
 
 export interface Failure {
   kind: FailureKind;
@@ -24,6 +24,7 @@ const KINDS: ReadonlyMap<string, FailureKind> = new Map<string, FailureKind>([
   ['too-many-changes', 'limit'],
   ['busy', 'busy'],
   ['unavailable', 'unavailable'],
+  ['not-found', 'gone'],
 ]);
 
 /** Сбой запроса записи — отказ экрана; не ошибка клиента — текстом ошибки, вид «прочее». */

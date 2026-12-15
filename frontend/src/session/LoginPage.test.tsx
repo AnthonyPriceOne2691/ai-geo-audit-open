@@ -10,9 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { dropPass, readPass, savePass } from '../api/pass';
 import { App } from '../App';
 import { SERVICE_NAME } from '../brand';
-import { answerQueue } from '../test/audits';
 import { reply, sample } from '../test/contract';
-import { answerReference } from '../test/reference';
+import { answerSections } from '../test/frame';
 import { renderWithProviders } from '../test/render';
 import { answer, json, requests, type Seen } from '../test/server';
 import { KEY, ME_A, ME_PATH, S, S2, signIn } from '../test/session';
@@ -96,12 +95,10 @@ function loginWithProbe(): () => QueryClient | undefined {
   return () => client;
 }
 
-// Тест, что входит в приложение, называет ответы заглушки, экрана «Аудиты» и
-// раздела справочника (F30).
+// Тест, что входит в приложение, называет ответы заглушки и разделов рамки (F30).
 beforeEach(() => {
   answer('GET', HEALTH, reply(sample('health-ok')));
-  answerQueue();
-  answerReference();
+  answerSections();
 });
 
 afterEach(() => {

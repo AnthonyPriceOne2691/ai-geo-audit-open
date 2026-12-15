@@ -1,0 +1,86 @@
+// Шаги записи наборов (A1687–A1691): общий ход записи экранов, исход словами сервиса, переход и
+// перечитывание наборов; набора нет — строка «Набора уже нет — список обновлён» и список заново.
+// Переход всегда рисует место заново: устаревшие ответы кэша перечитываются, отметки и поля — с
+// нуля.
+import { Button } from '@mantine/core';
+import { useQueryClient } from '@tanstack/react-query';
+
+import {
+  failureOf,
+  linesOf,
+  minutesOf,
+  remedyOf,
+  useWaiting,
+  useWrite,
+  type Write,
+} from '../api/failure';
+import { SETS_KEY, type Outcome } from '../api/sets';
+import { Countdown, RefusalBox } from '../theme/refusal';
+import { words } from '../words';
+
+const SAY = words.sets;
+
+/** Место раздела: список, карточка набора или сборка — нового (`id` `null`) или своего. */
+export type View = { at: 'list' } | { at: 'card'; id: number } | { at: 'build'; id: number | null };
+
+/** Перейти на место со строкой исхода или без неё. */
+export type Go = (view: View, line?: string | null) => void;
+
+/** Исход шага словами сервиса, с заглавной буквы: у сервиса они продолжают строку команды; без
+ *  записи — «Без изменений» (A1687). */
+const outcomeLine = (outcome: Outcome): string =>
+  outcome.written ? outcome.words.charAt(0).toUpperCase() + outcome.words.slice(1) : SAY.unchanged;
+
+/** Куда после удачи: набор удалён целиком — к списку, иначе — к его карточке. */
+export const placeOf = (outcome: Outcome): View =>
+  outcome.set_id === null ? { at: 'list' } : { at: 'card', id: outcome.set_id };
+
+export interface Steps extends Write {
+  /** Шаг: запрос и куда после удачи. */
+  step: (call: () => Promise<Outcome>, next: (outcome: Outcome) => View) => void;
+  /** «Обновить»: наборы перечитать, место — заново. */
+  refresh: () => void;
+}
+
+export function useSteps(go: Go, here: View): Steps {
+  const client = useQueryClient();
+  const write = useWrite();
+  const stale = (): Promise<void> =>
+    client.invalidateQueries({ queryKey: SETS_KEY, refetchType: 'none' });
+  const step: Steps['step'] = (call, next) =>
+    write.run(async () => {
+      let view: View = { at: 'list' };
+      let line: string = SAY.gone;
+      try {
+        const outcome = await call();
+        view = next(outcome);
+        line = outcomeLine(outcome);
+      } catch (error) {
+        if (failureOf(error).kind !== 'gone') throw error;
+      }
+      await stale();
+      go(view, line);
+    });
+  return { ...write, step, refresh: () => void stale().then(() => go(here)) };
+}
+
+/** Отказ шага: строки и причины — общим видом; «Обновить» или «Повторить» не раньше срока. */
+export function StepRefusal({ steps }: { steps: Steps }) {
+  const { refused } = steps;
+  const { left } = useWaiting(refused);
+  if (refused === null) return null;
+  const remedy = remedyOf(refused.failure);
+  return (
+    <>
+      <RefusalBox lines={linesOf(refused.failure)} reasons={refused.failure.reasons}>
+        {remedy === 'refresh' ? <Button onClick={steps.refresh}>{SAY.refresh}</Button> : null}
+        {remedy === 'retry' ? (
+          <Button disabled={left > 0} loading={steps.pending} onClick={steps.retry}>
+            {SAY.retry}
+          </Button>
+        ) : null}
+      </RefusalBox>
+      <Countdown minutes={minutesOf(left)} />
+    </>
+  );
+}

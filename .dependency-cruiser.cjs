@@ -41,6 +41,13 @@ module.exports = {
       to: { path: '^frontend/src/', pathNot: '^frontend/src/(reference/|api/|theme/|words\\.ts$)' },
     },
     {
+      name: 'sets-screen',
+      comment: 'экран наборов берёт только себя, API, тему и слова (Ч2.5)',
+      severity: 'error',
+      from: { path: '^frontend/src/sets/' },
+      to: { path: '^frontend/src/', pathNot: '^frontend/src/(sets/|api/|theme/|words\\.ts$)' },
+    },
+    {
       name: 'no-test-helpers-in-app',
       comment: 'код приложения не берёт помощников тестов из src/test/',
       severity: 'error',

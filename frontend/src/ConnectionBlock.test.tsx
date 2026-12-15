@@ -3,7 +3,7 @@
 // Тексты блока — точными строками спеки: поиск подстроки дал бы ложный зелёный (F31). Блок — на
 // заглушке под провайдерами: `App` без пропуска рисует вход (Ч1.10а); F34 — `App` с пропуском.
 import { type QueryClient, useQueryClient } from '@tanstack/react-query';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -12,6 +12,7 @@ import { App, AppProviders } from './App';
 import { StubPage } from './StubPage';
 import { answerQueue } from './test/audits';
 import { reply, sample } from './test/contract';
+import { answerReference } from './test/reference';
 import { renderWithProviders } from './test/render';
 import { answer, json, requests } from './test/server';
 import { signIn } from './test/session';
@@ -22,7 +23,10 @@ const OK = 'Сервер отвечает';
 const RETRY = 'Спросить ещё раз';
 const UNAVAILABLE = sample('unavailable').body.detail ?? '';
 
-const status = (): string | null => screen.getByRole('status').textContent;
+// Область состояния — внутри главной области страницы: разделы над заглушкой со своими областями
+// состояния (справочник) — вне её.
+const status = (): string | null =>
+  within(screen.getByRole('main')).getByRole('status').textContent;
 const retry = (): HTMLElement => screen.getByRole('button', { name: RETRY });
 const tick = (ms = 30): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 const dropped = (): never => {
@@ -148,6 +152,7 @@ describe('F34: клиент кэша — один на жизнь провайд
   it('F34: родитель отрисовал App заново — клиент кэша тот же, проверка не уходит снова', async () => {
     answer('GET', '/api/health', reply(sample('health-ok')));
     answerQueue();
+    answerReference();
     signIn();
     const { rerender } = render(<App />);
     await waitFor(() => expect(status()).toBe(OK));

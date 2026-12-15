@@ -34,6 +34,13 @@ module.exports = {
       to: { path: '^frontend/src/', pathNot: '^frontend/src/(session/|api/|theme/|words\\.ts$)' },
     },
     {
+      name: 'reference-screen',
+      comment: 'экран справочника берёт только себя, API, тему и слова (Ч2.4)',
+      severity: 'error',
+      from: { path: '^frontend/src/reference/' },
+      to: { path: '^frontend/src/', pathNot: '^frontend/src/(reference/|api/|theme/|words\\.ts$)' },
+    },
+    {
       name: 'no-test-helpers-in-app',
       comment: 'код приложения не берёт помощников тестов из src/test/',
       severity: 'error',

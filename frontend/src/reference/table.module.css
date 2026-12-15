@@ -1,0 +1,33 @@
+/* Таблица справочника (Ч2.4, A1660): строка в ячейке не переносится — ширина колонки по самому
+   длинному содержимому, шире окна — прокрутка контейнера. На телефоне строка — ярусами: шапки нет,
+   у каждого значения подпись колонки слева (frontend/UI_RULES.md, «Таблицы»). Цвета — токены. */
+
+.table td {
+  white-space: nowrap;
+}
+
+@media (max-width: 48em) {
+  .table thead {
+    display: none;
+  }
+
+  .table tr {
+    display: block;
+    padding-block: var(--mantine-spacing-xs);
+    border-bottom: 1px solid var(--audit-line);
+  }
+
+  .table td {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: var(--mantine-spacing-md);
+    border: 0;
+    white-space: normal;
+  }
+
+  .table td::before {
+    content: attr(data-label);
+    color: var(--audit-faint);
+  }
+}

@@ -22,7 +22,8 @@
 `test_code_1_without_a_named_test_is_not_a_kill` (К3),
 `test_guard_reruns_what_pytest_ran_not_the_arguments`,
 `test_guard_in_another_order_is_not_a_kill`, `test_killer_skipped_by_the_guard_is_not_a_kill`,
-`test_one_off_failure_is_not_a_kill` и `test_repeat_that_fails_another_test_is_not_a_kill` (К4).
+`test_one_off_failure_is_not_a_kill` и `test_repeat_that_fails_another_test_is_not_a_kill` (К4),
+`test_all_three_runs_have_the_time_of_the_whole_mutant` (К7).
 
 Уроки по тронутым путям (`archive/INDEX.md`):
 - L96, L152 — применены: убита только при коде 1 (К3); код 3 и отказ сессии до тестов (код 4) —
@@ -50,6 +51,7 @@
       Находки чтения второй проверяющей (К2–К4): 16e95ed — 8 красных из 27; «код 1 без имени»
       зелёный и до правки, его держит ручная порча ветки. Ручные порчи прогонщика нашли ещё две
       дыры К4 — порядок у стража и другой упавший в повторе; по тесту на каждую, код не менялся.
+      Проба CI (К7): срок стража по короткому списку — 61618bc, 1 красный из 30; правка — 14b4d7f.
 - [x] T3 — код: `scripts/mutation_recheck.py`, `py_recheck` в `scripts/lint/mutation_verdict.sh`;
       запись `scripts/lint/adapted.json`; «Разбор» в `delivery/STACK-ACCEPTANCE.md` со строкой
       «Для канона». Тесты «Суда» (`test_mutation_shards.py`) — под новый путь. Зелёное на архиве

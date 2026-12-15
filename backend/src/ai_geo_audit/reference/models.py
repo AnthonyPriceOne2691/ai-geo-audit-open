@@ -209,3 +209,6 @@ class ReferenceParam(Base):
     min_value: Mapped[Decimal] = mapped_column(Numeric)
     max_value: Mapped[Decimal] = mapped_column(Numeric)
     unit: Mapped[Unit] = mapped_column(enum_column(Unit, name="unit"))
+
+
+# проба: файл в диффе, не сливать

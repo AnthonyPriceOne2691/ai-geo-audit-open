@@ -107,3 +107,6 @@ async def _write(work: Work, row: CheckRow, verdict: Verdict) -> bool:
         await finish_step(session, step.number, result)
         await session.commit()
     return True
+
+
+# проба: файл в диффе, не сливать

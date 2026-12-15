@@ -19,3 +19,4 @@ import ai_geo_audit.settings.models  # noqa: F401 -- таблицы ключей
 from ai_geo_audit.storage import models
 
 metadata = models.Base.metadata
+# проба: файл в диффе, не сливать

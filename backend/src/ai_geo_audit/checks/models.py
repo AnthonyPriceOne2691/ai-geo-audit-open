@@ -131,3 +131,6 @@ class CheckResultPage(_Numbers, Base):
     page: Mapped[str] = mapped_column(primary_key=True)
     status: Mapped[Status] = mapped_column(enum_column(Status, name="status"))
     basis: Mapped[Basis | None] = mapped_column(enum_column(Basis, name="basis"))
+
+
+# проба: файл в диффе, не сливать

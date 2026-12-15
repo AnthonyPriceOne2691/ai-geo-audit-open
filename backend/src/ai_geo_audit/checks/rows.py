@@ -92,3 +92,6 @@ async def check_rows(session: AsyncSession, audit_id: object) -> list[CheckRow]:
         )
         for item in found
     ]
+
+
+# проба: файл в диффе, не сливать

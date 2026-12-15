@@ -173,3 +173,6 @@ def clean(detail: str | None) -> str | None:
     if len(text) > DETAIL_LIMIT:
         return text[: DETAIL_LIMIT - 1] + "…"
     return text
+
+
+# проба: файл в диффе, не сливать

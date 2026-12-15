@@ -267,3 +267,6 @@ def protocol_limits(settings: RenderSettings) -> tuple[int, int, int]:
         for field, value in zip(RENDER_FIELDS, values, strict=True)
     )
     return first, frame, messages
+
+
+# проба: файл в диффе, не сливать

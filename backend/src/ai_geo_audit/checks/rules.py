@@ -69,3 +69,6 @@ def reconcile(rows: Iterable[CheckRow], rules: Mapping[str, Rule]) -> list[str]:
 def _by_pages(rule: Rule) -> bool:
     """Правило страниц: уровень «страница» и без отметки — его итог несёт счёт страниц."""
     return rule.level is Level.PAGE and rule.mark is None
+
+
+# проба: файл в диффе, не сливать

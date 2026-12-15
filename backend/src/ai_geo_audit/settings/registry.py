@@ -222,3 +222,6 @@ def default_of(spec: SettingSpec) -> object:
 def setting(name: str) -> SettingSpec | None:
     """Строка реестра настройки по имени; такой настройки нет — None."""
     return _SETTINGS.get(name)
+
+
+# проба: файл в диффе, не сливать

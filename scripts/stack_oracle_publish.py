@@ -28,6 +28,11 @@ ROLES = ("backend", "web")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 
+def publishing() -> bool:
+    """Прогон публикации (`ORACLE_PUBLISH=1`): его образы едут на сервер — пробы A62 в них нет."""
+    return os.environ.get("ORACLE_PUBLISH") == "1"
+
+
 def place_refusal(env: Mapping[str, str]) -> str:
     """Где публиковать нельзя: не машина CI, не push, не main — причины словами."""
     checks = (
@@ -85,7 +90,7 @@ def report(found: list[tuple[str, str, str]], sha: str, env: Mapping[str, str]) 
 def publish(run: Run, red: int) -> int:
     """После шагов, до уборки: без `ORACLE_PUBLISH=1` — итог шагов как есть; красные шаги — push
     нет; иначе — публикация, итог 0 или 1."""
-    if os.environ.get("ORACLE_PUBLISH") != "1":
+    if not publishing():
         return red
     if red:
         say(f"публикация: нет — красных шагов {red}")

@@ -123,6 +123,11 @@ services:
       # Правило оценки версии 0: сводку с оценкой читает api, те же ключи — у worker.
       AUDIT_SCORE_WEIGHTS: ${AUDIT_SCORE_WEIGHTS:-}
       AUDIT_SCORE_MIDDLE_SHARE: ${AUDIT_SCORE_MIDDLE_SHARE:-}
+      # Прогноз срока — пара на режим из файла сервера: даты списка, карточки и формы.
+      AUDIT_FORECAST_URGENT_BASE_SECONDS: ${AUDIT_FORECAST_URGENT_BASE_SECONDS:-}
+      AUDIT_FORECAST_URGENT_PAGE_MS: ${AUDIT_FORECAST_URGENT_PAGE_MS:-}
+      AUDIT_FORECAST_ECONOMY_BASE_SECONDS: ${AUDIT_FORECAST_ECONOMY_BASE_SECONDS:-}
+      AUDIT_FORECAST_ECONOMY_PAGE_MS: ${AUDIT_FORECAST_ECONOMY_PAGE_MS:-}
     secrets:
       - master_key
     healthcheck:
@@ -168,6 +173,11 @@ services:
       CRAWL_ECONOMY_PAUSE_SECONDS: ${CRAWL_ECONOMY_PAUSE_SECONDS:-}
       # Предел разных href страницы — так же.
       CRAWL_PAGE_HREFS_MAX: ${CRAWL_PAGE_HREFS_MAX:-}
+      # Прогноз срока — пара на режим из файла сервера: срок обхода аудита.
+      AUDIT_FORECAST_URGENT_BASE_SECONDS: ${AUDIT_FORECAST_URGENT_BASE_SECONDS:-}
+      AUDIT_FORECAST_URGENT_PAGE_MS: ${AUDIT_FORECAST_URGENT_PAGE_MS:-}
+      AUDIT_FORECAST_ECONOMY_BASE_SECONDS: ${AUDIT_FORECAST_ECONOMY_BASE_SECONDS:-}
+      AUDIT_FORECAST_ECONOMY_PAGE_MS: ${AUDIT_FORECAST_ECONOMY_PAGE_MS:-}
     secrets:
       - master_key
     healthcheck:

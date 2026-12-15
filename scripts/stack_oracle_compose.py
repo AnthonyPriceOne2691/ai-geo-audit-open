@@ -155,6 +155,11 @@ AUDIT_PARAMS = {
     "CRAWL_ECONOMY_PAUSE_SECONDS": "0.45",
     # Предел разных href страницы — условное число: без него worker в бою не стартует.
     "CRAWL_PAGE_HREFS_MAX": "3046",
+    # Прогноз срока — пара на режим, условные числа набора ONE тестов.
+    "AUDIT_FORECAST_URGENT_BASE_SECONDS": "97",
+    "AUDIT_FORECAST_URGENT_PAGE_MS": "13",
+    "AUDIT_FORECAST_ECONOMY_BASE_SECONDS": "61",
+    "AUDIT_FORECAST_ECONOMY_PAGE_MS": "211",
 }
 
 

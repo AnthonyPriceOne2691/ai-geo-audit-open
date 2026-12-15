@@ -427,8 +427,8 @@ OPEN_IN_DEVELOPMENT = [
     "/api/openapi.json",
     "/api/redoc",
 ]
-#: Пути схемы `create_app()` (A51, правило списков): список и карточка аудитов Ч3.9, маршруты входа
-#: Ч1.9, здоровье и 14 маршрутов Ч2.3 на 13 путях — строка PR Ч2.3.
+#: Пути схемы `create_app()` (A51, правило списков): список и карточка аудитов Ч3.9, прогноз формы
+#: Ч3.7, маршруты входа Ч1.9, здоровье и 14 маршрутов Ч2.3 на 13 путях — строки PR Ч2.3 и Ч3.7.
 SCHEMA_PATHS = [
     "/api/audits",
     "/api/audits/{id}",
@@ -437,6 +437,7 @@ SCHEMA_PATHS = [
     "/api/auth/me",
     "/api/auth/password",
     "/api/auth/renew",
+    "/api/forecast",
     "/api/health",
     "/api/reference",
     "/api/reference/changes",
@@ -479,10 +480,10 @@ async def test_a51_schema_and_consoles_are_open_in_development(
     monkeypatch: pytest.MonkeyPatch, app_module: ModuleType, env: str
 ) -> None:
     """A51: `APP_ENV=dev` и `test`, `create_app()`; без пропуска схема — 200 `application/json`, в
-    `paths` ровно `SCHEMA_PATHS`: список аудитов, вход, здоровье и пути справочника и наборов Ч2.3,
-    схема входа одна — `apiKey` заголовка `X-Access-Token`; консоли — 200 `text/html`, обе
-    ссылаются на `/api/openapi.json`, слова `oauth2RedirectUrl` нет. Оба пути oauth2-redirect — 403
-    `signed-out` без пропуска и 404 `not-found` с ним; `swagger_ui_oauth2_redirect_url` — `None`
+    `paths` ровно `SCHEMA_PATHS`: список аудитов, вход, здоровье, прогноз формы и пути справочника и
+    наборов Ч2.3, схема входа одна — `apiKey` заголовка `X-Access-Token`; консоли — 200 `text/html`,
+    обе ссылаются на `/api/openapi.json`, слова `oauth2RedirectUrl` нет. Оба пути oauth2-redirect —
+    403 `signed-out` без пропуска и 404 `not-found` с ним; `swagger_ui_oauth2_redirect_url` — `None`
     (проба 10). У приложения тестов с закрытой пробой — одна схема входа, `apiKey` заголовка
     `X-Access-Token` (проба 11). Список открытых — ровно здоровье, вход (Ч1.9б), схема и две
     консоли, у каждого — причина."""

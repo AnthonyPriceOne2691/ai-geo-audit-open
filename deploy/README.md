@@ -59,7 +59,9 @@ python3 -I deploy/deploy.py last
    `AUDIT_PAGE_LIMITS`, `AUDIT_PAGE_LIMIT_DEFAULT`, `AUDIT_PRIORITY_PAGES_MAX`,
    `AUDIT_COMPETITORS_MAX`, `AUDIT_PARALLEL_DEFAULT`, `AUDIT_PARALLEL_MAX`,
    `AUDIT_SCORE_WEIGHTS`, `AUDIT_SCORE_MIDDLE_SHARE`, `CRAWL_ECONOMY_PAUSE_SECONDS`,
-   `CRAWL_PAGE_HREFS_MAX`.
+   `CRAWL_PAGE_HREFS_MAX`, `AUDIT_FORECAST_URGENT_BASE_SECONDS`,
+   `AUDIT_FORECAST_URGENT_PAGE_MS`, `AUDIT_FORECAST_ECONOMY_BASE_SECONDS`,
+   `AUDIT_FORECAST_ECONOMY_PAGE_MS`.
    Файл с правами 600 кладёт сам владелец из своего терминала —
    `scp -p <файл> <сервер>:<каталог входящих>/`; сессии его каталог секретов не читают.
    Затем, по его слову, ведущая запускает `put-secret` с путём к файлу: строки имён в файле
@@ -75,8 +77,12 @@ python3 -I deploy/deploy.py last
      (`AUDIT_SCORE_WEIGHTS`, `AUDIT_SCORE_MIDDLE_SHARE`), пауза экономного режима
      `CRAWL_ECONOMY_PAUSE_SECONDS` и предел разных `href` страницы `CRAWL_PAGE_HREFS_MAX` — так
      же: значения у владельца, без них worker в бою не стартует, а без правила оценки — и api.
-   - На сервере, где `env-init` прошёл до ключей параметров аудита, правила оценки и обхода, их
-     строк в файле нет, и `put-secret` такие имена не вносит. Сначала их дописывают заглушками —
+     Четыре ключа прогноза срока `AUDIT_FORECAST_*` — пара на режим; их требуют и api, и worker.
+     Значения владелец вписывает до выката: без них ни один из двух не стартует. Перепутанных пар
+     старт не заметит: сразу после выката их сверяют командой «Прогноз срока обоих режимов» из
+     раздела «Разовые наблюдения».
+   - На сервере, где `env-init` прошёл до ключей параметров аудита, правила оценки, обхода и срока,
+     их строк в файле нет, и `put-secret` такие имена не вносит. Сначала их дописывают заглушками —
      команда ниже, — затем значения вносит `put-secret` файлом владельца. До того `check`
      называет их красной строкой, без значений.
 
@@ -84,7 +90,9 @@ python3 -I deploy/deploy.py last
      for name in AUDIT_PAGE_LIMITS AUDIT_PAGE_LIMIT_DEFAULT AUDIT_PRIORITY_PAGES_MAX \
        AUDIT_COMPETITORS_MAX AUDIT_PARALLEL_DEFAULT AUDIT_PARALLEL_MAX \
        AUDIT_SCORE_WEIGHTS AUDIT_SCORE_MIDDLE_SHARE CRAWL_ECONOMY_PAUSE_SECONDS \
-       CRAWL_PAGE_HREFS_MAX; do
+       CRAWL_PAGE_HREFS_MAX AUDIT_FORECAST_URGENT_BASE_SECONDS \
+       AUDIT_FORECAST_URGENT_PAGE_MS AUDIT_FORECAST_ECONOMY_BASE_SECONDS \
+       AUDIT_FORECAST_ECONOMY_PAGE_MS; do
        grep -q "^$name=" .env && continue
        [ -n "$(tail -c1 .env)" ] && echo >> .env
        echo "$name=CHANGE_ME" >> .env
@@ -381,6 +389,22 @@ DATABASE_URL="$stub" REDIS_URL="$silent" \
 ```text id=observe-worker-stub code=!0
 Процесс «worker» не стартует в боевом режиме:
   DATABASE_URL — стоит заглушка из .env.example — подключение
+```
+
+Прогноз срока обоих режимов при пределе страниц по умолчанию, в секундах. Ожидаемых чисел здесь
+нет: значения ключей — у владельца, с его расчётом и сверяют. Срочный и экономный поменялись
+местами — перепутаны пары ключей в файле сервера. Вывод остаётся в терминале.
+
+```sh
+dc exec -T api python - <<'EOF'
+from ai_geo_audit import config
+from ai_geo_audit.audits import forecast
+from ai_geo_audit.audits.models import AuditMode
+
+pages = config.need(config.audit, "page_limit_default")
+for mode in AuditMode:
+    print(mode.value, forecast.seconds(mode, pages))
+EOF
 ```
 
 Мягкий перезапуск копий worker по одной: `docker restart` с пределом остановки из файла compose.

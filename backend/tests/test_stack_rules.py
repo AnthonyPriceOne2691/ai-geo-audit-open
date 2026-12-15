@@ -17,6 +17,7 @@ from typing import Any
 import params_sample
 import pytest
 from pydantic import Field, SecretStr
+from test_config_audit import FORECAST
 
 from ai_geo_audit import config
 from ai_geo_audit.api import app as api_app
@@ -33,7 +34,7 @@ def keys(*names: str) -> dict[str, str]:
 
 
 #: Ключи параметров аудита, что читает api — и одновременные: N отдаёт список аудитов, — и ключи
-#: одновременных, что читает worker; правило оценки читают оба.
+#: одновременных, что читает worker; правило оценки и ключи срока (Ч3.7) читают оба.
 API_KEYS = (
     "AUDIT_PAGE_LIMITS",
     "AUDIT_PAGE_LIMIT_DEFAULT",
@@ -43,12 +44,14 @@ API_KEYS = (
     "AUDIT_PARALLEL_MAX",
     "AUDIT_SCORE_WEIGHTS",
     "AUDIT_SCORE_MIDDLE_SHARE",
+    *FORECAST,
 )
 WORKER_KEYS = (
     "AUDIT_PARALLEL_DEFAULT",
     "AUDIT_PARALLEL_MAX",
     "AUDIT_SCORE_WEIGHTS",
     "AUDIT_SCORE_MIDDLE_SHARE",
+    *FORECAST,
 )
 
 

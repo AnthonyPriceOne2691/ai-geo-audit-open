@@ -37,14 +37,22 @@ AUDIT_KEYS = (
     COPIES_KEY,
     GROWTH_KEY,
 )
+#: Пары прогноза срока в блоке «сервер» (Ч3.7): их читают api и worker.
+FORECAST_KEYS = (
+    "AUDIT_FORECAST_URGENT_BASE_SECONDS",
+    "AUDIT_FORECAST_URGENT_PAGE_MS",
+    "AUDIT_FORECAST_ECONOMY_BASE_SECONDS",
+    "AUDIT_FORECAST_ECONOMY_PAGE_MS",
+)
 #: Числа блока «сервер», что поиск не ищет: параметры аудита, правило оценки (веса и доля), пауза
-#: экономного обхода и предел разных `href` страницы worker.
+#: экономного обхода и предел разных `href` страницы worker, пары прогноза срока.
 NUMBER_KEYS = (
     *AUDIT_KEYS,
     "AUDIT_SCORE_WEIGHTS",
     "AUDIT_SCORE_MIDDLE_SHARE",
     "CRAWL_ECONOMY_PAUSE_SECONDS",
     "CRAWL_PAGE_HREFS_MAX",
+    *FORECAST_KEYS,
 )
 DIGITS_RE = re.compile(r"[0-9]+")
 #: Предел памяти compose: число байт или с единицей.

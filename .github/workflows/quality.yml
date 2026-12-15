@@ -499,6 +499,89 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # Статистика порч Python — один раз на запрос (A1920–A1925): «какой тест зовёт какую функцию»
+  # mutmut снимает прогоном всего набора, и без готовой каждая доля порч гоняла его сама — 578–1025 с
+  # по журналам 15.12. Здесь набор поделён на пять частей теми же списками, что у `tests-shard`;
+  # прогон — отдельный: ему нужен код с батутами mutmut (`backend/mutants/src`), а покрытию `tests` —
+  # исходный. Складывают и сверяют части доли порч. Запрос без кода Python выходит до установки.
+  stats-shard:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false            # упавшая часть не снимает соседей: видны все красные тесты сразу
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    # Службы — как у джобы `tests`, строка в строку; совпадение держит тест контракта.
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
+        env:
+          POSTGRES_USER: audit
+          POSTGRES_PASSWORD: audit  # pragma: allowlist secret
+          POSTGRES_DB: audit
+        ports:
+          - 127.0.0.1:5462:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U audit -d audit"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+      redis:
+        image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        command: redis-server --requirepass audit-dev-redis  # pragma: allowlist secret
+        env:
+          REDISCLI_AUTH: audit-dev-redis  # pragma: allowlist secret
+        ports:
+          - 127.0.0.1:6462:6379
+        options: >-
+          --health-cmd "redis-cli -h 127.0.0.1 -e ping"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0              # база диффа и история для тестов
+          persist-credentials: false  # токен не остаётся в .git/config (A100)
+
+      - name: Есть ли код Python
+        id: code
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: python3 scripts/mutation_stats.py changed --base "$BASE" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        if: steps.code.outputs.python == 'true'
+        with:
+          python-version: "3.12"
+
+      - name: Инструменты из замка
+        if: steps.code.outputs.python == 'true'
+        run: |
+          python -m pip install uv==0.11.26
+          cd backend && uv sync --frozen
+
+      - name: Статистика порч (часть)
+        if: steps.code.outputs.python == 'true'
+        working-directory: backend
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          mkdir -p ../reports/mutation/stats
+          python3 ../scripts/tests_shards.py files "$SHARD/5" --args ../reports/mutation/files.args
+          .venv/bin/python ../scripts/mutation_stats.py collect "$SHARD/5" \
+            --tests ../reports/mutation/files.args --out ../reports/mutation/stats
+
+      # Только после зелёного шага: без части доли порч не судят и называют её номер.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: steps.code.outputs.python == 'true'
+        with:
+          name: stats-shard-${{ matrix.shard }}
+          path: reports/mutation/stats/
+          if-no-files-found: error
+          retention-days: 1
+
   # Ход 3 «Скорости CI» (A289): порчи — на 12 машинах параллельно с `tests`. Доля берёт каждую 12-ю
   # группу файлов диффа — изменённый `__init__.py` идёт с файлами своего пакета (`MUTATION_SHARD`,
   # адаптация гейта — scripts/lint/adapted.json) и только считает;
@@ -514,7 +597,9 @@ jobs:
   # `mutation`. Имя — прежнее у Python, своё у TS.
   mutation-shard:
     name: ${{ matrix.kind == 'ts' && format('mutation-ts-shard ({0})', matrix.shard) || format('mutation-shard ({0})', matrix.shard) }}
-    if: github.event_name == 'pull_request'
+    # Упала часть статистики — доли идут: доли Python назовут её номер, доли TS судят своё.
+    needs: stats-shard
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -581,6 +666,15 @@ jobs:
           python -m pip install uv==0.11.26
           cd backend && uv sync --frozen
 
+      # Частей нет — в запросе нет кода Python или джоба статистики упала: судит гейт, не этот шаг.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        if: matrix.kind == 'py'
+        continue-on-error: true
+        with:
+          pattern: stats-shard-*
+          path: reports/mutation/stats/
+          merge-multiple: true
+
       - name: Mutation testing (доля)
         if: matrix.kind == 'py'
         env:
@@ -590,6 +684,7 @@ jobs:
           MUTATION_WORKERS: "4"
           MUTATION_RECHECK_SEC: "240"
           BUDGET_SEC: "3000"
+          MUTATION_STATS: reports/mutation/stats
         run: bash scripts/lint/check_mutation_gate.sh
 
       # Только на зелёном шаге доли: доля, не давшая счёта, артефакта не оставляет — сумма её назовёт.

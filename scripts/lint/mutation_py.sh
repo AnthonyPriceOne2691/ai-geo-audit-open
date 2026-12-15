@@ -201,6 +201,15 @@ done < <(printf '%s\n' "$changed")
 mut_dir="$REPO_ROOT/$MUT_CWD/mutants"
 [[ "$mut_dir" == */mutants ]] && rm -rf "$mut_dir"
 
+# Адаптация (scripts/lint/adapted.json, A1920–A1925): готовая статистика — из частей джобы
+# `stats-shard` (`MUTATION_STATS` — их каталог): с ней mutmut весь набор не гоняет. Кладётся после
+# сноса `mutants/`, поэтому статистика прошлого прогона сюда не доживает. Части не сошлись — не
+# просудил. Без `MUTATION_STATS` — прежний ход: статистику снимает сам mutmut.
+if [[ -n "${MUTATION_STATS:-}" ]]; then
+  python3 "$REPO_ROOT/scripts/mutation_stats.py" merge --parts "$MUTATION_STATS" \
+    --head "$(git rev-parse HEAD)" --out "$mut_dir/mutmut-stats.json" || not_judged
+fi
+
 printf 'mutation: область — %s (глобы: %s), запуск из %s, воркеров %s\n' \
   "$(printf '%s файл(ов)' "$n")" "${mut_globs[*]}" "$MUT_CWD" "${MUTATION_WORKERS:-по числу ядер}"
 
@@ -220,6 +229,16 @@ if (( rc == 124 )); then
   printf 'Бюджет делят сбор статистики mutmut — ВЕСЬ сьют, от диффа не зависит, — и мутанты\n' >&2
   printf 'диффа. Подними BUDGET_SEC выше времени полного сьюта или дай гейту свою джобу;\n' >&2
   printf 'узкий дифф сокращает только мутантов.\n' >&2
+  not_judged
+fi
+
+# Адаптация (A1923): готовой статистике mutmut верит не до конца — тесты, которых в ней нет,
+# догоняет сам, лишние выбрасывает, а не подошла целиком — снимает заново. Всё это молча и значит
+# одно: части статистики и набор разошлись.
+stats_gap='Found [0-9]+ new tests|Removed [0-9]+ obsolete test names|Running stats'
+if [[ -n "${MUTATION_STATS:-}" ]] && grep -aqE "$stats_gap" "$out"; then
+  printf '%s⚠ mutation: готовая статистика и набор тестов разошлись — гейт не судит:%s\n' "$yellow" "$reset"
+  grep -aoE "$stats_gap" "$out" | sort -u >&2
   not_judged
 fi
 

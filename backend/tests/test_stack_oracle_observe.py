@@ -181,7 +181,8 @@ FAKES = {
         'printf \'docker %s\\n\' "$*" >> "$CALLS"\n'
         'case "$*" in\n  events*) for arg in "$@"; do case "$arg" in container=*)\n'
         '    cat "$JOURNALS/die-${arg#*=}" 2>/dev/null ;; esac; done ;;\n'
-        "  restart*) printf '%s\\n' \"$2\" ;;\n"
+        '  restart*) printf \'%s\\n\' "$2"; [ "$2" != "$STUCK" ] || exit 130 ;;\n'
+        "  'ps -aq '*) printf '%s' \"${EVERY:-$COPIES}\" ;;\n"
         "  *' ps -q worker') printf '%s' \"$COPIES\" ;;\n"
         "  *' exec '*) cat > /dev/null; printf '%s' \"$REGISTRY\" ;;\nesac\n"
     ),
@@ -224,7 +225,13 @@ def worker_block(
         "CALLS": str(calls),
         "LC_ALL": "C.UTF-8",
     }
-    env |= {"EVENTS": "", "COPIES": "", "REGISTRY": EMPTY, "JOURNALS": str(folder)} | said
+    env |= {
+        "STUCK": "",
+        "EVERY": "",
+        "COPIES": "",
+        "REGISTRY": EMPTY,
+        "JOURNALS": str(folder),
+    } | said
     done = subprocess.run(
         ["bash", "-c", body], env=env, capture_output=True, text=True, check=False, timeout=30
     )
@@ -274,6 +281,10 @@ ONCE = "копии worker с одной записью «воркер: оста�
 BACK = "копии worker снова слушают очередь: "
 #: Перечитываний журнала — старт копии после перезапуска, исходы звонка: раз в секунду, до предела.
 READS = 30
+#: Все копии стека, и остановленные, без разовых контейнеров — полными Id, как в журнале.
+LISTED = "docker ps -aq --no-trunc --filter label=com.docker.compose.project=ai-geo-audit"
+LISTED += " --filter label=com.docker.compose.service=worker"
+LISTED += " --filter label=com.docker.compose.oneoff=False"
 #: Шаблон кода выхода в строке события докера.
 CODE = "{{.Actor.Attributes.exitCode}}"
 #: Задачи копий до перезапуска: свободны — первая строка блока; заняты или не прочитаны — она же
@@ -325,7 +336,7 @@ def test_a213_worker_exits_soft_restart_each_copy(
     assert out.splitlines()[0] == FREE, out
     none = [line + "0 из 0" for line in (ZERO, ONCE, BACK)]
     assert copies or out.splitlines()[1:] == none, out
-    assert calls[1] == "docker compose ps -q worker"
+    assert calls[1] == LISTED
     rows, again = iter(calls[2:]), list[str]()
     for copy in copies.split():
         assert next(rows) == f"docker restart {copy}"
@@ -340,6 +351,31 @@ def test_a213_worker_exits_soft_restart_each_copy(
         assert next(rows) == again[-1]
     reads = READS if red.startswith(BACK) else 1 + ("late-b2" in changed)
     assert list(rows) == [*[*again, "sleep 1"] * (reads - 1), *again, ""], calls
+
+
+def test_a213_worker_exits_counts_a_stopped_copy(tmp_path: Path) -> None:
+    """Копия b2 лежит после прошлого прогона: в `dc ps -q` её нет, а в списке блока — есть. Блок
+    её поднимает, но он красный: мягкого выхода у неё не было. По одним работающим повтор был бы
+    зелёным, пока копия лежит."""
+    journals = SOFT | {"die-b2": "", "b2": STARTED}
+    problems, out, calls = worker_block(
+        tmp_path, "observe-worker-exits", journals, COPIES="a1\n", EVERY=WORKER_IDS, REGISTRY=FREE
+    )
+    assert problems, out
+    assert out.splitlines() == [FREE, ZERO + "1 из 2", ONCE + "1 из 2", BACK + "все"]
+    assert "docker restart b2" in calls
+
+
+def test_a213_worker_exits_stops_at_a_failed_restart(tmp_path: Path) -> None:
+    """`docker restart` первой копии не удался или прерван (Ctrl-C: клиент докера выходит с кодом
+    130) — вторую копию блок не трогает и называет, отказ — словами, код не 0."""
+    problems, out, calls = worker_block(
+        tmp_path, "observe-worker-exits", SOFT, COPIES=WORKER_IDS, REGISTRY=FREE, STUCK="a1"
+    )
+    assert problems, out
+    stop = "перезапуск копии a1 не удался или прерван — остальные не трогаю"
+    assert out.splitlines() == [FREE, stop, "не перезапускались: b2"]
+    assert calls[1:] == [LISTED, "docker restart a1", ""]
 
 
 def test_a213_memo_blocks_leave_the_operator_shell_open() -> None:

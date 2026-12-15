@@ -6,8 +6,10 @@ A191, A541, A545): четыре настоящих `deploy.py up --rehearsal` и
 `deploy_check_live.py`; образы прогона — под метками `docker tag` `<путь>:<SHA>` (расхождение 10):
 путь — ядром выката от `origin` клона джобы. Первый `up` — первый выкат на чистой машине, второй —
 повтор того же SHA, третий — смена пароля роли сервиса, четвёртый — на ревизии, которой нет в
-образе: после него любой `up` откажет на разовом migrate. `verify` — после каждого `up` и до
-третьего. Значения — окружением; в строке шага — числа, коды и имена (A183).
+образе: после него `up` откажет на разовом migrate, пока базу не восстановят по рецепту памятки.
+`verify` — после каждого `up` и до третьего. Проверочная строка, восстановление и наблюдения
+памятки (6в-5) — модулем `stack_oracle_observe.py`. Значения — окружением; в строке шага — числа,
+коды и имена (A183).
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ from stack_oracle_logs import (
     removed,
     stored,
 )
+from stack_oracle_observe import observe, plant, restore
 
 if TYPE_CHECKING:
     from stack_oracle import Run
@@ -418,9 +421,12 @@ def step_live_up(run: Run, core: ModuleType) -> str:
     """Живой подъём: корни, `env-init`, файл владельца, четыре `up` и семь `verify` репетиции:
     канарейка трёх `up` — на заглушку на петле, она снята до третьего; после третьего —
     `verify --logs`, пересоздание api и `verify --journal`; строка о хранилище journald — у всех
-    сверок (6в-4, `stack_oracle_logs.py`); поиск значений — и обеих пар роли сервиса, и имени
-    чужого стека (A183, A545); снятие заглушки и уборка — и на красном; причина красного
-    до уборки не теряется, запросы к заглушке не того вида до `removed` — тоже."""
+    сверок (6в-4, `stack_oracle_logs.py`); проверочная строка — после первого `up`; восстановление
+    по рецепту памятки и её наблюдения — после четвёртого и счёта сверок: сверка `up`
+    восстановления в счёт не идёт, его судит строка итога (A213); поиск значений — и их вывода,
+    обеих пар роли сервиса и имени чужого стека (A183, A545); снятие заглушки и уборка — и на
+    красном; причина красного до уборки не теряется, запросы к заглушке не того вида до `removed` —
+    тоже."""
     if os.environ.get("GITHUB_ACTIONS") != "true":
         return "пропуск: не машина CI — шаг пишет в /srv и /etc от root"
     if os.environ.get("GITHUB_EVENT_NAME") != "pull_request":
@@ -440,6 +446,7 @@ def step_live_up(run: Run, core: ModuleType) -> str:
         must(sudo(DEPLOY, "put-secret", INCOMING), "put-secret")
         canary = stub.start()
         before = first_up(run, sha, images, said, canary)
+        plant(run)
         second_up(run, sha, before, said, canary)
         told = True  # запросы не того вида дальше называет `removed`
         verdict("заглушка канарейки", removed(stub))
@@ -449,6 +456,8 @@ def step_live_up(run: Run, core: ModuleType) -> str:
         ids = ids_line(green("verify --journal", said, env=prior, flags=("--journal",)))
         refusal = fourth_up(run, sha, api, said, prior)
         storage = stored(said, CHECKS)
+        restored = restore(run, core, ("--rehearsal", sha), said)
+        observed = observe(said)
         searched = prior | {"NEIGHBOR_NAME": run.name}
         leaks = sudo(HELPER, "leaks", data="\n".join(said), env=searched)
         must(leaks, "поиск значений")
@@ -475,6 +484,7 @@ def step_live_up(run: Run, core: ModuleType) -> str:
         f"verify — ок; verify --logs — {clean}; api пересоздан, verify --journal — {ids}; "
         f"четвёртый — {refusal}, Id api прежний, ревизия {FAKE}, копий 3, строка «отказ», журнал "
         "migrate — строка ошибки, verify — красная ревизия, канарейка — запись прежнего выката; "
-        f"{storage} — у всех {CHECKS} сверок; значений файла сервера, прежней пары и имени соседа "
-        "в выводе, истории и .deploy — 0"
+        f"{storage} — у всех {CHECKS} сверок; восстановление по рецепту памятки — {restored}; "
+        f"{observed}; значений файла сервера, прежней пары и имени соседа в выводе, истории и "
+        ".deploy — 0"
     )

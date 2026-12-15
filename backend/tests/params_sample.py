@@ -1,4 +1,5 @@
-"""Условные значения ключей параметров аудита и паузы экономного режима — два набора.
+"""Условные значения ключей параметров аудита, паузы экономного режима и предела разных `href`
+страницы — два набора.
 
 Наборы заведомо не равны настоящим: настоящие задаёт владелец в файле окружения сервера. Ожидания
 тестов строятся от констант набора, а не литералами. `use(monkeypatch, набор)` ставит набор в
@@ -9,7 +10,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import functools
+import json
+from dataclasses import dataclass, field
 
 import pytest
 
@@ -27,6 +30,10 @@ class Sample:
     parallel_default: int
     parallel_max: int
     economy_pause_seconds: float
+    page_hrefs_max: int
+    #: Веса уровней — словарь: из хеша набора исключены, сравнение — по значению.
+    score_weights: dict[str, int] = field(hash=False)
+    score_middle_share: str
 
     def env(self) -> dict[str, str]:
         """Набор как строки окружения — по имени ключа."""
@@ -38,6 +45,9 @@ class Sample:
             "AUDIT_PARALLEL_DEFAULT": str(self.parallel_default),
             "AUDIT_PARALLEL_MAX": str(self.parallel_max),
             "CRAWL_ECONOMY_PAUSE_SECONDS": str(self.economy_pause_seconds),
+            "CRAWL_PAGE_HREFS_MAX": str(self.page_hrefs_max),
+            "AUDIT_SCORE_WEIGHTS": json.dumps(self.score_weights),
+            "AUDIT_SCORE_MIDDLE_SHARE": self.score_middle_share,
         }
 
 
@@ -49,6 +59,9 @@ ONE = Sample(
     parallel_default=2,
     parallel_max=6,
     economy_pause_seconds=0.45,
+    page_hrefs_max=3046,
+    score_weights={"critical": 9, "important": 5, "low": 4},
+    score_middle_share="0.375",
 )
 TWO = Sample(
     page_limits=(241, 331, 977),
@@ -58,10 +71,16 @@ TWO = Sample(
     parallel_default=4,
     parallel_max=9,
     economy_pause_seconds=2.75,
+    page_hrefs_max=2217,
+    score_weights={"critical": 8, "important": 7, "low": 5},
+    score_middle_share="0.625",
 )
 #: Ключи наборов — в порядке полей `Sample`.
 KEYS = tuple(ONE.env())
 PAUSE = "CRAWL_ECONOMY_PAUSE_SECONDS"
+HREFS = "CRAWL_PAGE_HREFS_MAX"
+#: Поле `CrawlSettings` по ключу набора.
+CRAWL_FIELDS = {PAUSE: "economy_pause_seconds", HREFS: "page_hrefs_max"}
 
 
 def pause_is_a_key() -> bool:
@@ -70,25 +89,56 @@ def pause_is_a_key() -> bool:
     return config.CrawlSettings.model_fields["economy_pause_seconds"].default is None
 
 
+@functools.cache
+def variables() -> tuple[str, ...]:
+    """Имена переменных конфига — один раз на процесс, см. `start`."""
+    return tuple(config.env_names())
+
+
+@functools.cache
+def _built() -> config.AuditSettings:
+    """`config.audit` набора `ONE`: первую сборку зовёт `start`, когда окружение уже из набора."""
+    return config.AuditSettings()
+
+
+def start(monkeypatch: pytest.MonkeyPatch) -> Sample:
+    """Набор `ONE` перед каждым тестом — то же, что `use`, но `config.audit` — копия объекта,
+    собранного один раз на процесс. Сборка в фикстуре звала бы разбор ключей из каждого теста:
+    mutmut считал бы, что порчу разбора судит весь набор, и выжившая шла бы 18 минут."""
+    _env(monkeypatch, ONE)
+    monkeypatch.setattr(config, "audit", _built().model_copy())
+    _crawl(monkeypatch, ONE)
+    return ONE
+
+
 def use(monkeypatch: pytest.MonkeyPatch, sample: Sample = ONE) -> Sample:
     """Поставить набор: все ключи — в окружение (свежий `CrawlSettings()` тестов старта их видит),
-    `config.audit` — целиком, собранным из набора, `config.crawl` — копией с полем паузы."""
-    for name, value in sample.env().items():
-        if name != PAUSE or pause_is_a_key():
-            monkeypatch.setenv(name, value)
+    `config.audit` — целиком, собранным из набора, `config.crawl` — копией с полями паузы и
+    предела разных `href`: запись предела — строкой, как из окружения."""
+    _env(monkeypatch, sample)
     monkeypatch.setattr(config, "audit", config.AuditSettings())
-    if pause_is_a_key():
-        pause = {"economy_pause_seconds": sample.economy_pause_seconds}
-        monkeypatch.setattr(config, "crawl", config.crawl.model_copy(update=pause))
+    _crawl(monkeypatch, sample)
     return sample
 
 
+def _env(monkeypatch: pytest.MonkeyPatch, sample: Sample) -> None:
+    for name, value in sample.env().items():
+        if name != PAUSE or pause_is_a_key():
+            monkeypatch.setenv(name, value)
+
+
+def _crawl(monkeypatch: pytest.MonkeyPatch, sample: Sample) -> None:
+    crawl: dict[str, object] = {"page_hrefs_max": str(sample.page_hrefs_max)}
+    if pause_is_a_key():
+        crawl["economy_pause_seconds"] = sample.economy_pause_seconds
+    monkeypatch.setattr(config, "crawl", config.crawl.model_copy(update=crawl))
+
+
 def unset(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
-    """Снять ключи из окружения и пересобрать `config.audit`, пауза — `None` у `config.crawl`: как
-    процесс без этих ключей."""
+    """Снять ключи из окружения и пересобрать `config.audit`, ключи обхода — `None` у
+    `config.crawl`: как процесс без этих ключей."""
     for name in names:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(config, "audit", config.AuditSettings())
-    if PAUSE in names:
-        unpaused = config.crawl.model_copy(update={"economy_pause_seconds": None})
-        monkeypatch.setattr(config, "crawl", unpaused)
+    unset_fields = {CRAWL_FIELDS[name]: None for name in names if name in CRAWL_FIELDS}
+    monkeypatch.setattr(config, "crawl", config.crawl.model_copy(update=unset_fields))

@@ -118,7 +118,7 @@ JOBS = {
 
 
 def mutation_jobs_problems(workflow: dict[Any, Any]) -> list[str]:
-    """A289: порчи — matrix из 8 долей параллельно с `tests`, порог — джоба суммы при любом исходе
+    """A289: порчи — matrix из 12 долей параллельно с `tests`, порог — джоба суммы при любом исходе
     долей; счёт доли — артефактом; служба базы долей — как у `tests`."""
     jobs = workflow.get("jobs", {})
     shard, total = jobs.get("mutation-shard", {}), jobs.get("mutation", {})
@@ -130,11 +130,11 @@ def mutation_jobs_problems(workflow: dict[Any, Any]) -> list[str]:
         (set(jobs) == JOBS, f"джобы {sorted(jobs)}, ждём {sorted(JOBS)}"),
         (shard.get("if") == "github.event_name == 'pull_request'", "доли: не только на запросе"),
         (
-            shard.get("strategy", {}).get("matrix", {}).get("shard") == list(range(1, 9)),
-            "долей не 8",
+            shard.get("strategy", {}).get("matrix", {}).get("shard") == list(range(1, 13)),
+            "долей не 12",
         ),
         (shard.get("strategy", {}).get("fail-fast") is False, "доли: fail-fast снимет соседей"),
-        (gate.get("MUTATION_SHARD") == "${{ matrix.shard }}/8", "доли: MUTATION_SHARD не k/8"),
+        (gate.get("MUTATION_SHARD") == "${{ matrix.shard }}/12", "доли: MUTATION_SHARD не k/12"),
         (gate.get("BUDGET_SEC") == "3000", "доли: бюджет не 3000 с"),
         (gate.get("MUTATION_RECHECK_SEC") == "240", "доли: самопроверка не 240 с"),
         (
@@ -164,7 +164,7 @@ def mutation_jobs_problems(workflow: dict[Any, Any]) -> list[str]:
             download.get("with", {}).get("merge-multiple") is True,
             "сумма: счета не в одном каталоге",
         ),
-        (summed.get("MUTATION_SUM") == "8", "сумма: не 8"),
+        (summed.get("MUTATION_SUM") == "12", "сумма: не 12"),
         (summed.get("MIN_KILLED") == "60", "сумма: порог не 60 % — он судит здесь (A109)"),
         (set(summed) == {"MUTATION_SUM", "MIN_KILLED"}, f"сумма: лишнее в env {sorted(summed)}"),
     ]
@@ -256,7 +256,7 @@ def ts_sum_problems(workflow: dict[Any, Any]) -> list[str]:
 
 def test_a106_a107_a108_a109_tests_job_keeps_the_contract() -> None:
     """A99, A106–A109: таймаут по спеке, свежесть замка, службы базы и Redis по дайджесту, набор с
-    покрытием и привязкой, покрытие изменённого по отчёту джобы; мутации — 8 долей только на запросе
+    покрытием и привязкой, покрытие изменённого по отчёту джобы; мутации — 12 долей, только запрос,
     в бюджете и сумма при любом исходе долей (A289); порчи TS — записями долей с суммой TS, не во
     `frontend` (A386, A890)."""
     assert job_contract_problems(yaml.safe_load(QUALITY.read_text(encoding="utf-8"))) == []
@@ -301,10 +301,15 @@ COPIES = [
     ("A281-workers-1", r'MUTATION_WORKERS: "4"', 'MUTATION_WORKERS: "1"', "воркеров не 4"),
     ("A289-sum-not-always", r"if: always\(\) && ", "if: ", "без `if: always()`"),
     ("A289-sum-no-needs", r" {4}needs: mutation-shard\n", "", "needs не на доли"),
-    ("A289-four-shards", r"shard: \[1, 2, 3, 4, 5, 6, 7, 8\]", "shard: [1, 2, 3, 4]", "долей не 8"),
+    (
+        "A289-eight-shards",
+        r"shard: \[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12\]",
+        "shard: [1, 2, 3, 4, 5, 6, 7, 8]",
+        "долей не 12",
+    ),
     ("A289-fail-fast", r"fail-fast: false", "fail-fast: true", "fail-fast"),
-    ("A289-shard-of-4", r"\{\{ matrix\.shard \}\}/8", "{{ matrix.shard }}/4", "не k/8"),
-    ("A289-sum-of-4", r'MUTATION_SUM: "8"', 'MUTATION_SUM: "4"', "сумма: не 8"),
+    ("A289-shard-of-8", r"\{\{ matrix\.shard \}\}/12", "{{ matrix.shard }}/8", "не k/12"),
+    ("A289-sum-of-8", r'MUTATION_SUM: "12"', 'MUTATION_SUM: "8"', "сумма: не 12"),
     ("A289-sum-threshold-50", r'MIN_KILLED: "60"', 'MIN_KILLED: "50"', "сумма: порог не 60 %"),
     (
         "A289-threshold-on-shard",

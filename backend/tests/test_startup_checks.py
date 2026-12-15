@@ -657,9 +657,12 @@ def test_a192_token_is_a_secret_by_type(monkeypatch: pytest.MonkeyPatch) -> None
     assert BOT_TOKEN not in str(settings.model_dump())
 
 
+#: Ключи правила оценки версии 0: их читают и worker, и api.
+SCORE_KEYS = {"AUDIT_SCORE_WEIGHTS", "AUDIT_SCORE_MIDDLE_SHARE"}
 #: Ключи параметров аудита по процессам-читателям (A900): api судит ввод аудита и отдаёт в списке
-#: число одновременных, worker по нему берёт аудиты; migrate и reference их не читают.
-API_KEYS = {
+#: число одновременных, worker по нему берёт аудиты; правило оценки — у обоих; migrate и reference
+#: их не читают.
+API_KEYS = SCORE_KEYS | {
     "AUDIT_PAGE_LIMITS",
     "AUDIT_PAGE_LIMIT_DEFAULT",
     "AUDIT_PRIORITY_PAGES_MAX",
@@ -667,7 +670,7 @@ API_KEYS = {
     "AUDIT_PARALLEL_DEFAULT",
     "AUDIT_PARALLEL_MAX",
 }
-WORKER_KEYS = {"AUDIT_PARALLEL_DEFAULT", "AUDIT_PARALLEL_MAX"}
+WORKER_KEYS = SCORE_KEYS | {"AUDIT_PARALLEL_DEFAULT", "AUDIT_PARALLEL_MAX"}
 
 
 def test_a900_api_without_two_keys_names_both_without_values(
@@ -699,7 +702,7 @@ def test_a900_worker_without_the_parallel_ceiling_names_it(
 def test_a900_each_process_names_only_its_own_keys(
     monkeypatch: pytest.MonkeyPatch, master_key: str
 ) -> None:
-    """A900: бой без единого ключа параметров — api называет свои шесть, worker — свои два;
+    """A900: бой без единого ключа параметров — api называет свои восемь, worker — свои четыре;
     reference и migrate ключей параметров не требуют."""
     params_sample.unset(monkeypatch, *API_KEYS, *WORKER_KEYS)
     env = full_env(master_key)
@@ -720,19 +723,36 @@ def test_api_reads_each_setting_with_only_its_own_keys(
     assert spec.fit(spec.default()) is not None
 
 
+@pytest.mark.parametrize("process", ["api", "worker"])
+def test_the_score_rule_is_read_with_only_the_keys_of_its_reader(
+    monkeypatch: pytest.MonkeyPatch, process: sc.Process
+) -> None:
+    """В окружении из ключей параметров — только те, что проверка старта требует от процесса:
+    правило оценки версии 0 читается и проходит свою проверку. Иначе старт зелёный, а отказ — на
+    первом чтении сводки; общая фикстура ставит ключи всех процессов разом и нехватку прячет."""
+    params_sample.unset(monkeypatch, *(set(params_sample.KEYS) - sc.required(process)))
+    spec = registry.setting("score_rule")
+    assert spec is not None
+    sample = params_sample.ONE
+    assert spec.fit(registry.default_of(spec)) == {
+        "weights": sample.score_weights,
+        "middle_share": sample.score_middle_share,
+    }
+
+
+@pytest.mark.parametrize("key", list(params_sample.CRAWL_FIELDS))
 def test_crawl_key_without_a_value_is_judged_by_the_same_rule(
-    monkeypatch: pytest.MonkeyPatch, master_key: str
+    monkeypatch: pytest.MonkeyPatch, master_key: str, key: str
 ) -> None:
     """Поле `CrawlSettings` без значения, чьё имя в списке процесса, — та же причина «не задан» с
-    именем ключа; судится `config.crawl` в момент вызова. Пауза экономного режима — ключ из списка
-    worker, без подмены списка в тесте."""
-    pause = "CRAWL_ECONOMY_PAUSE_SECONDS"
+    именем ключа; судится `config.crawl` в момент вызова, окружение то же. Пауза экономного режима
+    и предел разных `href` страницы — ключи из списка worker, без подмены списка в тесте."""
     env = full_env(master_key)
     assert prod(monkeypatch, "worker", **env) == []
-    empty = config.CrawlSettings.model_construct(economy_pause_seconds=None)
+    empty = config.crawl.model_copy(update={params_sample.CRAWL_FIELDS[key]: None})
     monkeypatch.setattr(config, "crawl", empty)
     given = prod(monkeypatch, "worker", **env)
-    assert (given, sc.UNSET) == ([sc.Problem(pause, sc.UNSET)], "не задан")
+    assert (given, sc.UNSET) == ([sc.Problem(key, sc.UNSET)], "не задан")
     assert prod(monkeypatch, "api", **env) == []
 
 

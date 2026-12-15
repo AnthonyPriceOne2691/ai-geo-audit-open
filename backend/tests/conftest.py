@@ -40,7 +40,6 @@ from run_summary import (  # noqa: F401 -- хуки итога A106 подклю
 )
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from ai_geo_audit import config
 from ai_geo_audit.config import master_key
 from ai_geo_audit.logs import setup as log_setup
 from ai_geo_audit.storage import build_engine, dispose_engine
@@ -105,7 +104,7 @@ def pytest_unconfigure(config: pytest.Config) -> None:
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Переменные конфига из окружения разработчика тестам не видны."""
-    for name in config.env_names():
+    for name in params_sample.variables():
         monkeypatch.delenv(name, raising=False)
 
 
@@ -114,7 +113,7 @@ def audit_params(clean_env: None, monkeypatch: pytest.MonkeyPatch) -> params_sam
     """Условные значения ключей параметров аудита и паузы — набор `ONE`, после `clean_env` явной
     зависимостью: без неё порядок автоприменения мог бы стереть набор. Другой набор — тот же
     `params_sample.use` в тесте."""
-    return params_sample.use(monkeypatch)
+    return params_sample.start(monkeypatch)
 
 
 @pytest.fixture(autouse=True)

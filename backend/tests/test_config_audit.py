@@ -19,7 +19,9 @@ from ai_geo_audit.refusal import invalid_settings
 #: Ключи параметров аудита — по набору, без обращения к модулю ключей при сборе: до кода тесты
 #: краснеют на проверке, а не на импорте.
 AUDIT_KEYS = [key for key in params_sample.KEYS if key.startswith("AUDIT_")]
-NUMBER_KEYS = [key for key in AUDIT_KEYS if key != "AUDIT_PAGE_LIMITS"]
+#: Ключи правила оценки — свой разбор (`test_config_score.py`): не числа и не варианты.
+SCORE_KEYS = ("AUDIT_SCORE_WEIGHTS", "AUDIT_SCORE_MIDDLE_SHARE")
+NUMBER_KEYS = [key for key in AUDIT_KEYS if key not in ("AUDIT_PAGE_LIMITS", *SCORE_KEYS)]
 
 
 def fields() -> dict[str, str]:
@@ -40,10 +42,10 @@ def refusal(invalid: ValidationError) -> list[str]:
     return invalid_settings("api", invalid).splitlines()[1:]
 
 
-def test_the_audit_keys_are_six_and_are_config_names() -> None:
-    """Ключей параметров аудита шесть, все — у полей `AuditSettings`; класс — в `DOMAINS`: имена
-    видят `env_names()` и сверка образца окружения."""
-    assert sorted(AUDIT_KEYS) == sorted(fields()) and len(fields()) == 6
+def test_the_audit_keys_are_config_names() -> None:
+    """Ключей параметров аудита восемь — шесть параметров и два правила оценки, все — у полей
+    `AuditSettings`; класс — в `DOMAINS`: имена видят `env_names()` и сверка образца окружения."""
+    assert sorted(AUDIT_KEYS) == sorted(fields()) and len(fields()) == 8
     assert config.AuditSettings in config.DOMAINS
     assert set(fields()) <= set(config.env_names())
 
@@ -64,6 +66,19 @@ def test_each_key_reads_as_its_sample(
     names = fields().values()
     got = {name: config.need(config.audit, name) for name in names}
     assert got == {name: getattr(sample, name) for name in names}
+
+
+def test_the_sample_before_each_test_is_a_copy_of_one_object(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Без номера: набор перед тестом — копия объекта, собранного один раз на процесс, и равен
+    свежей сборке. Разбор ключей из каждого теста не зовётся, правка объекта соседу не видна."""
+    before, fresh = config.audit, config.AuditSettings()
+    built: list[None] = []
+    monkeypatch.setattr(config, "AuditSettings", lambda: built.append(None))
+    params_sample.start(monkeypatch)
+    assert (config.audit == before == fresh, config.audit is before, built) == (True, False, [])
+    assert params_sample.variables() == tuple(config.env_names())
 
 
 def test_need_reads_at_call_time(monkeypatch: pytest.MonkeyPatch) -> None:

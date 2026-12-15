@@ -41,12 +41,15 @@ root_packages =
 # поставка, которой он понадобится.
 # Обход `crawl` (Ч4.2) — независимый сосед `sets` в одном слое: стоит на `net`, `config` и ниже,
 # наборов не знает, и наборы — его; запись страниц Ч4.4 ляжет в него же, над `storage`.
+# Проверки `checks` (Ч5.1) — свой слой под `api | worker`, над `queue | audits`: читают аудит,
+# набор и справочник; аудиты и наборы проверок не знают, их берут этап воркера и `api`.
 # --------------------------------------------------------------------
 [importlinter:contract:ai-geo-audit-layered]
 name = ai_geo_audit: api -> settings -> storage -> alerts -> logs -> config -> refusal
 type = layers
 layers =
     api | worker
+    checks
     queue | audits
     sets | crawl
     settings | reference | access

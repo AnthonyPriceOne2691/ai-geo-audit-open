@@ -80,9 +80,9 @@
 
 - Гейт `scripts/delivery_check.py --diff-base 70e150e`, фаза verify — 0 ошибок, 3
   предупреждения: ревью рисковых мест (чтение третьей), подпись необратимого (окно владельца),
-  `asserts_reviewed_by` (ведущая); breakers — файлов 21, `net_loc` 2555 (+2598/−43).
+  `asserts_reviewed_by` (ведущая); breakers — файлов 21, `net_loc` 2558 (+2601/−43).
 - Хуки: pre-commit на всех файлах каждого коммита T3 и T6 — чисто; pre-push
-  `--from-ref 70e150e --to-ref 16146a0` — dead-code, delivery-gate, baseline-ratchet,
+  `--from-ref 70e150e --to-ref 179317c` — dead-code, delivery-gate, baseline-ratchet,
   new-dependency, root-guard — Passed.
 - mypy по `scripts/stack_oracle_up.py`, `scripts/stack_oracle_deploy.py`, `memo_fakes.py`,
   `test_stack_oracle_up_memo.py` — без замечаний.

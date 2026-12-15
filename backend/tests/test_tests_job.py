@@ -55,7 +55,7 @@ def job_contract_problems(workflow: dict[Any, Any]) -> list[str]:
     run = str(step(job, "Тесты с покрытием").get("run", ""))
     diff = step(job, "Diff coverage").get("env", {})
     checks = [
-        (job.get("timeout-minutes") == 30, f"таймаут {job.get('timeout-minutes')!r}, ждём 30"),
+        (job.get("timeout-minutes") == 45, f"таймаут {job.get('timeout-minutes')!r}, ждём 45"),
         (
             "uv lock --check" in str(step(job, "Замок свежий").get("run", "")),
             "замок: свежесть не сверяется (`uv sync --frozen` её не видит)",
@@ -286,7 +286,7 @@ COPIES = [
         "доли: не только на запросе",
     ),
     ("A108-diff-area", r"LINT_PY_SRC: backend\n", "LINT_PY_SRC: backend/src\n", "LINT_PY_SRC"),
-    ("A99-timeout-40", r"timeout-minutes: 30\n", "timeout-minutes: 40\n", "ждём 30"),
+    ("A99-timeout-40", r"timeout-minutes: 45\n", "timeout-minutes: 40\n", "ждём 45"),
     ("A289-shard-timeout-30", r"timeout-minutes: 60\n", "timeout-minutes: 30\n", "ждём 60"),
     (
         "A289-budget-1200",

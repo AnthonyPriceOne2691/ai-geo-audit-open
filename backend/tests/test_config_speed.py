@@ -6,8 +6,8 @@
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
+import envguard
 import pytest
 from psi_fakes import K
 from pydantic import ValidationError
@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from ai_geo_audit import config
 from ai_geo_audit.refusal import invalid_settings
 
-ENV_EXAMPLE = Path(__file__).resolve().parents[2] / ".env.example"
+ENV_EXAMPLE = envguard.EXAMPLE
 
 
 def test_a1061_defaults_without_environment() -> None:

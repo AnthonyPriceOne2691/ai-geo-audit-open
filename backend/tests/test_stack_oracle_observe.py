@@ -8,11 +8,13 @@ from __future__ import annotations
 import importlib
 import inspect
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import urlsplit
 
 import dbtools
 import pytest
@@ -145,7 +147,8 @@ def test_a213_injected_values_are_the_quoted_assignments() -> None:
     stub = memo.injected(found("observe-migrate-stub").command)
     assert stub == [URL_HEAD + "CHANGE_ME" + URL_TAIL, "CHANGE_ME"]
     worker = memo.injected(found("observe-worker-stub").command)
-    assert worker == [APP_HEAD + "CHANGE_ME" + URL_TAIL, "CHANGE_ME"]
+    assert worker[:2] == [APP_HEAD + "CHANGE_ME" + URL_TAIL, "CHANGE_ME"]
+    assert len(worker) == 4 and worker[3] == urlsplit(worker[2]).password
     for name in ("observe-database", "observe-worker-exits", "observe-worker-journal"):
         assert memo.injected(found(name).command) == [], name
 
@@ -173,32 +176,46 @@ EXITS = (
 STARTED = '{"message": "воркер: слушаю очередь audits"}\n'
 IDLE = '{"message": "задача аудита: в очереди нет ждущих аудитов"}\n'
 MISSED = '{"message": "воркер: звонок на старте не прошёл: ConnectionError"}\n'
+STOPPED = '{"message": "воркер: остановлен"}\n'
+#: Копия worker в строке события: имя проекта, сервис и номер.
+WORKER_RE = re.compile(r"ai-geo-audit-worker-[0-9]+ ")
 #: Ответ копии worker о реестре упавших.
 EMPTY = "упавших задач в реестре: 0\n"
-#: Подставные `docker` и `journalctl`: вызов — в файл, ответ — из окружения.
+#: Подставные `docker` и `journalctl`: вызов — в файл; ответы — из окружения и, у журнала
+#: копии, из файла `$JOURNALS/<Id>`, без отбора по копии — `$JOURNALS/all`.
 FAKES = {
     "docker": (
-        'printf \'%s\\n\' "$*" >> "$CALLS"\n'
-        'case "$1" in\n  events) printf \'%s\' "$EVENTS" ;;\n'
-        "  compose) cat > /dev/null; printf '%s' \"$REGISTRY\" ;;\nesac\n"
+        'printf \'docker %s\\n\' "$*" >> "$CALLS"\n'
+        'case "$*" in\n  events*) printf \'%s\' "$EVENTS" ;;\n'
+        "  *' ps -q worker') printf '%s' \"$COPIES\" ;;\n"
+        "  *' exec '*) cat > /dev/null; printf '%s' \"$REGISTRY\" ;;\nesac\n"
     ),
-    "journalctl": 'printf \'%s\\n\' "$*" >> "$CALLS"\nprintf \'%s\' "$JOURNAL"\n',
+    "journalctl": (
+        'printf \'journalctl %s\\n\' "$*" >> "$CALLS"\nfile=all\n'
+        'for arg in "$@"; do\n  case "$arg" in CONTAINER_ID_FULL=*) file=${arg#*=} ;; esac\n'
+        'done\ncat "$JOURNALS/$file" 2>/dev/null\n'
+    ),
 }
 
 
-def worker_block(tmp_path: Path, name: str, **said: str) -> tuple[list[str], str, list[str]]:
+def worker_block(
+    tmp_path: Path, name: str, journals: dict[str, str], **said: str
+) -> tuple[list[str], str, list[str]]:
     """Команда наблюдения памятки под `bash`, как `memo.script`, но `dc` — подставной `docker
     compose` без каталога сервиса. Ответ — причины суда, вывод одним потоком и вызовы."""
-    tools = tmp_path / "bin"
+    tools, folder = tmp_path / "bin", tmp_path / "journals"
     tools.mkdir()
+    folder.mkdir()
     for tool_name, body in FAKES.items():
         (tools / tool_name).write_text(f"#!/bin/sh\n{body}", encoding="utf-8")
         (tools / tool_name).chmod(0o755)
+    for copy, text in journals.items():
+        (folder / copy).write_text(text, encoding="utf-8")
     calls, obs = tmp_path / "calls.txt", found(name)
     calls.touch()
     body = f'set -u\nexec 2>&1\ndc() {{ docker compose "$@"; }}\n{obs.command}'
     env = {"PATH": f"{tools}:/usr/bin:/bin", "CALLS": str(calls), "LC_ALL": "C.UTF-8"}
-    env |= {"EVENTS": "", "REGISTRY": EMPTY, "JOURNAL": STARTED + IDLE} | said
+    env |= {"EVENTS": "", "COPIES": "", "REGISTRY": EMPTY, "JOURNALS": str(folder)} | said
     done = subprocess.run(
         ["bash", "-c", body], env=env, capture_output=True, text=True, check=False, timeout=30
     )
@@ -208,9 +225,15 @@ def worker_block(tmp_path: Path, name: str, **said: str) -> tuple[list[str], str
 
 def test_a213_worker_stub_refusal_names_the_address() -> None:
     """Разовый старт worker с заглушкой адреса базы — только ему: отказ словами с именем ключа,
-    код не 0; заглушка — роли сервиса, чужая роль дала бы другую причину."""
+    код не 0; заглушка — роли сервиса, чужая роль дала бы другую причину. Очередь у разовой
+    копии — неотвечающий адрес на петле контейнера: пропусти проверка старта заглушку, копия не
+    возьмёт ждущие аудиты из настоящей очереди, а откажет «очередь не ответила»."""
     obs = found("observe-worker-stub")
-    assert 'DATABASE_URL="$stub" dc run --rm -T --no-deps -e DATABASE_URL worker' in obs.command
+    run = 'DATABASE_URL="$stub" REDIS_URL="$silent" dc run --rm -T --no-deps -e DATABASE_URL'
+    assert f"{run} -e REDIS_URL worker" in " ".join(obs.command.replace("\\\n", " ").split())
+    silent = urlsplit(memo.injected(obs.command)[2])
+    assert (silent.scheme, silent.hostname, silent.port) == ("redis", "127.0.0.1", 1)
+    assert len(silent.password or "") >= 12
     assert obs.code == "!0"
     assert obs.expected == (
         "Процесс «worker» не стартует в боевом режиме:",
@@ -229,44 +252,88 @@ def test_a213_database_counts_worker_task_connections() -> None:
 
 
 @pytest.mark.parametrize(
-    ("events", "red"),
+    ("events", "stopped", "red"),
     [
-        (EXITS, ""),
-        (EXITS + "ai-geo-audit-worker-3 137\n", "код выхода не 0 у копий worker: 1"),
-        ("ai-geo-audit-worker-run-0a1b2c3d4e5f 1\n", "выходов копий worker за 2 ч: нет"),
+        (EXITS, 2, ""),
+        (
+            EXITS + "ai-geo-audit-worker-3 137\n",
+            3,
+            "код выхода не 0 у копий worker: 1",
+        ),
+        ("ai-geo-audit-worker-run-0a1b2c3d4e5f 1\n", 0, "выходов копий worker за 2 ч: нет"),
+        (EXITS, 1, "записей «воркер: остановлен» по числу выходов: нет — 1 при выходах 2"),
     ],
 )
-def test_a213_worker_exits_judge_copies_only(tmp_path: Path, events: str, red: str) -> None:
+def test_a213_worker_exits_judge_copies_only(
+    tmp_path: Path, events: str, stopped: int, red: str
+) -> None:
     """Коды выхода копий worker по событиям докера за окно с концом — команда кончается сама;
-    разовые контейнеры и копии чужого проекта не в счёт; выхода копий нет — тоже красное."""
-    problems, out, calls = worker_block(tmp_path, "observe-worker-exits", EVENTS=events)
+    разовые контейнеры и копии чужого проекта не в счёт; выхода копий нет — тоже красное. У
+    каждого выхода — запись «воркер: остановлен» в журнале копий с теми же именами."""
+    journals = {"all": STOPPED * stopped}
+    problems, out, calls = worker_block(tmp_path, "observe-worker-exits", journals, EVENTS=events)
     assert (problems == []) == (not red), out
     assert not red or red in out.splitlines()
-    assert calls[0].startswith("events --since 2h --until 0s --filter event=die")
+    assert calls[0].startswith("docker events --since 2h --until 0s --filter event=die")
+    copies = sorted({row.split()[0] for row in events.splitlines() if WORKER_RE.match(row)})
+    names = " ".join(f"CONTAINER_NAME={name}" for name in copies)
+    tail = f"--since 2 hours ago -o cat --no-pager {names}"
+    assert red == "выходов копий worker за 2 ч: нет" or calls[1].endswith(tail)
+
+
+#: Id копий worker от `dc ps -q worker`.
+WORKER_IDS = "a1\nb2\n"
 
 
 @pytest.mark.parametrize(
-    ("journal", "registry", "red"),
+    ("copies", "journals", "registry", "red"),
     [
-        (STARTED + IDLE, EMPTY, ""),
-        (STARTED + MISSED + IDLE, EMPTY, "звонок на старте не прошёл: 1"),
-        (STARTED, EMPTY, "исход «в очереди нет ждущих аудитов»: нет"),
-        ("", EMPTY, "стартов копий worker за 2 ч: нет"),
-        (STARTED + IDLE, "упавших задач в реестре: 2\n", "упавших задач в реестре: 2"),
+        (WORKER_IDS, {"a1": STARTED, "b2": STARTED, "all": IDLE * 2}, EMPTY, ""),
+        (
+            WORKER_IDS,
+            {"a1": STARTED, "all": IDLE * 2},
+            EMPTY,
+            "копии worker со стартом за 2 ч: 1 из 2",
+        ),
+        (
+            WORKER_IDS,
+            {"a1": STARTED + MISSED, "b2": STARTED, "all": IDLE * 2},
+            EMPTY,
+            "звонок на старте не прошёл: 1",
+        ),
+        (
+            WORKER_IDS,
+            {"a1": STARTED, "b2": STARTED, "all": IDLE},
+            EMPTY,
+            "исходов «в очереди нет ждущих аудитов» не меньше копий: нет — 1 при копиях 2",
+        ),
+        ("", {"all": IDLE}, EMPTY, "копии worker со стартом за 2 ч: 0 из 0"),
+        (
+            WORKER_IDS,
+            {"a1": STARTED, "b2": STARTED, "all": IDLE * 2},
+            "упавших задач в реестре: 2\n",
+            "упавших задач в реестре: 2",
+        ),
     ],
 )
 def test_a213_worker_journal_ring_outcome_and_failed_registry(
-    tmp_path: Path, journal: str, registry: str, red: str
+    tmp_path: Path, copies: str, journals: dict[str, str], registry: str, red: str
 ) -> None:
-    """Журнал копий за окно: старты есть, звонок на старте без сбоя, исход «в очереди нет ждущих
-    аудитов» есть; реестр упавших rq читает копия worker — пуст."""
+    """Журнал каждой копии за окно — по её Id: старт есть, звонок на старте без сбоя; исходов «в
+    очереди нет ждущих аудитов» — не меньше копий: задачу звонка берёт любая копия, поэтому исход
+    считается по всем; реестр упавших rq читает копия worker — пуст."""
     problems, out, calls = worker_block(
-        tmp_path, "observe-worker-journal", JOURNAL=journal, REGISTRY=registry
+        tmp_path, "observe-worker-journal", journals, COPIES=copies, REGISTRY=registry
     )
     assert (problems == []) == (not red), out
     assert not red or red in out.splitlines()
-    assert calls[0] == "-t ai-geo-audit-worker --since 2 hours ago -o cat --no-pager"
-    assert calls[1].startswith("compose exec -T worker python -")
+    assert calls[0].endswith(" ps -q worker")
+    each = "-t ai-geo-audit-worker CONTAINER_ID_FULL={} --since 2 hours ago -o cat --no-pager"
+    ids = copies.split()
+    assert calls[1 : 1 + len(ids)] == [f"journalctl {each.format(i)}" for i in ids]
+    whole = "journalctl -t ai-geo-audit-worker --since 2 hours ago -o cat --no-pager"
+    assert calls[1 + len(ids)] == whole
+    assert " exec -T worker python -" in calls[2 + len(ids)]
 
 
 class Registry:

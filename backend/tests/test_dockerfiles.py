@@ -249,6 +249,18 @@ def main_closure(lock: Path = LOCK) -> set[str]:
     return {name for name, _ in seen}
 
 
+def apt_names(args: str) -> list[str]:
+    """Пакеты ОС команды `RUN` — имена после `apt-get install` (`apt install`) с `=версия`, если
+    она есть."""
+    names = []
+    for part in re.split(r"&&|;|\|", args):
+        words = part.split()
+        if not {"apt-get", "apt"} & set(words) or "install" not in words:
+            continue
+        names += [w for w in words[words.index("install") + 1 :] if not w.startswith("-")]
+    return names
+
+
 def unpinned_problems(path: Path, current: frozenset[str] = frozenset()) -> list[str]:
     """Пакет ОС — только с версией: у `apt-get install` каждое имя — `имя=версия`, кроме имён
     `current` — их версия текущая при сборке; зависимости Playwright его командой (`install-deps`,
@@ -259,24 +271,49 @@ def unpinned_problems(path: Path, current: frozenset[str] = frozenset()) -> list
             continue
         if re.search(r"\binstall-deps\b|--with-deps\b", args):
             problems.append(f"{path.name}:{number}: пакеты без версий — install-deps Playwright")
-        for part in re.split(r"&&|;|\|", args):
-            words = part.split()
-            if not {"apt-get", "apt"} & set(words) or "install" not in words:
-                continue
-            names = [w for w in words[words.index("install") + 1 :] if not w.startswith("-")]
-            bare = [name for name in names if "=" not in name and name not in current]
-            problems += [f"{path.name}:{number}: пакет без версии — {name}" for name in bare]
+        bare = [name for name in apt_names(args) if "=" not in name and name not in current]
+        problems += [f"{path.name}:{number}: пакет без версии — {name}" for name in bare]
     return problems
+
+
+def final_stage(path: Path) -> list[tuple[int, str, str]]:
+    """Инструкции итоговой стадии — от последнего `FROM`."""
+    found = instructions(path)
+    last = max(index for index, (_, word, _) in enumerate(found) if word == "FROM")
+    return found[last:]
+
+
+def stage_pins(path: Path) -> dict[str, str]:
+    """Пакеты ОС итоговой стадии, что ставятся точной версией, — имя → версия."""
+    pinned = (
+        name for _, word, args in final_stage(path) if word == "RUN" for name in apt_names(args)
+    )
+    return dict(name.split("=", 1) for name in pinned if "=" in name)
+
+
+def base_fix_problems(path: Path, service: Path = BACKEND_IMAGE) -> list[str]:
+    """Исправления базы: что итоговая стадия образа сервиса ставит точной версией поверх общей
+    базы — исправления находок скана CI из Debian, — итоговая стадия образа browser ставит той же
+    версией: база одна, находки у неё те же. Нет или другая версия — красное с номером строки
+    первого `apt-get install` итоговой стадии, а без него — строки `FROM`."""
+    stage = final_stage(path)
+    installs = [number for number, word, args in stage if word == "RUN" and apt_names(args)]
+    at = installs[0] if installs else stage[0][0]
+    ours = stage_pins(path)
+    return [
+        f"{path.name}:{at}: нет {name}={version} — исправление базы образа backend"
+        for name, version in stage_pins(service).items()
+        if ours.get(name) != version
+    ]
 
 
 def last_user(path: Path) -> tuple[int, str | None]:
     """Последний `USER` итоговой стадии — номер строки и пользователь без группы; `USER` нет —
     номер строки последнего `FROM` и `None`."""
-    found = instructions(path)
-    last = max(index for index, (_, word, _) in enumerate(found) if word == "FROM")
-    users = [(number, args) for number, word, args in found[last:] if word == "USER"]
+    stage = final_stage(path)
+    users = [(number, args) for number, word, args in stage if word == "USER"]
     if not users:
-        return found[last][0], None
+        return stage[0][0], None
     number, args = users[-1]
     return number, args.split(":")[0].strip()
 
@@ -365,11 +402,13 @@ def copy_problems(path: Path) -> list[str]:
 def browser_problems(path: Path = BROWSER_IMAGE, lock: Path = LOCK) -> list[str]:
     """A1431: правила образа browser — базы по дайджесту с линий образа сервиса, пакеты Python —
     `uv sync` по замку, пакеты ОС — с версиями, кроме chromium (`CURRENT_AT_BUILD`), не root и не
-    UID worker, Playwright замка, Chromium не с CDN Playwright, только код службы."""
+    UID worker, Playwright замка, Chromium не с CDN Playwright, только код службы. Сверх A1431 —
+    исправления базы образа сервиса."""
     return [
         *from_problems(path, BROWSER_LINES),
         *install_problems(path, "uv sync"),
         *unpinned_problems(path, CURRENT_AT_BUILD),
+        *base_fix_problems(path),
         *user_problems(path),
         *uid_problems(path),
         *playwright_problems(path, lock),
@@ -485,6 +524,8 @@ FURTHER = [
         "ENV PLAYWRIGHT_DOWNLOAD_HOST=https://mirror.example\n",
         "CDN Playwright",
     ),
+    ("исправление базы снято", r"libc6=\S+\s+", "", "исправление базы"),
+    ("исправление базы другой версии", r"(?<=openssl=)\S+", "3.5.7-1~deb13u3", "исправление базы"),
 ]
 
 
@@ -502,13 +543,50 @@ def test_further_spoiled_browser_dockerfile_is_red(
 ) -> None:
     """Сверх порч A1431: зависимости Playwright его командой — без версий; в образе весь
     контекст, миграции или файл `.env`; последний `USER` — UID worker или имя; Chromium с CDN
-    Playwright — `playwright install` или свой хост загрузки — красное с причиной и номером
-    строки."""
+    Playwright — `playwright install` или свой хост загрузки; исправление базы образа сервиса
+    снято или другой версии — красное с причиной и номером строки."""
     path, start = spoiled(tmp_path, BROWSER_IMAGE, pattern, repl)
     problems = browser_problems(path)
     assert problems, spoil
     assert all(problem.startswith(f"Dockerfile:{start}:") for problem in problems)
     assert any(why in problem for problem in problems)
+
+
+def test_the_browser_image_takes_the_base_fixes_of_the_backend_image() -> None:
+    """База образов browser и backend одна. Что образ backend ставит точной версией поверх неё
+    (исправления находок скана CI из Debian), образ browser ставит той же версией. Без этого скан
+    CI красный по browser на находках, что в backend уже закрыты (прогон CI 2026-12-15)."""
+    fixes = stage_pins(BACKEND_IMAGE)
+    assert fixes
+    assert fixes.items() <= stage_pins(BROWSER_IMAGE).items()
+
+
+def test_a_new_base_fix_of_the_backend_image_is_red_for_the_browser_image(tmp_path: Path) -> None:
+    """Новое исправление базы в образе backend — красное для образа browser, пока он его не
+    ставит: с именем, версией и строкой `apt-get install` файла browser."""
+    backend, _ = spoiled(
+        tmp_path, BACKEND_IMAGE, r"(libc-bin=\S+)", r"\1 libexpat1=2.7.1-2+deb13u9"
+    )
+    lines = BROWSER_IMAGE.read_text(encoding="utf-8").splitlines()
+    at = next(n for n, line in enumerate(lines, 1) if line.startswith("RUN apt-get update"))
+    expected = f"Dockerfile:{at}: нет libexpat1=2.7.1-2+deb13u9 — исправление базы образа backend"
+    assert base_fix_problems(BROWSER_IMAGE, service=backend) == [expected]
+
+
+def test_base_fixes_count_only_in_the_final_stage(tmp_path: Path) -> None:
+    """Исправления базы в ранней стадии в образ не едут. Итоговая стадия без `apt-get install` —
+    каждое исправление красное со строкой её `FROM`."""
+    base = f"python:3.12-slim@sha256:{'0' * 64}"
+    pins = " ".join(f"{name}={version}" for name, version in stage_pins(BACKEND_IMAGE).items())
+    path = tmp_path / "Dockerfile"
+    path.write_text(
+        f"FROM {base} AS early\nRUN apt-get install --yes {pins}\nFROM {base} AS browser\n"
+        "USER 10002\n",
+        encoding="utf-8",
+    )
+    problems = base_fix_problems(path)
+    assert len(problems) == len(stage_pins(BACKEND_IMAGE))
+    assert all(problem.startswith("Dockerfile:3: нет ") for problem in problems)
 
 
 def test_a_browser_image_outside_the_scan_list_is_named(monkeypatch: pytest.MonkeyPatch) -> None:

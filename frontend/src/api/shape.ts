@@ -15,6 +15,8 @@ export const isCount: Guard<number> = (value): value is number =>
 /** Целое ≥ 1: номер редакции, версии, набора. */
 export const isNumber: Guard<number> = (value): value is number => isCount(value) && value >= 1;
 
+export const isFlag: Guard<boolean> = (value): value is boolean => typeof value === 'boolean';
+
 export function orNull<T>(guard: Guard<T>): Guard<T | null> {
   return (value): value is T | null => value === null || guard(value);
 }

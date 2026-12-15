@@ -1,5 +1,5 @@
 // Шаг записи и отказ словами экрана (A1656–A1658): вид по `kind` договора Ч2.3, причины и срок из
-// ошибки клиента; строки и что предложить; минуты срока — вверх; обратный счёт — по часам, с полного
+// ошибки клиента, «набора нет» — свой вид (A1690); строки и что предложить; минуты срока — вверх; обратный счёт — по часам, с полного
 // срока от отметки отказа; шаг в пути — один, повтор — тот же шаг.
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -34,6 +34,7 @@ describe('A1656, A1657: вид отказа', () => {
     ['too-many-changes', 'limit'],
     ['busy', 'busy'],
     ['unavailable', 'unavailable'],
+    ['not-found', 'gone'],
     ['permission', 'other'],
     ['invalid', 'other'],
     ['constructor', 'other'],
@@ -129,6 +130,7 @@ describe('A1656, A1657: строки отказа и что предложить
     ['busy', ['Текст сервера'], 'retry'],
     ['too-many-changes', ['Текст сервера'], null],
     ['rejected', ['Текст сервера'], null],
+    ['not-found', ['Текст сервера'], null],
     ['permission', ['Текст сервера'], null],
   ] as const)('A1657: %s — строки %j, предложить %s', (kind, lines, remedy) => {
     const failure = failureOf(server(kind));

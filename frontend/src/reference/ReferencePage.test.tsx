@@ -11,8 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Reference } from '../api/reference';
 import { App } from '../App';
-import { answerQueue } from '../test/audits';
 import { reply, sample } from '../test/contract';
+import { answerSections } from '../test/frame';
 import {
   answerReference,
   CARD_92,
@@ -29,9 +29,9 @@ import {
 import { renderWithProviders } from '../test/render';
 import { answer, json, requests, type Reply } from '../test/server';
 import { ME_A, S, signIn } from '../test/session';
+import classes from '../theme/table.module.css';
 
 import { ReferencePage } from './ReferencePage';
-import classes from './table.module.css';
 
 const TITLE = 'Справочник проверок';
 const PREVIEW = '/api/reference/preview';
@@ -466,8 +466,7 @@ describe('A1652, A1653: пустой справочник и право прав
     ['Юзер', ME_U, false],
   ] as const)('A1653 К4: %s — «Изменить» есть: %s; таблица та же', async (_, me, can) => {
     answer('GET', '/api/health', reply(sample('health-ok')));
-    answerQueue();
-    answerReference(REFERENCE_F);
+    answerSections(REFERENCE_F);
     signIn(json(200, me));
     render(<App />);
     expect(await rows()).toEqual(ROWS_F);
@@ -842,7 +841,7 @@ describe('A1658, A1659: двойное нажатие и что не уходи�
 
   it('A1660 К11: стили таблицы — без цветов и теней мимо токенов; ячейки не переносятся, на телефоне — ярусы с подписями', () => {
     const here = dirname(fileURLToPath(import.meta.url));
-    const css = readFileSync(join(here, 'table.module.css'), 'utf8');
+    const css = readFileSync(join(here, '..', 'theme', 'table.module.css'), 'utf8');
     expect(css).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|oklch\(|box-shadow/i);
     const colors = [...css.matchAll(/(?:^|[\s;{])(?:color|border[a-z-]*)\s*:\s*([^;]+);/g)];
     expect(colors.length).toBeGreaterThan(0);

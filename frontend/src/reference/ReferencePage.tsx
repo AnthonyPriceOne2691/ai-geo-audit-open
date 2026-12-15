@@ -3,13 +3,13 @@
 // До первого ответа — «Спрашиваем справочник…»; сбой — словами клиента и «Повторить»; пока едет
 // повтор, на экране прежний ответ (`UI_RULES.md`, «Отказы на экране»). Не вышло перечитать — прежняя
 // таблица и «Не обновилось…» над ней.
-import { Button, Container, Text, Title } from '@mantine/core';
+import { Container, Text, Title } from '@mantine/core';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 
 import { useReading, type Reading } from '../api/failure';
 import { getReference, REFERENCE_KEY, type Reference, type Revision } from '../api/reference';
-import { Stale } from '../theme/refusal';
+import { Asking, Stale } from '../theme/refusal';
 import { words } from '../words';
 
 import { CheckCardView } from './CheckCardView';
@@ -33,21 +33,6 @@ function revisionLine(revision: Revision): string {
       ? SAY.fromEdit(stamp)
       : SAY.fromFile(revision.source_date === null ? stamp : dayOf(revision.source_date));
   return `${SAY.revision(revision.number)} · ${source}`;
-}
-
-function Asking({ failure, waiting, loading, onRetry }: Reading) {
-  return (
-    <>
-      <Text role="status" mt="sm">
-        {failure ?? SAY.asking}
-      </Text>
-      {failure === null ? null : (
-        <Button mt="sm" loading={loading} disabled={waiting} onClick={onRetry}>
-          {SAY.retry}
-        </Button>
-      )}
-    </>
-  );
 }
 
 function Loaded({
@@ -91,7 +76,7 @@ function Body({
   reading: Reading;
   canEdit: boolean;
 }) {
-  if (data === undefined) return <Asking {...reading} />;
+  if (data === undefined) return <Asking asking={SAY.asking} retry={SAY.retry} {...reading} />;
   if (data.revision === null) {
     return (
       <Text role="status" mt="sm">

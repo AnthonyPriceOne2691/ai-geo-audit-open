@@ -19,6 +19,7 @@ from ai_geo_audit.config.domains import (
     WorkerSettings,
 )
 from ai_geo_audit.config.login import LoginSettings
+from ai_geo_audit.config.speed import PsiSettings
 
 app = AppSettings()
 storage = StorageSettings()
@@ -33,6 +34,7 @@ alerts = AlertSettings()
 crawl = CrawlSettings()
 worker = WorkerSettings()
 audit = AuditSettings()
+psi = PsiSettings()
 
 DOMAINS: tuple[type[Settings], ...] = (
     AppSettings,
@@ -46,6 +48,7 @@ DOMAINS: tuple[type[Settings], ...] = (
     CrawlSettings,
     WorkerSettings,
     AuditSettings,
+    PsiSettings,
 )
 
 
@@ -66,6 +69,7 @@ __all__ = [
     "LogSettings",
     "LoginSettings",
     "NotSetError",
+    "PsiSettings",
     "Settings",
     "StorageSettings",
     "WorkerSettings",
@@ -79,6 +83,7 @@ __all__ = [
     "keys",
     "logs",
     "need",
+    "psi",
     "sign_in",
     "storage",
     "worker",

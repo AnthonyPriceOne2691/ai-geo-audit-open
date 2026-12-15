@@ -6,10 +6,10 @@ import { Button, NativeSelect, Stack, Table, TextInput } from '@mantine/core';
 
 import type { CheckRow, Reference } from '../api/reference';
 import { TableHead } from '../theme/table';
+import classes from '../theme/table.module.css';
 import { words } from '../words';
 
 import { keyOf, originalOf, shown, type Change, type Field } from './edit';
-import classes from './table.module.css';
 import type { Editing } from './useEditing';
 import { methodWord, wordOf } from './words';
 

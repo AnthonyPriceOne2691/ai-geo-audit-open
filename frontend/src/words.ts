@@ -170,4 +170,85 @@ export const words = {
     mayHavePassed: 'Запись могла пройти — обновите страницу',
     againIn: (minutes: number) => `Можно снова через ${minutes} мин`,
   },
+  // Сборка набора (A1685, A1686): слово блока AI-видимости и что не так с именем, описанием и
+  // составом — под полем, до отправки.
+  sets: {
+    aiBlock: { whole: 'целиком', part: 'частично', absent: 'нет в наборе' },
+    nameControl: 'В имени не должно быть управляющих знаков и переводов строки',
+    nameLength: 'Имя — от 1 до 200 знаков',
+    descriptionControl: 'В описании не должно быть управляющих знаков, кроме перевода строки',
+    descriptionLength: 'Описание — не длиннее 1000 знаков',
+    noCodes: 'Отметьте хотя бы одну проверку или метрику',
+    tooManyCodes: 'Не больше 300 отметок в наборе',
+
+    // Экран (A1680–A1694): список, карточка, сборка, шаги и подтверждения.
+    title: 'Наборы проверок',
+    asking: 'Спрашиваем наборы…',
+    retry: 'Повторить',
+    refresh: 'Обновить',
+    columns: ['Набор', 'Состояние', 'Активная версия'],
+    status: {
+      draft: 'черновик',
+      active: 'активен',
+      archived: 'в архиве',
+      activeWithDraft: (number: number) => `активен, есть черновик ${number}`,
+    },
+    total: (count: number) => `Всего наборов: ${count}`,
+    more: 'Показать ещё',
+    emptyCan: 'Своих наборов нет — соберите первый или скопируйте «Все проверки»',
+    emptyCannot: 'Своих наборов нет — их собирают Руководитель или Админ',
+    notLoaded: 'Справочник не загружен — его загружает инженер',
+    afterLoad: 'Наборы соберутся после загрузки',
+    gone: 'Набора уже нет — список обновлён',
+    unchanged: 'Без изменений',
+    back: 'К списку наборов',
+    version: (number: number) => `Версия ${number}`,
+    versionStatus: { active: 'активная', draft: 'черновик', archived: 'в архиве' },
+    published: (date: string) => `опубликована ${date}`,
+    archivedAt: (date: string) => `в архиве с ${date}`,
+    models: { base: 'базовый', lite: 'с экономией' },
+    modelsLabel: 'Вариант моделей',
+    modelsHint:
+      'С экономией — младшие модели платформ: дешевле, для быстрой оценки; для отчёта клиенту — базовый',
+    modelsLine: (word: string) => `Вариант моделей: ${word}`,
+    draftHidden: 'Аудиту не виден, пока не опубликован',
+    checksOf: (marked: number, all: number) => `Проверок ${marked} из ${all}`,
+    aiLine: (word: string) => `Блок AI-видимости: ${word}`,
+    noGeoScore:
+      'GEO Score в аудите по этому набору не будет — для него нужны все метрики блока AI-видимости',
+    checksTitle: 'Проверки',
+    metricsTitle: 'Метрики',
+    answersTitle: 'Проверки выдачи',
+    inGeoScore: 'входит в GEO Score',
+    strangersTitle: 'Коды вне справочника',
+    stranger: (code: string) => `${code} — нет в справочнике`,
+    marked: (checks: number, metrics: number, answers: number) =>
+      `Отмечено: проверок ${checks}, метрик ${metrics}, проверок выдачи ${answers}`,
+    build: 'Собрать набор',
+    editCodes: 'Изменить состав',
+    publish: 'Опубликовать',
+    discard: 'Удалить черновик',
+    archive: 'В архив',
+    copy: 'Копировать',
+    editDescription: 'Изменить описание',
+    saveDraft: 'Сохранить черновик',
+    saveDescription: 'Сохранить описание',
+    makeCopy: 'Создать копию',
+    confirm: 'Да',
+    cancel: 'Отменить',
+    archiveBlocked: 'Сначала опубликуйте или удалите черновик',
+    name: 'Имя набора',
+    description: 'Описание',
+    copyName: 'Имя копии',
+    confirmPublish: (draft: number, active: number | null) =>
+      active === null
+        ? `Черновик ${draft} станет активной версией`
+        : `Черновик ${draft} станет активной версией, активная ${active} уйдёт в архив`,
+    confirmDiscard: (draft: number, whole: boolean) =>
+      whole
+        ? `Черновик ${draft} удалится, а с ним и набор целиком: публикаций у него нет`
+        : `Черновик ${draft} удалится, опубликованные версии останутся`,
+    confirmArchive: (active: number) =>
+      `Активная версия ${active} уйдёт в архив: набор пропадёт из выбора для аудитов, история аудитов останется`,
+  },
 } as const;

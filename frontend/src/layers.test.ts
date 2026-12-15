@@ -116,6 +116,21 @@ const COPIES: [string, (src: string) => void, string[]][] = [
     (src) => append(src, 'reference/edit.ts', "import '../brand';"),
     ['reference-screen'],
   ],
+  [
+    'экран наборов берёт экран справочника — правило экрана наборов, цикла нет',
+    (src) => append(src, 'sets/SetsPage.tsx', "import '../reference/ReferencePage';"),
+    ['sets-screen'],
+  ],
+  [
+    'экран наборов берёт сеанс — права приходят пропсом из рамки',
+    (src) => append(src, 'sets/SetCard.tsx', "import '../session/rights';"),
+    ['sets-screen'],
+  ],
+  [
+    'правила сборки наборов берут имя сервиса — правило держит весь слой, а не один файл',
+    (src) => append(src, 'sets/compose.ts', "import '../brand';"),
+    ['sets-screen'],
+  ],
 ];
 
 describe('слои фронта — dependency-cruiser', () => {

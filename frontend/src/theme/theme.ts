@@ -10,6 +10,7 @@ import {
   NativeSelect,
   Table,
   Text,
+  Textarea,
   TextInput,
   createTheme,
   defaultVariantColorsResolver,
@@ -278,5 +279,6 @@ export const theme = createTheme({
     PasswordInput: PasswordInput.extend({ styles: fieldStyles }),
     // Список выбора (Ч2.4, A1660) — те же обёртка, подпись и ошибка, что у полей ввода.
     NativeSelect: NativeSelect.extend({ styles: fieldStyles }),
+    Textarea: Textarea.extend({ styles: fieldStyles }),
   },
 });

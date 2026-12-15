@@ -170,12 +170,14 @@ fi
 pct=$(( killed * 100 / total ))
 printf 'mutation: убито %d из %d (%d%%), выжило %d\n' "$killed" "$total" "$pct" "$survived"
 
-# Самопроверка счёта (`cqg@2.95`, общая часть — `mutation_shard.sh`). Мутанта,
-# названного по имени, mutmut гонит заново, даже убитого (так с 3.0), и итог каждого
-# пишет в `.meta` сразу — `results` читает его и после потолка. Выборка — из убитых:
+# Самопроверка счёта (`cqg@2.95`, общая часть — `mutation_shard.sh`). Выборка — из убитых:
 # проверяется то, что счёт засчитал. Зовётся только на зелёном: ложь — в его сторону.
+# Адаптация (adapted.json; находка 2026-12-15 — починка дефекта канона): выборку гонит не
+# `mutmut run <имена>`, а `scripts/mutation_recheck.py` — по одной порче, как ребёнок mutmut.
+# mutmut 3.8.1 перед порчами безусловно гоняет чистый прогон объединения их тестов, и
+# самопроверка доли Python в предел джобы не влезала.
 py_recheck() {
-  local sample rc m
+  local sample rc m py seen verdicts
   local -a names=()
   if [[ "${MUTATION_WORKERS:-}" == "1" ]]; then
     printf 'mutation: прогон последовательный (MUTATION_WORKERS=1) — самопроверка не нужна\n'
@@ -190,14 +192,20 @@ py_recheck() {
     printf 'самопроверку не собрать, счёт не проверен.%s\n' "$reset"
     not_judged
   fi
+  py="${MUTMUT%/*}/python"
+  if [[ ! -x "$py" ]]; then
+    printf '%s⚠ mutation: рядом с mutmut нет python его venv (%s) — самопроверку не прогнать.%s\n' \
+      "$yellow" "$py" "$reset"
+    not_judged
+  fi
+  seen=$(mktemp)
   ( cd "$REPO_ROOT/$MUT_CWD" && ${TIMEOUT_BIN:+"$TIMEOUT_BIN" "$RECHECK_SEC"} \
-      "$MUTMUT" run --max-children 1 "${names[@]}" ) >"$out" 2>&1
+      "$py" "$REPO_ROOT/scripts/mutation_recheck.py" "$seen" "${names[@]}" ) >"$out" 2>&1
   rc=$?
+  verdicts=$(cat "$seen"); rm -f "$seen"
   db_marks   # адаптация (A285, A287): сбой копии базы в самопроверке — «не просудил», а не «убит снова»
   (( rc == 0 || rc == 124 )) || tail -15 "$out" >&2
-  recheck_judge "${#names[@]}" "$rc" "$( cd "$REPO_ROOT/$MUT_CWD" && "$MUTMUT" results --all true \
-    2>/dev/null | awk -F': ' 'NR == FNR { pick[$0]; next } { sub(/^ +/, "", $1) }
-      ($1 in pick) { print $2 "\t" $1 }' <(printf '%s\n' "${names[@]}") - )"
+  recheck_judge "${#names[@]}" "$rc" "$verdicts"
 }
 
 # Адаптация (scripts/lint/adapted.json, A289): доля только считает, как у TS-половины —

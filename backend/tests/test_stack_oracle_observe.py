@@ -260,7 +260,7 @@ ONCE = "копии worker с одной записью «воркер: оста�
 #: Шаблон кода выхода в строке события докера.
 CODE = "{{.Actor.Attributes.exitCode}}"
 #: Красное до перезапуска: задачи в работе и в очереди есть или их счёт не прочитан.
-BUSY = "задач в работе и в очереди: 2 — перезапуск копий не время"
+BUSY = "задач в работе и в очереди: {} — перезапуск копий не время"
 UNREAD = "задачи копий worker не прочитаны — перезапуска нет"
 
 
@@ -273,7 +273,8 @@ UNREAD = "задачи копий worker не прочитаны — перез�
         (WORKER_IDS, {"a1": ""}, ONCE + "1 из 2", "0\n"),
         (WORKER_IDS, {"a1": STOPPED * 2}, ONCE + "1 из 2", "0\n"),
         ("", {}, ZERO + "0 из 0", "0\n"),
-        (WORKER_IDS, {}, BUSY, "2\n"),
+        (WORKER_IDS, {}, BUSY.format(1), "1\n"),
+        (WORKER_IDS, {}, BUSY.format(2), "2\n"),
         (WORKER_IDS, {}, UNREAD, ""),
         (WORKER_IDS, {}, UNREAD, "Traceback\n"),
     ],
@@ -295,8 +296,8 @@ def test_a213_worker_exits_soft_restart_each_copy(
     assert "код выхода не по суду" not in problems, out
     assert not red or red in out.splitlines()
     assert calls[0] == "docker compose exec -T worker python -"
-    if red in (BUSY, UNREAD):
-        assert calls[1:] == [""], calls
+    if red in (BUSY.format(1), BUSY.format(2), UNREAD):
+        assert (out.splitlines(), calls[1:]) == ([red], [""]), calls
         return
     assert copies or ONCE + "0 из 0" in out.splitlines(), out
     assert calls[1] == "docker compose ps -q worker"

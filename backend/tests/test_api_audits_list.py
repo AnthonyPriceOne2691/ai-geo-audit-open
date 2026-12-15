@@ -1,6 +1,6 @@
-"""Маршрут списка аудитов `GET /api/audits` (Ч3.9а; A952–A956): схема параметров, 422 на каждый
-негодный, форма ответа и поля элемента до своих сдач. Вошедшего даёт подмена зависимости
-`working_user`: роли, смену пароля и `no-store` у трёх ролей судит A950 с пропусками Ч1.9.
+"""Маршрут списка аудитов `GET /api/audits` (Ч3.9а; A950, A952–A956): доступ, схема параметров,
+422 на каждый негодный, форма ответа и поля элемента до своих сдач. Доступ судит A950 — настоящей
+проверкой и пропусками Ч1.9; в остальных вошедшего даёт подмена зависимости `working_user`.
 Аудиты ставят сырые вставки с фиксацией; движок процесса смотрит в базу копии."""
 
 from __future__ import annotations
@@ -9,14 +9,19 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
 
+import authtools
 import dbtools
 import httpx
 import pytest
 from api_probes import PASS, build, client, use_database
+from authtools import accounts, hashes  # noqa: F401 -- фикстуры по именам
+from passtools import signing  # noqa: F401 -- фикстура по имени: секрет `S`
 from sqlalchemy.ext.asyncio import AsyncEngine
 from test_audits_models import AUDIT, BASE, insert_committed
 
+from ai_geo_audit.access.models import User
 from ai_geo_audit.api import access
+from ai_geo_audit.api.app import create_app
 from ai_geo_audit.audits import stage_names
 
 CREATED = datetime(2026, 12, 11, 9, tzinfo=UTC)
@@ -37,6 +42,26 @@ async def api(
     async with client(app) as found:
         found.headers[access.TOKEN_HEADER] = PASS
         yield found
+
+
+async def test_a950_the_list_is_for_every_role_and_only_after_the_entry(
+    accounts: dict[str, User],  # noqa: F811 -- фикстура
+) -> None:
+    """A950: без пропуска — 403 `signed-out`; с `pn` — 403 `change-password`; с `pu`, `pm`, `pa` —
+    200 и одно и то же тело; у каждого ответа — `Cache-Control: no-store`."""
+    await insert_committed(*BASE, row(1, "queued"), row(2, "running", started_at=CREATED))
+    async with client(create_app()) as http:
+        out = await http.get("/api/audits")
+        flagged = await http.get("/api/audits", headers=authtools.pass_of(accounts["n"]))
+        roles = [
+            await http.get("/api/audits", headers=authtools.pass_of(accounts[who])) for who in "uma"
+        ]
+    assert authtools.refused(out, "signed-out") == []
+    assert authtools.refused(flagged, "change-password") == []
+    assert [r.status_code for r in roles] == [200, 200, 200]
+    assert [item["id"] for item in roles[0].json()["items"]] == [2, 1]
+    assert roles[0].json() == roles[1].json() == roles[2].json()
+    assert {r.headers["cache-control"] for r in (out, flagged, *roles)} == {"no-store"}
 
 
 async def test_a953_defaults_from_the_address_numbers(api: httpx.AsyncClient) -> None:

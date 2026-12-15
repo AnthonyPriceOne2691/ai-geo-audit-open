@@ -58,3 +58,5 @@
 - A687 — `test_hash_writers.py`: строка списка `password_change._change`.
 - F24 — `frontend/src/api/contract.test.ts`: образец `too-many-attempts` и строка `rate-limited`
   различимы по виду.
+
+Урок этой поставки — L508: `delivery/archive/INDEX.md`.

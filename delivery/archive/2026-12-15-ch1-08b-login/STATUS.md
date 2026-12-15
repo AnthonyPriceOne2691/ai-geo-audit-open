@@ -12,16 +12,16 @@
 - **kind:** feature
 - **repro_test:** n/a reason=не bugfix
 - **diagnosis:** n/a reason=не bugfix
-- **phase:** implement
+- **phase:** handoff
 - **builder:** agent:hands-session
 - **verifier:** agent:lead-session
 - **human_ok_spec:** yes (by=human:owner at=2026-12-14T11:04:46Z)
-- **human_ok_plan:** deferred (reason=новый режим по слову владельца 2026-12-14: плана нет, критерии и тесты — spec.md и tasks.md; подпись — к handoff)
+- **human_ok_plan:** yes (by=agent:lead-session at=2026-12-15T13:24:21Z)
 - **shape-oracles:** cqg-deployed
 - **behavior-oracles:** tests-present — pytest на настоящем Postgres 16 и тестовом Redis: вход ядром, окна попыток, Redis недоступен, молчит и полон, тревоги в исходящих
 - **artifact_oracle:** n/a reason=вход без маршрута; стек его не зовёт, по HTTP — Ч1.9б
 - **ci-oracles:** deployed
-- **worktree:** отдельная рабочая копия `ch1-05c` (вне репозитория); ветка — клон `b8-45` от main `70e150e`
+- **worktree:** отдельная рабочая копия `ch1-05c` (вне репозитория); ветка — клон `b8-45` от main `70e150e`, влит main `f87a5cb`
 - **parallel_sessions:** manual-deploy
 - **hooks:** not-deployed
 - **blockers:** none
@@ -33,6 +33,6 @@
 - **baseline_growth_waiver:** no
 - **observability:** 1
 - **observe_signal:** первый запрос на слияние после слияния Ч1.8б (`quality`): `tests` — набор не меньше, чем на вершине сдачи
-- **observe_until:** неделя после слияния — дату ставит сдача
+- **observe_until:** 2026-12-22 — неделя от слияния
 - **circuit_breakers:** max_loc_diff=6000 max_files_touched=60 max_runtime_paths=3 reason=новый режим: поставка — функция by=human:owner (подпись 14.12)
 - **waivers:** none

@@ -65,3 +65,5 @@
   `test_users_columns_are_the_spec_table_and_only_the_expiry_is_null` стал
   `test_users_columns_are_the_spec_table_and_only_the_two_times_are_null` — пуст может быть и
   последний вход.
+
+Уроки этой поставки — L478, L479, L480, L507: `delivery/archive/INDEX.md`.

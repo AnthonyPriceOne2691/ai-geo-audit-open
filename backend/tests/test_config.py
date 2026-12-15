@@ -87,6 +87,9 @@ CASES = [
     ("CRAWL_URGENT_PAUSE_SECONDS", "0.3", config.CrawlSettings, "urgent_pause_seconds", 0.3),
     ("CRAWL_ECONOMY_PAUSE_SECONDS", "3", config.CrawlSettings, "economy_pause_seconds", 3),
     ("CRAWL_MAX_DELAY_SECONDS", "20", config.CrawlSettings, "max_delay_seconds", 20),
+    ("RENDER_FIRST_FRAME_MAX_BYTES", "384", config.RenderSettings, "first_frame_max_bytes", 384),
+    ("RENDER_FRAME_MAX_BYTES", "70001", config.RenderSettings, "frame_max_bytes", 70001),
+    ("RENDER_MESSAGES_MAX", "13", config.RenderSettings, "messages_max", 13),
     ("CRAWL_PAGE_SECONDS", "90", config.CrawlSettings, "page_seconds", 90),
     ("CRAWL_SITEMAP_MAX_FILES", "50", config.CrawlSettings, "sitemap_max_files", 50),
     ("CRAWL_SITEMAP_MAX_URLS", "75000", config.CrawlSettings, "sitemap_max_urls", 75000),
@@ -232,6 +235,15 @@ def access_refusal(
     with pytest.raises(ValidationError) as refused:
         config.AccessSettings()
     return [(error["loc"], error["msg"]) for error in refused.value.errors()]
+
+
+@pytest.mark.parametrize("raw", ["0", "-1"])
+def test_a_render_limit_below_one_is_refused(raw: str) -> None:
+    """Предел протокола службы браузера — целое больше нуля: 0 и меньше — отказ словами, 1 —
+    годно."""
+    with pytest.raises(ValidationError, match=f"целое больше нуля, а не {raw}"):
+        config.RenderSettings(RENDER_MESSAGES_MAX=raw)
+    assert config.RenderSettings(RENDER_MESSAGES_MAX="1").messages_max == 1
 
 
 def test_a154_idle_default() -> None:

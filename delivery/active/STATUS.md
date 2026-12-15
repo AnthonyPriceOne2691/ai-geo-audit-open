@@ -5,7 +5,8 @@
 - **stack-selftest:** external (тексты канона в корне рабочей копии, вне git)
 - **class:** S
   <!-- Правка одного рода в суде самопроверки гейта порч (`recheck_judge`): подтверждает только
-       убитый по правилу основного счёта. Задание ведущей 2026-12-15, находка r5. -->
+       убитый по правилу основного счёта. Задание ведущей 2026-12-15, находка второй
+       проверяющей. -->
 - **kind:** bugfix
 - **repro_test:** backend/tests/test_mutation_shards.py::test_a1791_python_recheck_without_kill_is_not_judged
 - **diagnosis:** active/diagnosis.md
@@ -14,7 +15,7 @@
        запроса пределов: оба трогают `scripts/lint/adapted.json`. -->
 - **builder:** agent:front3-session
 - **verifier:** agent:lead-session
-- **human_ok_spec:** yes (by=agent:lead-session at=2026-12-15T09:39:05Z)
+- **human_ok_spec:** deferred (reason=спека правлена после подписи 2026-12-15T09:39:05Z: путь вне репозитория — словами; ждёт новой подписи ведущей)
 - **human_ok_plan:** n/a reason=новый режим по слову владельца 2026-12-14: плана нет; класс S — спека и тесты в tasks.md
 - **shape-oracles:** cqg-deployed
 - **behavior-oracles:** tests-present — pytest гейта порч без сети и базы: `recheck_judge` со статусами перепрогона по половинам, `py_recheck` и `ts_recheck` с подставными mutmut и Stryker

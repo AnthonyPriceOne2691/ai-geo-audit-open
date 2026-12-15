@@ -2,11 +2,9 @@
 
 Одна строка на гипотезу, вердикт обязателен.
 
-**Симптом:** находка r5 2026-12-15 по коду
-(`docs/deliveries/review-tools/r5/py-recheck-cost-2026-12-15.md`, «Попутно: дыра в суде
-самопроверки»): `recheck_judge` считает живыми только `survived`, `Survived` и `NoCoverage`; при
-коде перепрогона 0 и всех названных порчах прочие статусы проходят как «убиты снова». В CI не
-наблюдался.
+**Симптом:** находка второй проверяющей 2026-12-15 по коду `scripts/lint/mutation_shard.sh`:
+`recheck_judge` считает живыми только `survived`, `Survived` и `NoCoverage`; при коде перепрогона
+0 и всех названных порчах прочие статусы проходят как «убиты снова». В CI не наблюдался.
 
 **Repro:**
 `backend/tests/test_mutation_shards.py::test_a1791_python_recheck_without_kill_is_not_judged` —

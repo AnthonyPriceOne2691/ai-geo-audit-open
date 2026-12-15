@@ -1,12 +1,15 @@
 // @vitest-environment node
-// F21–F23, F25–F29, F48: клиент API на подменном `fetch` тестового сервера — путь, заголовки и режимы
-// запроса; отказы по коду и по признаку; обрыв, молчание и отмена; ответ не сервиса; ряд 3xx.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+// F21–F23, F25–F29, F48, A691–A695: клиент API на подменном `fetch` тестового сервера — путь,
+// заголовки и режимы запроса, пропуск и тело; отказы по коду и по признаку, срок 429; обрыв,
+// молчание и отмена; ответ не сервиса; ряд 3xx. Пропуск — в подменном хранилище (`memoryStorage`).
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { reply, sample } from '../test/contract';
 import { answer, json, requests } from '../test/server';
+import { KEY, ME_A, memoryStorage, S, S2 } from '../test/session';
 import { words } from '../words';
 
-import { ApiError, getJson, TIMEOUT_MS } from './client';
+import { ApiError, getJson, onSession, postJson, TIMEOUT_MS } from './client';
 import { getHealth } from './health';
 
 const anyBody = (body: unknown): body is unknown => body !== undefined;
@@ -37,8 +40,24 @@ const CR = String.fromCharCode(13);
 const NUL = String.fromCharCode(0);
 const DEL = String.fromCharCode(127);
 
+/** Пароль входа — именем, а не строкой за словом `password`: такую строку ловит сканер секретов. */
+const P = 'сосна-река-гора-ветер';
+const LOGIN = { email: 'a@example.test', password: P };
+
+/** Пропуск `S` в подменном хранилище: в среде node `localStorage` нет или он бросает (T0 6). */
+function stubbed(): Storage {
+  const storage = memoryStorage(S);
+  vi.stubGlobal('localStorage', storage);
+  return storage;
+}
+
+// Подмену хранилища ставят только тесты с пропуском, снимает — уборка самого файла.
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 describe('F21: путь и запрос', () => {
-  it('F21: GET без Authorization и пропуска, no-store, same-origin, manual, путь от корня', async () => {
+  it('F21, A691: GET без Authorization и пропуска, no-store, same-origin, manual, путь от корня', async () => {
     answer('GET', '/api/health', json(200, { status: 'ok' }));
     await getHealth();
     const seen = requests();
@@ -99,6 +118,90 @@ describe('F21: путь и запрос', () => {
       expect(requests().map((r) => r.path)).toEqual([path]);
     },
   );
+});
+
+describe('A691–A693: пропуск — заголовком и из хранилища на каждый запрос', () => {
+  it('A691, A692: S лежит — X-Access-Token: t1; другая вкладка положила S2 — следующий запрос с t2', async () => {
+    const storage = stubbed();
+    answer('GET', '/api/health', json(200, { status: 'ok' }));
+    await getHealth();
+    storage.setItem(KEY, JSON.stringify(S2));
+    await getHealth();
+    expect(requests().map((r) => r.headers.get('x-access-token'))).toEqual(['t1', 't2']);
+  });
+
+  it.each(['/apix', 'https://x/api/health'])('A691: при S путь %s — отказ path', async (path) => {
+    stubbed();
+    answer('GET', path, json(200, { status: 'ok' }));
+    expect((await failure(getJson(path, anyBody))).kind).toBe('path');
+    expect(requests()).toHaveLength(0);
+  });
+
+  it.each([
+    ['в хранилище t1 — ключ снят', undefined, null],
+    ['в хранилище уже S2 другой вкладки — S2 цел', S2, JSON.stringify(S2)],
+  ])('A693: 403 signed-out на t1, %s; событие одно', async (_, other, left) => {
+    const storage = stubbed();
+    const events: string[] = [];
+    onTestFinished(onSession((event) => events.push(event)));
+    answer('GET', '/api/health', () => {
+      if (other) storage.setItem(KEY, JSON.stringify(other));
+      return reply(sample('signed-out'))();
+    });
+    expect((await failure(getHealth())).kind).toBe('signed-out');
+    const sent = requests()[0]?.headers.get('x-access-token');
+    expect([sent, storage.getItem(KEY), events]).toEqual(['t1', left, ['ended']]);
+  });
+
+  // Сверх спеки: снятие подписки `onSession` строкой спеки не судится — тест закрывает выжившую
+  // порчу Stryker среза 1 («снятие ничего не делает»).
+  it('сверх спеки: снятая подписка события не получает, оставленная — получает', async () => {
+    stubbed();
+    const removed: string[] = [];
+    const kept: string[] = [];
+    onSession((event) => removed.push(event))();
+    onTestFinished(onSession((event) => kept.push(event)));
+    answer('GET', '/api/health', reply(sample('signed-out')));
+    expect((await failure(getHealth())).kind).toBe('signed-out');
+    expect([removed, kept]).toEqual([[], ['ended']]);
+  });
+});
+
+describe('A694: запрос с телом — пределы и проверки те же, что у getJson', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('A694: POST, Content-Type: application/json, тело — JSON', async () => {
+    answer('POST', '/api/auth/login', json(200, { pass: S, me: ME_A }));
+    await expect(postJson('/api/auth/login', LOGIN, anyBody)).resolves.toEqual({
+      pass: S,
+      me: ME_A,
+    });
+    const [seen] = requests();
+    expect([seen?.method, seen?.headers.get('content-type')]).toEqual(['POST', 'application/json']);
+    expect(seen?.init.body).toBe(JSON.stringify(LOGIN));
+  });
+
+  it.each([
+    ['ответ 302 — redirect', '/api/auth/login', 'redirect'],
+    ['путь мимо /api/ — отказ path до запроса', '/apix', 'path'],
+  ])('A694: %s', async (_, path, kind) => {
+    answer('POST', path, () => new Response(null, { status: 302 }));
+    expect((await failure(postJson(path, LOGIN, anyBody))).kind).toBe(kind);
+  });
+
+  it('A694: ответ ждёт 15 с — timeout; на 14 999 мс запрос жив', { timeout: 1000 }, async () => {
+    vi.useFakeTimers();
+    answer('POST', '/api/auth/login', silence);
+    const pending = failure(postJson('/api/auth/login', LOGIN, anyBody));
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(requests()[0]?.init.signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    // Снят ли запрос — утверждением: без предела ожидание ниже висело бы до срока теста.
+    expect(requests()[0]?.init.signal?.aborted).toBe(true);
+    expect((await pending).kind).toBe('timeout');
+  });
 });
 
 describe('F22, F23: пароль прокси, «входа нет» и отказ', () => {
@@ -187,6 +290,35 @@ describe('F25: отказ без формы — слова по коду', () =>
       500,
       words.api.failed(500),
     ]);
+  });
+});
+
+// Форма отказа входа — по договору Ч1.9: образца `too-many-attempts` в файле договора ещё нет.
+const TOO_MANY = { detail: 'Слишком много попыток', kind: 'too-many-attempts', retry: true };
+
+describe('A695: срок 429 — из Retry-After', () => {
+  it.each([
+    ['37', 37],
+    ['1', 1],
+    ['3600', 3600],
+    [null, null],
+    ['soon', null],
+    ['37.5', null],
+    ['0', null],
+    ['3601', null],
+    ['99999', null],
+  ] as const)('A695: 429 с формой, Retry-After %s — срок %s', async (header, seconds) => {
+    const headers = header === null ? {} : { 'retry-after': header };
+    answer('GET', '/api/health', json(429, TOO_MANY, headers));
+    expect((await failure(getHealth())).retryAfter).toBe(seconds);
+  });
+
+  it('A695: 429 прокси — страница с Retry-After: 37 — слова по коду, срока и serverKind нет', async () => {
+    const headers = { 'content-type': 'text/html', 'retry-after': '37' };
+    answer('GET', '/api/health', () => new Response(PAGE, { status: 429, headers }));
+    const error = await failure(getHealth());
+    expect(error.message).toBe('Слишком много запросов (ответ 429) — подождите минуту и повторите');
+    expect([error.kind, error.serverKind, error.retryAfter]).toEqual(['server', null, null]);
   });
 });
 

@@ -7,7 +7,8 @@ export interface Seen {
   init: RequestInit;
 }
 
-type Reply = () => Response | Promise<Response>;
+/** Ответ получает сам запрос и решает по нему, как сервис, — например, по пропуску (L344). */
+export type Reply = (seen: Seen) => Response | Promise<Response>;
 
 const replies = new Map<string, Reply>();
 const seen: Seen[] = [];
@@ -42,13 +43,14 @@ const fakeFetch: typeof fetch = async (input, init = {}) => {
   if (init.signal?.aborted) throw init.signal.reason as Error;
   const method = (init.method ?? 'GET').toUpperCase();
   const path = pathOf(input);
-  seen.push({ method, path, headers: new Headers(init.headers), init });
+  const request: Seen = { method, path, headers: new Headers(init.headers), init };
+  seen.push(request);
   const reply = replies.get(key(method, path));
   if (!reply) {
     missed.push(missText(method, path));
     throw new Error(missText(method, path));
   }
-  return underSignal(Promise.resolve().then(reply), init.signal);
+  return underSignal(Promise.resolve(request).then(reply), init.signal);
 };
 
 /** Подменить `fetch`: обвязка — перед каждым тестом, тест на настоящих серверах — своим (F48). */
@@ -75,8 +77,9 @@ export const json =
       headers: { 'content-type': 'application/json', ...headers },
     });
 
-/** Запросы, дошедшие до тестового сервера, по порядку. */
-export const requests = (): readonly Seen[] => seen;
+/** Запросы, дошедшие до тестового сервера, по порядку; с путём — только к нему. */
+export const requests = (path?: string): readonly Seen[] =>
+  path === undefined ? seen : seen.filter((request) => request.path === path);
 
 /** После теста: настоящий `fetch` назад, запись — заново; промахи — красное с адресами. */
 export function checkMisses(): void {

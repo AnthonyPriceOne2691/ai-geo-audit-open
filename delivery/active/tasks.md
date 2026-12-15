@@ -16,6 +16,9 @@
 | A1808 — `py_recheck` зовёт прогонщик, а не `mutmut run` | `backend/tests/test_mutation_recheck.py` |
 | A1809 — база: шаблон один раз, копия на сессию, уборка, метка сбоя | `backend/tests/test_mutation_recheck.py` |
 
+Без номера, по критериям спеки: `test_code_run_at_import_is_loaded_without_a_mutant` (К5, К6),
+`test_failed_collection_is_not_an_empty_choice` (К5), `test_threads_before_fork_prove_nothing` (К8).
+
 Уроки по тронутым путям (`archive/INDEX.md`):
 - L96, L152 — применены: убита только при коде 1 (К3); код 3 и отказ сессии до тестов (код 4) —
   свой статус, «не подтвердила».
@@ -31,7 +34,8 @@
 - [x] T1 — открытие: STATUS, спека, задачи, диагноз.
 - [x] T2 — красное: тесты A1800–A1809; на архиве коммита тестов — красные. 076fe33 — 17 из 19:
       A1805 ×2 зелёные (без прогонщика тоже код ≠ 0) — A1804, A1805 ждут в выводе причину
-      «не доказала ничего», 30f857b — 19 из 19 красных.
+      «не доказала ничего», 30f857b — 19 из 19 красных. Первая сессия родителя без порчи (К5, К6):
+      7fa02f5 — 4 красных из 22, остальные 18 — на коде 43629f4; f5d2fe2 — слова сбоя сбора.
 - [ ] T3 — код: `scripts/mutation_recheck.py`, `py_recheck` в `scripts/lint/mutation_verdict.sh`;
       запись `scripts/lint/adapted.json`; «Разбор» в `delivery/STACK-ACCEPTANCE.md` со строкой
       «Для канона». Зелёное на архиве; тесты «Суда» (`test_mutation_shards.py`) — под новый путь.

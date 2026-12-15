@@ -259,34 +259,48 @@ ZERO = "копии worker с кодом выхода 0 после мягкого
 ONCE = "копии worker с одной записью «воркер: остановлен»: "
 #: Шаблон кода выхода в строке события докера.
 CODE = "{{.Actor.Attributes.exitCode}}"
+#: Красное до перезапуска: задачи в работе и в очереди есть или их счёт не прочитан.
+BUSY = "задач в работе и в очереди: 2 — перезапуск копий не время"
+UNREAD = "задачи копий worker не прочитаны — перезапуска нет"
 
 
 @pytest.mark.parametrize(
-    ("copies", "changed", "red"),
+    ("copies", "changed", "red", "busy"),
     [
-        (WORKER_IDS, {}, ""),
-        (WORKER_IDS, {"die-b2": "137\n"}, ZERO + "1 из 2"),
-        (WORKER_IDS, {"die-b2": ""}, ZERO + "1 из 2"),
-        (WORKER_IDS, {"a1": ""}, ONCE + "1 из 2"),
-        (WORKER_IDS, {"a1": STOPPED * 2}, ONCE + "1 из 2"),
-        ("", {}, ZERO + "0 из 0"),
+        (WORKER_IDS, {}, "", "0\n"),
+        (WORKER_IDS, {"die-b2": "137\n"}, ZERO + "1 из 2", "0\n"),
+        (WORKER_IDS, {"die-b2": ""}, ZERO + "1 из 2", "0\n"),
+        (WORKER_IDS, {"a1": ""}, ONCE + "1 из 2", "0\n"),
+        (WORKER_IDS, {"a1": STOPPED * 2}, ONCE + "1 из 2", "0\n"),
+        ("", {}, ZERO + "0 из 0", "0\n"),
+        (WORKER_IDS, {}, BUSY, "2\n"),
+        (WORKER_IDS, {}, UNREAD, ""),
+        (WORKER_IDS, {}, UNREAD, "Traceback\n"),
     ],
 )
 def test_a213_worker_exits_soft_restart_each_copy(
-    tmp_path: Path, copies: str, changed: dict[str, str], red: str
+    tmp_path: Path, copies: str, changed: dict[str, str], red: str, busy: str
 ) -> None:
-    """Мягкий перезапуск копий worker по одной; у каждой — событие `die` с кодом 0 и одна запись
-    «воркер: остановлен», то и другое — по Id копии и с секунды её перезапуска; окно событий с
-    концом — команда кончается сама. Выходы прежних `up` не судятся; копий нет — красное,
-    и в обеих строках — «0 из 0»."""
+    """До перезапуска — задачи в работе и в очереди из копии worker, только чтение: не ноль или
+    не прочитаны — красное, и ни одного `docker restart`: перезапуск прервал бы идущий аудит на
+    границе шага. Ноль — мягкий перезапуск копий по одной; у каждой — событие `die` с кодом 0 и
+    одна запись «воркер: остановлен», то и другое — по Id копии и с секунды её перезапуска; окно
+    событий с концом — команда кончается сама. Выходы прежних `up` не судятся; копий нет —
+    красное, и в обеих строках — «0 из 0»."""
     journals = SOFT | changed
-    problems, out, calls = worker_block(tmp_path, "observe-worker-exits", journals, COPIES=copies)
+    problems, out, calls = worker_block(
+        tmp_path, "observe-worker-exits", journals, COPIES=copies, REGISTRY=busy
+    )
     assert (problems == []) == (not red), out
     assert "код выхода не по суду" not in problems, out
     assert not red or red in out.splitlines()
+    assert calls[0] == "docker compose exec -T worker python -"
+    if red in (BUSY, UNREAD):
+        assert calls[1:] == [""], calls
+        return
     assert copies or ONCE + "0 из 0" in out.splitlines(), out
-    assert calls[0] == "docker compose ps -q worker"
-    rows = iter(calls[1:])
+    assert calls[1] == "docker compose ps -q worker"
+    rows = iter(calls[2:])
     for copy in copies.split():
         assert next(rows) == f"docker restart {copy}"
         tail = f" --until 0s --filter container={copy} --filter event=die --format {CODE}"
@@ -350,10 +364,11 @@ def test_a213_worker_journal_ring_outcome_and_failed_registry(
 
 
 class Registry:
-    """Подставной клиент Redis копии: счёт ключа — в запись, иных вызовов нет."""
+    """Подставной клиент Redis копии: счёт реестра (`zcard`) и длина очереди (`llen`) — ключ в
+    запись; иных вызовов нет — запись в Redis упала бы."""
 
-    def __init__(self, failed: int) -> None:
-        self.failed, self.keys = failed, list[str]()
+    def __init__(self, counted: int, waiting: int = 0) -> None:
+        self.counted, self.waiting, self.keys = counted, waiting, list[str]()
 
     def __enter__(self) -> Registry:
         return self
@@ -363,7 +378,40 @@ class Registry:
 
     def zcard(self, key: str) -> int:
         self.keys.append(key)
-        return self.failed
+        return self.counted
+
+    def llen(self, key: str) -> int:
+        self.keys.append(key)
+        return self.waiting
+
+
+def run_copy_script(monkeypatch: pytest.MonkeyPatch, name: str, client: Registry) -> list[str]:
+    """Сценарий Python блока `name`, что идёт в копию worker через stdin, — здесь, с подставным
+    клиентом Redis. Ответ — адреса, с которыми клиент открыт."""
+    urls = list[str]()
+
+    def connect(url: str, **_kw: object) -> Registry:
+        urls.append(url)
+        return client
+
+    monkeypatch.setattr(Redis, "from_url", connect)
+    command = found(name).command
+    code = command.split("<<'EOF'\n", 1)[1].split("\nEOF\n", 1)[0]
+    exec(compile(code, name, "exec"), {"__name__": "__main__"})
+    return urls
+
+
+@pytest.mark.parametrize(("started", "waiting"), [(0, 0), (1, 0), (0, 3), (2, 5)])
+def test_a213_worker_busy_reads_started_and_waiting_without_cleanup(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], started: int, waiting: int
+) -> None:
+    """Счёт до перезапуска — задачи в работе (реестр начатых) и ждущие в очереди аудитов, адресом
+    очереди из конфига, только чтение: уборка реестра rq писала бы в Redis."""
+    client = Registry(started, waiting)
+    urls = run_copy_script(monkeypatch, "observe-worker-exits", client)
+    assert capsys.readouterr().out == f"{started + waiting}\n"
+    assert client.keys == ["rq:wip:audits", "rq:queue:audits"]
+    assert urls == [config.storage.redis_url.get_secret_value()]
 
 
 @pytest.mark.parametrize("failed", [0, 2])
@@ -372,16 +420,8 @@ def test_a213_worker_registry_reads_failed_jobs_without_cleanup(
 ) -> None:
     """Реестр упавших — очереди аудитов, адресом очереди из конфига, только чтение: уборка rq
     писала бы в Redis, подставной клиент её не знает."""
-    client, urls = Registry(failed), list[str]()
-
-    def connect(url: str, **_kw: object) -> Registry:
-        urls.append(url)
-        return client
-
-    monkeypatch.setattr(Redis, "from_url", connect)
-    command = found("observe-worker-journal").command
-    code = command.split("<<'EOF'\n", 1)[1].split("\nEOF\n", 1)[0]
-    exec(compile(code, "observe-worker-journal", "exec"), {"__name__": "__main__"})
+    client = Registry(failed)
+    urls = run_copy_script(monkeypatch, "observe-worker-journal", client)
     assert capsys.readouterr().out == f"упавших задач в реестре: {failed}\n"
     assert client.keys == ["rq:failed:audits"]
     assert urls == [config.storage.redis_url.get_secret_value()]

@@ -380,33 +380,35 @@ DATABASE_URL="$stub" REDIS_URL="$silent" \
   DATABASE_URL — стоит заглушка из .env.example — подключение
 ```
 
-Коды выхода копий worker за последние 2 ч — по событиям докера. Окно с концом: команда кончается
-сама. Разовые контейнеры `ai-geo-audit-worker-run-…` не в счёт. У каждого выхода — запись
-«воркер: остановлен» в журнале копий с теми же именами: копия вышла мягко. Копии выходят, когда
-`up` пересоздаёт их или рецепт их останавливает; на первом выкате прежних копий нет, и
-наблюдение снимают после повторного `up`.
+Мягкий перезапуск копий worker по одной: `docker restart` с пределом остановки из файла compose.
+У каждой копии — событие докера `die` с кодом 0 и одна запись «воркер: остановлен» в её журнале.
+Событие и журнал — по Id копии и с секунды её перезапуска; окно событий с концом: команда
+кончается сама. Выходы прежних `up` не судятся: события докер отдаёт не за всё время. Копий нет —
+красное. Наблюдение снимают до первых аудитов.
 
 ```sh id=observe-worker-exits
-exits=$(docker events --since 2h --until 0s --filter event=die \
-  --filter label=com.docker.compose.project=ai-geo-audit \
-  --format '{{.Actor.Attributes.name}} {{.Actor.Attributes.exitCode}}' \
-  | grep -E '^ai-geo-audit-worker-[0-9]+ ')
-count=$(printf '%s' "$exits" | grep -c .)
-bad=$(printf '%s\n' "$exits" | awk 'NF == 2 && $2 != "0"' | wc -l | tr -d ' ')
-names=$(printf '%s\n' "$exits" | awk 'NF == 2 {print "CONTAINER_NAME=" $1}' | sort -u)
-stopped=$(journalctl -t ai-geo-audit-worker --since '2 hours ago' -o cat --no-pager $names \
-  | grep -c 'воркер: остановлен')
-same=$([ "$stopped" = "$count" ] && echo да || echo "нет — $stopped при выходах $count")
-echo "выходов копий worker за 2 ч: $([ "$count" -gt 0 ] && echo есть || echo нет)"
-echo "код выхода не 0 у копий worker: $bad"
-echo "записей «воркер: остановлен» по числу выходов: $same"
-[ "$count" -gt 0 ] && [ "$bad" = 0 ] && [ "$same" = да ]
+all=0; soft=0; said=0
+for id in $(dc ps -q worker); do
+  since=$(date -u +%s)
+  docker restart "$id" >/dev/null
+  code=$(docker events --since "$since" --until 0s --filter "container=$id" --filter event=die \
+    --format '{{.Actor.Attributes.exitCode}}')
+  stops=$(journalctl -t ai-geo-audit-worker "CONTAINER_ID_FULL=$id" --since "@$since" -o cat \
+    --no-pager | grep -c 'воркер: остановлен')
+  all=$((all + 1))
+  if [ "$code" = 0 ]; then soft=$((soft + 1)); fi
+  if [ "$stops" = 1 ]; then said=$((said + 1)); fi
+done
+zero=$([ "$all" -gt 0 ] && [ "$soft" = "$all" ] && echo все || echo "$soft из $all")
+once=$([ "$all" -gt 0 ] && [ "$said" = "$all" ] && echo все || echo "$said из $all")
+echo "копии worker с кодом выхода 0 после мягкого перезапуска: $zero"
+echo "копии worker с одной записью «воркер: остановлен»: $once"
+[ "$zero" = все ] && [ "$once" = все ]
 ```
 
 ```text id=observe-worker-exits code=0
-выходов копий worker за 2 ч: есть
-код выхода не 0 у копий worker: 0
-записей «воркер: остановлен» по числу выходов: да
+копии worker с кодом выхода 0 после мягкого перезапуска: все
+копии worker с одной записью «воркер: остановлен»: все
 ```
 
 Журнал копий worker за последние 2 ч. У каждой нынешней копии — по её Id — старт и звонок на

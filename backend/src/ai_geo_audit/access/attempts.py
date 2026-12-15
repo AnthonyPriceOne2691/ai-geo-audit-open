@@ -1,6 +1,7 @@
-"""Окно попыток входа и всплеск неудач (Ч1.8б): счётчики в Redis.
+"""Окно попыток входа и смены пароля, всплеск неудач (Ч1.8б, Ч1.9б): счётчики в Redis.
 
-Два окна — по почте и по адресу клиента. Место в обоих берётся до сверки хеша одной `MULTI`:
+Вход — два окна: по почте и по адресу клиента. Смена пароля — окно учётки по её номеру и то же окно
+адреса, что у входа (Ч1.9б). Место в обоих берётся до сверки хеша одной `MULTI`:
 `INCR`, `EXPIRE … NX` окном и `PTTL` по каждому ключу; окно идёт от первой попытки сроком ключа.
 Счёт выше предела — `TooManyAttempts` с паузой по самому долгому из переполненных окон, вверх до
 целых секунд. Любой сбой Redis — `LoginUnavailable`: без Redis вход закрыт, а не открыт без
@@ -27,10 +28,10 @@ from redis import exceptions
 
 from ai_geo_audit.access.refusals import LoginUnavailable, TooManyAttempts
 
-#: Префикс ключей входа; окно почты, окно адреса, общий ключ неразобранного адреса, всплеск и
-#: метка его тишины.
+#: Префикс ключей входа; окно почты, окно адреса, окно учётки у смены пароля, общий ключ
+#: неразобранного адреса, всплеск и метка его тишины.
 PREFIX = "ai-geo-audit:login:"
-EMAIL, ADDRESS = f"{PREFIX}email:", f"{PREFIX}address:"
+EMAIL, ADDRESS, CHANGE = f"{PREFIX}email:", f"{PREFIX}address:", f"{PREFIX}password:"
 UNPARSED = f"{ADDRESS}unparsed"
 BURST, QUIET = f"{PREFIX}burst", f"{PREFIX}burst:quiet"
 #: Срок сокета и соединения клиента входа, секунд: молчащий Redis — отказ входа, а не ожидание.
@@ -47,6 +48,11 @@ def email_key(email: str) -> str:
     ключе нет."""
     text = email.strip().lower()
     return EMAIL + hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def change_key(user_id: int) -> str:
+    """Ключ окна учётки у смены пароля: номер учётки — не тайна, почты в ключе нет."""
+    return f"{CHANGE}{user_id}"
 
 
 def address_key(address: str) -> str:
@@ -92,7 +98,8 @@ async def take_place(
 
 
 async def forget_email(client: aredis.Redis, email: str) -> None:
-    """Снять окно почты: удачный вход, `user-reset`. Сбой Redis — `LoginUnavailable`."""
+    """Снять окно по ключу: почты — удачный вход и `user-reset`, учётки — удачная смена пароля.
+    Сбой Redis — `LoginUnavailable`."""
     try:
         await client.delete(email)
     except exceptions.RedisError as failure:

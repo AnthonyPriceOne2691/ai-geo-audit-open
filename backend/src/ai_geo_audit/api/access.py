@@ -33,6 +33,7 @@ TOKEN_HEADER = "X-Access-Token"  # noqa: S105 -- имя заголовка, не
 #: Открытые без пропуска пути — точной строкой и с причиной.
 OPEN_PATHS: dict[str, str] = {
     "/api/health": "здоровье: его спрашивают сторож и проверка контейнера, у них нет пропуска",
+    "/api/auth/login": "вход: пропуск выдаёт он сам, у входящего его ещё нет (Ч1.9б)",
 }
 SCHEMA_PATH = "/api/openapi.json"
 SWAGGER_PATH = "/api/docs"
@@ -155,5 +156,6 @@ SIGN_IN_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/auth/me"),
         ("POST", "/api/auth/renew"),
         ("POST", "/api/auth/logout"),
+        ("POST", "/api/auth/password"),
     }
 )

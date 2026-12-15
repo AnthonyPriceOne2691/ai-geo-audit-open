@@ -13,6 +13,8 @@
 сбросить, отключить или закрыть — путь неудачи. Окно своей почты удача снимает последним шагом.
 
 Тревоги ставятся из рабочего потока: `queue_alert` синхронная и из цикла событий не ставит.
+Счёт неудач подряд и тревога сотой — `add_failure` и `alert_locked`: их же зовёт смена пароля
+(Ч1.9б), счёт у входа и смены один.
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ from typing import NamedTuple
 
 import redis.asyncio as aredis
 from sqlalchemy import select, update
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from ai_geo_audit import alerts
 from ai_geo_audit.access import attempts, journal, passwords
@@ -77,7 +79,7 @@ async def login(
     """Вход: учётка с признаком `must_change_password`. Отказ — `LoginRefused` на любую причину,
     `TooManyAttempts` — окно переполнено, `LoginUnavailable` — Redis не ответил; пароль в двух
     последних не сверялся."""
-    shown, place = _shown_email(email), _shown_address(address)
+    shown, place = _shown_email(email), shown_address(address)
     try:
         await attempts.take_place(
             client,
@@ -101,7 +103,7 @@ async def login(
         raise await _refuse(engine, client, limits, _Try(now, shown, place), None, UNKNOWN)
     verified = user.password_hash
     right = await passwords.verify_password_async(password, verified, user_id=user.id)
-    reason = _reason(user, right=right, now=now)
+    reason = reason_of(user, right=right, now=now)
     if reason is None:
         renewed = (
             await passwords.hash_password_async(password)
@@ -124,7 +126,7 @@ def _shown_email(email: str) -> str:
         return NOT_EMAIL
 
 
-def _shown_address(address: str) -> str:
+def shown_address(address: str) -> str:
     """Адрес для записи и лога: разобранный — он, иначе «‹не адрес›»."""
     try:
         return str(ipaddress.ip_address(address))
@@ -147,9 +149,9 @@ async def _dummy_hash() -> str:
     return _dummy[0]
 
 
-def _reason(user: User, *, right: bool, now: datetime) -> str | None:
+def reason_of(user: User, *, right: bool, now: datetime) -> str | None:
     """Причина отказа после сверки — или `None`, вход можно: срок разового пароля проверен не до
-    хеша."""
+    хеша. Её же берёт смена пароля (Ч1.9б): разовый после срока — не пароль."""
     if user.failed_in_row >= LOCK_AFTER:
         return LOCKED
     if not right:
@@ -222,14 +224,7 @@ async def _refuse(
     подряд и переход всплеска — тревоги; итог — отказ `LoginRefused`, его бросает вызывающий."""
     subject = None if user_id is None else journal.account(user_id)
     async with session_scope(engine) as session:
-        failed = None
-        if user_id is not None:
-            failed = await session.scalar(
-                update(User)
-                .where(User.id == user_id)
-                .values(failed_in_row=User.failed_in_row + 1)
-                .returning(User.failed_in_row)
-            )
+        failed = None if user_id is None else await add_failure(session, user_id)
         await journal.write(
             session,
             at=attempt.now,
@@ -238,13 +233,30 @@ async def _refuse(
             subject=subject,
             details={"email": attempt.email, "address": attempt.address, "reason": reason},
         )
-    if failed == LOCK_AFTER:
-        lines = [f"Учётка: {subject}", f"Неудач входа подряд: {LOCK_AFTER}"]
-        await asyncio.to_thread(
-            alerts.queue_alert, "ВНИМАНИЕ", "100 неудач подряд", lines, _TODO_LOCKED
-        )
+    if user_id is not None and failed == LOCK_AFTER:
+        await alert_locked(user_id, f"Неудач входа подряд: {LOCK_AFTER}")
     await _burst(client, limits)
     return LoginRefused()
+
+
+async def add_failure(session: AsyncSession, user_id: int) -> int | None:
+    """+ 1 к неудачам подряд учётки одной командой `UPDATE … RETURNING` в сессии вызывающего: число
+    после; строки нет — `None`. Ею считают вход и смена пароля (Ч1.9б)."""
+    return await session.scalar(
+        update(User)
+        .where(User.id == user_id)
+        .values(failed_in_row=User.failed_in_row + 1)
+        .returning(User.failed_in_row)
+    )
+
+
+async def alert_locked(user_id: int, line: str) -> None:
+    """Тревога «100 неудач подряд» об учётке из рабочего потока; `line` — строка счёта: вход и
+    смена пароля называют, чья неудача сотая."""
+    lines = [f"Учётка: {journal.account(user_id)}", line]
+    await asyncio.to_thread(
+        alerts.queue_alert, "ВНИМАНИЕ", "100 неудач подряд", lines, _TODO_LOCKED
+    )
 
 
 async def _burst(client: aredis.Redis, limits: LoginSettings) -> None:

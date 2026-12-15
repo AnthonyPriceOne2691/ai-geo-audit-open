@@ -110,6 +110,29 @@
         "kind": "change-password",
         "retry": false
       }
+    },
+    {
+      "id": "bad-credentials",
+      "when": "POST /api/auth/login: верная почта, неверный пароль — та же форма на любую причину",
+      "status": 400,
+      "headers": {"content-type": "application/json"},
+      "body": {
+        "detail": "Неверная почта или пароль",
+        "kind": "bad-credentials",
+        "retry": false
+      }
+    },
+    {
+      "id": "too-many-attempts",
+      "when": "POST /api/auth/login: 11-я попытка одной почты за окно; Retry-After — пауза ядра",
+      "status": 429,
+      "headers": {"content-type": "application/json"},
+      "header_patterns": {"retry-after": "^([1-9]|[1-5][0-9]|60)$"},
+      "body": {
+        "detail": "Слишком много попыток — подождите и повторите",
+        "kind": "too-many-attempts",
+        "retry": true
+      }
     }
   ],
   "proxy": [

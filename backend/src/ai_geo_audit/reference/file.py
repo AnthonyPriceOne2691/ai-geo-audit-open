@@ -39,6 +39,8 @@ UNITS: Final[dict[Unit, tuple[Decimal, Decimal]]] = {
     Unit.CLICKS: (Decimal("1"), Decimal("50")),
     Unit.COUNT: (Decimal("0"), Decimal("100000")),
     Unit.NUMBER: (Decimal("0"), Decimal("10")),
+    #: Ноль месяцев сделал бы старой любую статью.
+    Unit.MONTHS: (Decimal("1"), Decimal("120")),
 }
 _CODE: Final = re.compile(r"[0-9]{1,2}(\.[0-9]{1,2})?")
 _NAME: Final = re.compile(r"[a-z][a-z0-9_]{0,39}")

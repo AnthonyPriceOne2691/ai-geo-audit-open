@@ -71,6 +71,7 @@ class Unit(StrEnum):
     CLICKS = "clicks"
     COUNT = "count"
     NUMBER = "number"
+    MONTHS = "months"
 
 
 #: Слова на выходе — одной таблицей: `check`, экран Ч2.4 и XLS Ч5.6 берут их отсюда (реестр
@@ -97,6 +98,7 @@ UNIT_WORDS: dict[str, str] = {
     Unit.CLICKS: "кликов",
     Unit.COUNT: "шт.",
     Unit.NUMBER: "",
+    Unit.MONTHS: "мес.",
 }
 
 

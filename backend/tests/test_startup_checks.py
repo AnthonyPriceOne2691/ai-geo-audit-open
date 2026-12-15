@@ -700,6 +700,17 @@ def test_a900_worker_without_the_parallel_ceiling_names_it(
     assert found == [sc.Problem("AUDIT_PARALLEL_MAX", sc.UNSET)]
 
 
+def test_a1481_worker_without_the_profile_places_names_the_key(
+    monkeypatch: pytest.MonkeyPatch, master_key: str
+) -> None:
+    """A1481: бой, площадки профилей бренда не заданы — старт worker отказывает с именем ключа; api
+    их не читает и стартует."""
+    params_sample.unset(monkeypatch, "AUDIT_PROFILE_HOSTS")
+    env = full_env(master_key)
+    assert prod(monkeypatch, "worker", **env) == [sc.Problem("AUDIT_PROFILE_HOSTS", sc.UNSET)]
+    assert prod(monkeypatch, "api", **env) == []
+
+
 def test_a900_each_process_names_only_its_own_keys(
     monkeypatch: pytest.MonkeyPatch, master_key: str
 ) -> None:

@@ -50,6 +50,8 @@ OWNER = {
     "AUDIT_FORECAST_URGENT_PAGE_MS": "13",
     "AUDIT_FORECAST_ECONOMY_BASE_SECONDS": "61",
     "AUDIT_FORECAST_ECONOMY_PAGE_MS": "211",
+    # Площадки профилей бренда — условные имена: без них worker в бою не стартует.
+    "AUDIT_PROFILE_HOSTS": "social.example.test,video.example.test",
 }
 #: Образы боя пишет выкат (6в); для проверки наложения — выдуманные по дайджесту.
 IMAGES = {

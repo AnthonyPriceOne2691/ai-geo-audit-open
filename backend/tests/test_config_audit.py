@@ -21,7 +21,9 @@ from ai_geo_audit.refusal import invalid_settings
 AUDIT_KEYS = [key for key in params_sample.KEYS if key.startswith("AUDIT_")]
 #: Ключи правила оценки — свой разбор (`test_config_score.py`): не числа и не варианты.
 SCORE_KEYS = ("AUDIT_SCORE_WEIGHTS", "AUDIT_SCORE_MIDDLE_SHARE")
-NUMBER_KEYS = [key for key in AUDIT_KEYS if key not in ("AUDIT_PAGE_LIMITS", *SCORE_KEYS)]
+#: Площадки профилей бренда — тоже свой разбор (`test_checks_navigation.py`).
+OTHER_KEYS = ("AUDIT_PAGE_LIMITS", "AUDIT_PROFILE_HOSTS", *SCORE_KEYS)
+NUMBER_KEYS = [key for key in AUDIT_KEYS if key not in OTHER_KEYS]
 
 
 def fields() -> dict[str, str]:
@@ -42,11 +44,11 @@ def refusal(invalid: ValidationError) -> list[str]:
     return invalid_settings("api", invalid).splitlines()[1:]
 
 
-def test_the_audit_keys_are_twelve_and_are_config_names() -> None:
-    """Ключей параметров аудита двенадцать — шесть параметров, два правила оценки и четыре прогноза
-    срока, все — у полей `AuditSettings`; класс — в `DOMAINS`: имена видят `env_names()` и сверка
-    образца окружения."""
-    assert sorted(AUDIT_KEYS) == sorted(fields()) and len(fields()) == 12
+def test_the_audit_keys_are_config_names() -> None:
+    """Ключей параметров аудита тринадцать — шесть параметров, два правила оценки, четыре прогноза
+    срока и площадки профилей бренда, все — у полей `AuditSettings`; класс — в `DOMAINS`: имена
+    видят `env_names()` и сверка образца окружения."""
+    assert sorted(AUDIT_KEYS) == sorted(fields()) and len(fields()) == 13
     assert config.AuditSettings in config.DOMAINS
     assert set(fields()) <= set(config.env_names())
 

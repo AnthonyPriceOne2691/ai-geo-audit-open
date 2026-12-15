@@ -59,8 +59,8 @@ python3 -I deploy/deploy.py last
    `WEB_ADDRESS`, `NEIGHBOR_HEALTH_URLS`, `ALERT_TELEGRAM_BOT_TOKEN`, `ALERT_TELEGRAM_CHAT_ID`,
    `AUDIT_PAGE_LIMITS`, `AUDIT_PAGE_LIMIT_DEFAULT`, `AUDIT_PRIORITY_PAGES_MAX`,
    `AUDIT_COMPETITORS_MAX`, `AUDIT_PARALLEL_DEFAULT`, `AUDIT_PARALLEL_MAX`,
-   `AUDIT_SCORE_WEIGHTS`, `AUDIT_SCORE_MIDDLE_SHARE`, `CRAWL_ECONOMY_PAUSE_SECONDS`,
-   `CRAWL_PAGE_HREFS_MAX`, `AUDIT_FORECAST_URGENT_BASE_SECONDS`,
+   `AUDIT_SCORE_WEIGHTS`, `AUDIT_SCORE_MIDDLE_SHARE`, `AUDIT_PROFILE_HOSTS`,
+   `CRAWL_ECONOMY_PAUSE_SECONDS`, `CRAWL_PAGE_HREFS_MAX`, `AUDIT_FORECAST_URGENT_BASE_SECONDS`,
    `AUDIT_FORECAST_URGENT_PAGE_MS`, `AUDIT_FORECAST_ECONOMY_BASE_SECONDS`,
    `AUDIT_FORECAST_ECONOMY_PAGE_MS`.
    Файл с правами 600 кладёт сам владелец из своего терминала —
@@ -76,8 +76,9 @@ python3 -I deploy/deploy.py last
      и worker в бою не стартуют и называют его. Копий worker — столько, сколько
      `AUDIT_PARALLEL_DEFAULT`: `up` пишет из него наложение копий. Правило оценки
      (`AUDIT_SCORE_WEIGHTS`, `AUDIT_SCORE_MIDDLE_SHARE`), пауза экономного режима
-     `CRAWL_ECONOMY_PAUSE_SECONDS` и предел разных `href` страницы `CRAWL_PAGE_HREFS_MAX` — так
-     же: значения у владельца, без них worker в бою не стартует, а без правила оценки — и api.
+     `CRAWL_ECONOMY_PAUSE_SECONDS`, предел разных `href` страницы `CRAWL_PAGE_HREFS_MAX` и площадки
+     профилей бренда `AUDIT_PROFILE_HOSTS` (имена хостов через запятую) — так же: значения у
+     владельца, без них worker в бою не стартует, а без правила оценки — и api.
      Четыре ключа прогноза срока `AUDIT_FORECAST_*` — пара на режим; их требуют и api, и worker.
      Значения владелец вписывает до выката: без них ни один из двух не стартует. Перепутанных пар
      старт не заметит: сразу после выката их сверяют командой «Прогноз срока обоих режимов» из
@@ -90,8 +91,8 @@ python3 -I deploy/deploy.py last
      ```sh
      for name in AUDIT_PAGE_LIMITS AUDIT_PAGE_LIMIT_DEFAULT AUDIT_PRIORITY_PAGES_MAX \
        AUDIT_COMPETITORS_MAX AUDIT_PARALLEL_DEFAULT AUDIT_PARALLEL_MAX \
-       AUDIT_SCORE_WEIGHTS AUDIT_SCORE_MIDDLE_SHARE CRAWL_ECONOMY_PAUSE_SECONDS \
-       CRAWL_PAGE_HREFS_MAX AUDIT_FORECAST_URGENT_BASE_SECONDS \
+       AUDIT_SCORE_WEIGHTS AUDIT_SCORE_MIDDLE_SHARE AUDIT_PROFILE_HOSTS \
+       CRAWL_ECONOMY_PAUSE_SECONDS CRAWL_PAGE_HREFS_MAX AUDIT_FORECAST_URGENT_BASE_SECONDS \
        AUDIT_FORECAST_URGENT_PAGE_MS AUDIT_FORECAST_ECONOMY_BASE_SECONDS \
        AUDIT_FORECAST_ECONOMY_PAGE_MS; do
        grep -q "^$name=" .env && continue
@@ -171,6 +172,8 @@ python3 -I deploy/deploy.py verify
    после `up` их уже не снять.
 3. **`verify`** — та же сверка ещё раз, только чтение. Обрыв посреди `up` — повтор той же
    команды доводит выкат; метку «идёт выкат» снимает повтор.
+4. **Возврат к прежнему образу** — сначала прежняя редакция справочника, потом образ: порог в
+   месяцах образ без этой единицы не прочтёт.
 
 ## Прокси хоста
 

@@ -36,6 +36,8 @@ from reference_sample import (
 )
 
 from ai_geo_audit import config
+from ai_geo_audit.checks.basis import NBSP, describe
+from ai_geo_audit.checks.verdict import Basis, Finding, Status
 from ai_geo_audit.reference import __main__ as command
 from ai_geo_audit.reference import file, manifest
 
@@ -51,7 +53,7 @@ SHARE = R2 + "доля — больше 0 и не больше 100"
 BOUNDS = R2 + "max_seconds вне пределов единицы s: 0.1–60"
 PARAM_NAME = R2 + "порог 1: имя — латиница a–z, цифры и _, с буквы, до 40 знаков"
 NOT_NUMBER = "— число, а не true или false"
-UNITS = "s, ms, mb, percent, chars, clicks, count или number"
+UNITS = "s, ms, mb, percent, chars, clicks, count, number или months"
 IMPORTANCE = "важность — critical, important или low"
 COVERAGE = "охват — full, partial или no_data"
 INFINITE = "в файле NaN или Infinity — числа только конечные"
@@ -61,6 +63,7 @@ UNREADABLE = "манифест не читается или не того вид
 REPEATED = "повторяется поле: format"
 SCOPES = "site, pages, sample или priority"
 P95 = R2 + "p95_ms вне пределов единицы s: 0.1–60"
+MONTHS = R2 + "max_seconds вне пределов единицы months: 1–120"
 
 
 def quiet(monkeypatch: MP, calls: list[str] | None = None) -> None:
@@ -261,6 +264,22 @@ def test_a305_a_spoilt_row_is_refused_with_its_reasons(
     """A305: порча в строке Ф, каждая отдельно — код, тексты, перечисления, доля, пороги — и соседи
     каждого условия (L53): код 1, причины целиком, со строкой и кодом, без значений."""
     assert check(data) == (1, "", reasons + NL)
+
+
+@pytest.mark.parametrize("months", ["0", "0.9", "120.5", "121"])
+def test_a1493_months_out_of_their_bounds_are_refused(check: Run, months: str) -> None:
+    """A1493: порог в месяцах — от 1 до 120; вне пределов — отказ с причиной."""
+    data = r2(params=[param(value=Decimal(months), unit="months")])
+    assert check(data) == (1, "", MONTHS + NL)
+
+
+@pytest.mark.parametrize("months", ["1", "7", "120"])
+def test_a1493_months_within_their_bounds_pass(months: str) -> None:
+    """A1493: края пределов и число между ними — годны; отчёт печатает замер и порог с «мес.»."""
+    [read] = file.parse(r2(params=[param(value=Decimal(months), unit="months")])).rows[1].params
+    assert (read.value, read.unit.value) == (Decimal(months), "months")
+    late = Finding(Status.ERROR, Basis.MEASURE, value=Decimal(9), threshold=read.value)
+    assert describe(late, unit=read.unit) == f"9{NBSP}мес.; порог — {months}{NBSP}мес."
 
 
 def test_a305_three_spoilt_rows_give_three_reasons_in_order(check: Run) -> None:

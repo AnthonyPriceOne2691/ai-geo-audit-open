@@ -60,6 +60,7 @@ OWNER = (
     "AUDIT_FORECAST_URGENT_PAGE_MS",
     "AUDIT_FORECAST_ECONOMY_BASE_SECONDS",
     "AUDIT_FORECAST_ECONOMY_PAGE_MS",
+    "AUDIT_PROFILE_HOSTS",
 )
 #: Порт, что вымышленный чужой стек объявляет строкой портов, — из окружения.
 DECLARED = "NB_DECLARED_PORT"

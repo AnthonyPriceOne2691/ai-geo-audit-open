@@ -34,6 +34,7 @@ from stack_oracle_compose import cleanup as stack_cleanup
 from stack_oracle_deploy import DEPLOY_STEPS
 from stack_oracle_docker import LIMITS, Docker
 from stack_oracle_hardening import HARDENING_STEPS
+from stack_oracle_names import BUILD_ARG_NAMES
 from stack_oracle_publish import publish, publishing
 from stack_oracle_redis import REDIS_STEPS
 from stack_oracle_roles import ROLE_STEPS
@@ -58,30 +59,6 @@ OPEN_PATHS = (
 )
 #: Канарейка в открытом каталоге под закрытым именем: её держит повторное закрытие `.env*`.
 DEEP_CANARY = "backend/src/ai_geo_audit/.env.local"
-#: Имена из списков проверки старта; шаг A64 сверяет их со списками пакета в образе.
-BUILD_ARG_NAMES = (
-    "ALERT_TELEGRAM_BOT_TOKEN",
-    "ALERT_TELEGRAM_CHAT_ID",
-    "API_TRUSTED_PROXIES",
-    "AUDIT_COMPETITORS_MAX",
-    "AUDIT_FORECAST_ECONOMY_BASE_SECONDS",
-    "AUDIT_FORECAST_ECONOMY_PAGE_MS",
-    "AUDIT_FORECAST_URGENT_BASE_SECONDS",
-    "AUDIT_FORECAST_URGENT_PAGE_MS",
-    "AUDIT_PAGE_LIMITS",
-    "AUDIT_PAGE_LIMIT_DEFAULT",
-    "AUDIT_PARALLEL_DEFAULT",
-    "AUDIT_PARALLEL_MAX",
-    "AUDIT_PRIORITY_PAGES_MAX",
-    "AUDIT_SCORE_MIDDLE_SHARE",
-    "AUDIT_SCORE_WEIGHTS",
-    "CRAWL_ECONOMY_PAUSE_SECONDS",
-    "CRAWL_PAGE_HREFS_MAX",
-    "DATABASE_URL",
-    "JWT_SECRET",
-    "KEYS_MASTER_KEY_FILE",
-    "REDIS_URL",
-)
 DEV_TOOLS = ("uv", "pytest", "uvloop")
 PROBE_DATA = "_oracle_probe.txt"
 CACHE = re.compile(r"(^|/)__pycache__(/|$)|\.py[co]$")

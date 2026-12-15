@@ -388,9 +388,12 @@ DATABASE_URL="$stub" REDIS_URL="$silent" \
 одна запись «воркер: остановлен» в её журнале. Событие и журнал — по Id копии и с секунды её
 перезапуска; окно событий кончается на секунду позже «сейчас»: команда кончается сама, а выход в
 последнюю секунду в окно попадает. Выходы прежних `up` не судятся: события докер отдаёт не за всё
-время. Копий нет — красное.
+время. После всех перезапусков каждая копия должна снова слушать очередь: её старт ждём в журнале
+раз в секунду, до 30 раз. Не поднялась — красное «k из n»: посмотреть `dc ps -a worker` и её журнал,
+аудиты берут оставшиеся копии. Копий нет — красное. Блок — в скобках: отказ не закрывает оболочку.
 
 ```sh id=observe-worker-exits
+(
 busy=$(dc exec -T worker python - <<'EOF'
 from redis import Redis
 from rq import Queue
@@ -411,9 +414,10 @@ if [ "$busy" != "задач в работе: 0, ждут в очереди: 0" ]
   echo "перезапуск копий не делаю"
   exit 1
 fi
-all=0; soft=0; said=0
+all=0; soft=0; said=0; marks=""
 for id in $(dc ps -q worker); do
   since=$(date -u +%s)
+  marks="$marks $id@$since"
   docker restart "$id" >/dev/null
   code=$(docker events --since "$since" --until "$(( $(date -u +%s) + 1 ))" \
     --filter "container=$id" --filter event=die --format '{{.Actor.Attributes.exitCode}}')
@@ -423,17 +427,33 @@ for id in $(dc ps -q worker); do
   if [ "$code" = 0 ]; then soft=$((soft + 1)); fi
   if [ "$stops" = 1 ]; then said=$((said + 1)); fi
 done
+reads=0
+while :; do
+  back=0
+  for mark in $marks; do
+    starts=$(journalctl -t ai-geo-audit-worker "CONTAINER_ID_FULL=${mark%@*}" \
+      --since "@${mark#*@}" -o cat --no-pager | grep -c 'воркер: слушаю очередь')
+    if [ "$starts" -gt 0 ]; then back=$((back + 1)); fi
+  done
+  reads=$((reads + 1))
+  if [ "$back" = "$all" ] || [ "$reads" -ge 30 ]; then break; fi
+  sleep 1
+done
 zero=$([ "$all" -gt 0 ] && [ "$soft" = "$all" ] && echo все || echo "$soft из $all")
 once=$([ "$all" -gt 0 ] && [ "$said" = "$all" ] && echo все || echo "$said из $all")
+live=$([ "$all" -gt 0 ] && [ "$back" = "$all" ] && echo все || echo "$back из $all")
 echo "копии worker с кодом выхода 0 после мягкого перезапуска: $zero"
 echo "копии worker с одной записью «воркер: остановлен»: $once"
-[ "$zero" = все ] && [ "$once" = все ]
+echo "копии worker снова слушают очередь: $live"
+[ "$zero" = все ] && [ "$once" = все ] && [ "$live" = все ]
+)
 ```
 
 ```text id=observe-worker-exits code=0
 задач в работе: 0, ждут в очереди: 0
 копии worker с кодом выхода 0 после мягкого перезапуска: все
 копии worker с одной записью «воркер: остановлен»: все
+копии worker снова слушают очередь: все
 ```
 
 Журнал копий worker за последние 2 ч. У каждой нынешней копии — по её Id — старт и звонок на старте

@@ -144,13 +144,14 @@ def test_a180_quality_never_publishes() -> None:
     assert "ORACLE_PUBLISH" not in text and "packages" not in text
 
 
-def test_a180_script_tests_run_on_the_server_python_minor() -> None:
-    """A180, первая строка (правка 6а-2): тесты скрипта на минимальной версии Python — джоба
-    `tests` на миноре `requires-python`, он же версия сервера."""
+@pytest.mark.parametrize("job", ["tests-shard", "tests"])
+def test_a180_script_tests_run_on_the_server_python_minor(job: str) -> None:
+    """A180, первая строка (правка 6а-2): тесты скрипта на минимальной версии Python — доли набора
+    `tests-shard` и их сумма `tests` на миноре `requires-python`, он же версия сервера."""
     workflow = contract.load(contract.QUALITY)
     found = {
         str(step.get("with", {}).get("python-version"))
-        for _, step in contract.placed_steps({"jobs": {"tests": workflow["jobs"]["tests"]}})
+        for _, step in contract.placed_steps({"jobs": {job: workflow["jobs"][job]}})
         if "actions/setup-python" in str(step.get("uses", ""))
     }
     assert found == {contract.python_minor()} == {"3.12"}

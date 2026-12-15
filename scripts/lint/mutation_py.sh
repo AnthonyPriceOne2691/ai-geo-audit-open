@@ -46,7 +46,9 @@ fi
 # Порчу выбирает только маска её файла (у `пакет/__init__.py` — порчи самого `__init__.py`, ниже),
 # поэтому файл идёт в долю сам по себе и одну порчу две доли не выберут. До 2026-12-10 при маске
 # канона `пакет.*` доле отдавалась группа пакета (находка проверяющей 2026-11-23T12:16Z).
-ts_shard; shard_rc=$?
+# С готовой статистикой доля берёт порчи по весу (A1926), ниже, после частей: файлы — все у каждой.
+by_weight=""; [[ -n "${MUTATION_STATS:-}" && -n "${MUTATION_SHARD:-}" ]] && by_weight=1
+shard_rc=0; [[ -n "$by_weight" ]] || { ts_shard; shard_rc=$?; }
 (( shard_rc == 1 )) && { ts_counts 0 0; exit 0; }
 (( shard_rc == 0 )) || { printf '%s⚠ mutation: доля не выбрана — ts_shard вышел с кодом %s%s\n' \
   "$yellow" "$shard_rc" "$reset"; not_judged; }
@@ -205,9 +207,26 @@ mut_dir="$REPO_ROOT/$MUT_CWD/mutants"
 # `stats-shard` (`MUTATION_STATS` — их каталог): с ней mutmut весь набор не гоняет. Кладётся после
 # сноса `mutants/`, поэтому статистика прошлого прогона сюда не доживает. Части не сошлись — не
 # просудил. Без `MUTATION_STATS` — прежний ход: статистику снимает сам mutmut.
+run_names=("${mut_globs[@]}"); plan=""
 if [[ -n "${MUTATION_STATS:-}" ]]; then
-  python3 "$REPO_ROOT/scripts/mutation_stats.py" merge --parts "$MUTATION_STATS" \
-    --head "$(git rev-parse HEAD)" --out "$mut_dir/mutmut-stats.json" || not_judged
+  ready=(--parts "$MUTATION_STATS" --head "$(git rev-parse HEAD)")
+  python3 "$REPO_ROOT/scripts/mutation_stats.py" merge "${ready[@]}" \
+    --out "$mut_dir/mutmut-stats.json" || not_judged
+fi
+# Адаптация (A1926, A1927): порчи всех изменённых файлов делит по весу сценарий — в ответе размер
+# полного списка и имена порч этой доли; mutmut получает имена, `py_population` — прежние глобы.
+if [[ -n "$by_weight" ]]; then
+  plan="${MUTATION_COUNTS_DIR:-reports/mutation/shards}/plan-${MUTATION_SHARD%/*}-of-${MUTATION_SHARD#*/}.json"
+  picked=$(for f in "${mut_files[@]}"; do printf '%s\n' "${f#"$MUT_CWD"/}"; done \
+    | python3 "$REPO_ROOT/scripts/mutation_stats.py" share "$MUTATION_SHARD" "${ready[@]}" \
+      --stats "$mut_dir/mutmut-stats.json" --plan "$plan") || not_judged
+  run_names=()
+  { IFS= read -r plan_full; while IFS= read -r name; do run_names+=("$name"); done; } <<< "$picked"
+  if (( ${#run_names[@]} == 0 )); then
+    printf '%smutation: доля %s — порч на неё не пришлось%s\n' "$green" "$MUTATION_SHARD" "$reset"
+    ts_counts 0 0
+    exit 0
+  fi
 fi
 
 printf 'mutation: область — %s (глобы: %s), запуск из %s, воркеров %s\n' \
@@ -215,10 +234,10 @@ printf 'mutation: область — %s (глобы: %s), запуск из %s, 
 
 if [[ -n "$TIMEOUT_BIN" ]]; then
   ( cd "$REPO_ROOT/$MUT_CWD" && "$TIMEOUT_BIN" "$BUDGET_SEC" "$MUTMUT" run \
-      ${MUTATION_WORKERS:+--max-children "$MUTATION_WORKERS"} "${mut_globs[@]}" ) >"$out" 2>&1
+      ${MUTATION_WORKERS:+--max-children "$MUTATION_WORKERS"} "${run_names[@]}" ) >"$out" 2>&1
 else
   ( cd "$REPO_ROOT/$MUT_CWD" && "$MUTMUT" run \
-      ${MUTATION_WORKERS:+--max-children "$MUTATION_WORKERS"} "${mut_globs[@]}" ) >"$out" 2>&1
+      ${MUTATION_WORKERS:+--max-children "$MUTATION_WORKERS"} "${run_names[@]}" ) >"$out" 2>&1
 fi
 rc=$?
 if (( rc == 124 )); then

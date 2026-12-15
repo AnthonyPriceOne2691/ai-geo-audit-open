@@ -3,6 +3,10 @@
     python3 scripts/mutation_stats.py changed --base <ref>
     .venv/bin/python ../scripts/mutation_stats.py collect <k>/<N> --tests <файл> --out <каталог>
     python3 scripts/mutation_stats.py merge --parts <каталог> --head <коммит> --out <файл>
+    python3 scripts/mutation_stats.py share <k>/<N> --parts <каталог> --head <коммит>
+        --stats <файл> --plan <файл> < <изменённые файлы>
+    mutmut results --all true | python3 scripts/mutation_stats.py outcomes --plan <файл>
+    python3 scripts/mutation_stats.py sum --dir <каталог> --count <N>
 
 Статистика mutmut — «какой тест зовёт какую функцию» и секунды тестов; без готовой каждая доля
 снимала её сама, гоняя весь набор. `changed` — есть ли в запросе код Python, по правилу гейта
@@ -11,6 +15,11 @@
 `merge` — из частей один `mutmut-stats.json`: тесты функции — объединением, секунды теста — из его
 части. Части обязаны быть все и от одного дерева: чужой коммит, другие хеши функций, настройки или
 порчи — отказ.
+
+Деление порч по весу: `share` берёт порчи изменённых файлов, вес порчи — секунды её тестов и запуск
+сессии, и кладёт каждую, от тяжёлых к лёгким, в самую лёгкую долю. Все доли считают одно деление;
+план доли — полный список и своя часть. `outcomes` дописывает в план исходы, `sum` сверяет: полный
+список у долей один, каждая порча в одной доле, исход есть у каждой, счёт доли — по её исходам.
 
 Кроме `collect` — только stdlib. Выход: 0 — готово; 1 — отказ с причиной и номером части.
 """
@@ -36,6 +45,11 @@ TEST_FILE = re.compile(r"/tests/|/test_[^/]*\.py$")
 SAME = ("function_hashes", "config_fingerprint", "watched_file_hashes", "git_commit")
 #: Поля, что складываются или берутся у первой части.
 SUMMED = ("tests_by_mangled_function_name", "duration_by_test", "function_dependencies")
+
+#: Запуск сессии pytest на порчу сверх секунд её тестов (урок L101): без него порчи с быстрыми
+#: тестами весили бы ноль и собрались бы в одной доле.
+SESSION_SEC = 1.9
+COUNTS = re.compile(r"(\d+) (\d+)\s*")
 
 
 def changed_code(base: str, root: Path = ROOT) -> list[str]:
@@ -152,7 +166,7 @@ def read_parts(where: Path, head: str) -> list[dict[str, Any]]:
 def refuse(problems: Iterable[str]) -> None:
     listed = list(problems)
     for problem in listed:
-        print(f"✗ {problem}")
+        print(f"✗ {problem}", file=sys.stderr)
     if listed:
         raise SystemExit(1)
 
@@ -193,6 +207,115 @@ def merge(args: argparse.Namespace) -> int:
     return 0
 
 
+def weights(names: list[str], stats: dict[str, Any]) -> dict[str, float]:
+    """Вес порчи — секунды тестов её функции и запуск сессии; порчу без тестов mutmut не гонит."""
+    tests, seconds = stats["tests_by_mangled_function_name"], stats["duration_by_test"]
+    found = {name: tests.get(name.partition("__mutmut_")[0], ()) for name in names}
+    return {
+        name: SESSION_SEC + sum(seconds[test] for test in used) if used else 0.0
+        for name, used in found.items()
+    }
+
+
+def divided(weight: dict[str, float], count: int) -> list[list[str]]:
+    """Порчи по долям: от тяжёлых к лёгким, каждая — в самую лёгкую, при равенстве — в первую."""
+    shares: list[list[str]] = [[] for _ in range(count)]
+    loads = [0.0] * count
+    for name in sorted(weight, key=lambda name: (-weight[name], name)):
+        lightest = loads.index(min(loads))
+        shares[lightest].append(name)
+        loads[lightest] += weight[name]
+    return shares
+
+
+def without(empty: list[str]) -> str:
+    """Файлы без порч — строкой: зелёное «судить нечего» видно в журнале поимённо."""
+    return f"mutation: файлов без порч {len(empty)}{': ' if empty else ''}{', '.join(empty)}"
+
+
+def share(args: argparse.Namespace) -> int:
+    number, count = (int(half) for half in args.shard.split("/"))
+    known = read_parts(args.parts, args.head)[0]["mutants"]
+    files = sys.stdin.read().splitlines()
+    refuse([] if files else ["список изменённых файлов пуст — делить нечего"])
+    refuse(f"{name}: в частях статистики файла нет" for name in files if name not in known)
+    full = sorted(name for path in files for name in known[path])
+    empty = sorted(path for path in files if not known[path])
+    weight = weights(full, json.loads(args.stats.read_text(encoding="utf-8")))
+    mine = sorted(divided(weight, count)[number - 1])
+    plan = {"shard": number, "of": count, "empty": empty, "full": full, "mine": mine}
+    args.plan.parent.mkdir(parents=True, exist_ok=True)
+    args.plan.write_text(json.dumps(plan | {"outcomes": {}}, ensure_ascii=False), encoding="utf-8")
+    print(without(empty), file=sys.stderr)
+    loads = f"{sum(weight[name] for name in mine):.0f} с из {sum(weight.values()):.0f}"
+    print(
+        f"mutation: доля {args.shard} — порч {len(mine)} из {len(full)}, вес {loads}",
+        file=sys.stderr,
+    )
+    print(len(full), *mine, sep="\n")
+    return 0
+
+
+def outcomes(args: argparse.Namespace) -> int:
+    plan = json.loads(args.plan.read_text(encoding="utf-8"))
+    rows = (line.strip().rpartition(": ") for line in sys.stdin)
+    said = {name: status for name, _, status in rows}
+    refuse(f"порча доли без исхода: {name}" for name in plan["mine"] if name not in said)
+    plan["outcomes"] = {name: said[name] for name in plan["mine"]}
+    args.plan.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+    return 0
+
+
+def read_share(where: Path, number: int, count: int) -> tuple[dict[str, Any], list[str]]:
+    """План доли и беды с ним; доля со счётом «0 0» без плана — запрос без кода Python."""
+    tail, name = f"{number}-of-{count}", f"доля {number}"
+    empty: dict[str, Any] = {"empty": [], "full": [], "mine": [], "outcomes": {}}
+    counts, plan = where / f"shard-{tail}.counts", where / f"plan-{tail}.json"
+    found = COUNTS.fullmatch(counts.read_text(encoding="utf-8")) if counts.exists() else None
+    if found is None:
+        return empty, [f"{name}: счёта нет — она упала или не судила"]
+    said = (int(found[1]), int(found[2]))
+    if not plan.exists():
+        return empty, [] if said == (0, 0) else [f"{name}: счёт есть, а плана порч нет"]
+    body: dict[str, Any] = json.loads(plan.read_text(encoding="utf-8"))
+    results = list(body["outcomes"].values())
+    problems = []
+    if sorted(body["outcomes"]) != sorted(body["mine"]):
+        problems.append(f"{name}: исходы не у всех порч — {len(results)} из {len(body['mine'])}")
+    if said != (killed := results.count("killed"), len(results)):
+        by_name = f"{killed} из {len(results)}"
+        problems.append(f"{name}: счёт {said[0]} из {said[1]}, а по исходам {by_name}")
+    return body, problems
+
+
+def total(args: argparse.Namespace) -> int:
+    shares, problems = [], []
+    for number in range(1, args.count + 1):
+        body, found = read_share(args.dir, number, args.count)
+        shares.append(body)
+        problems += found
+    refuse(problems)
+    full = shares[0]["full"]
+    problems = [
+        f"доля {number}: полный список не как у доли 1 — порч {len(body['full'])} и {len(full)}"
+        for number, body in enumerate(shares, 1)
+        if body["full"] != full
+    ]
+    taken = [name for body in shares for name in body["mine"]]
+    problems += [
+        f"порча в двух долях: {name}" for name in sorted(set(taken)) if taken.count(name) > 1
+    ]
+    problems += [f"порчи нет ни в одной доле: {name}" for name in sorted(set(full) - set(taken))]
+    refuse(problems)
+    split = " + ".join(str(len(body["mine"])) for body in shares)
+    print(f"mutation: порч {len(full)}, по долям {split}; каждая ровно в одной")
+    print(without(shares[0]["empty"]))
+    for name, status in sorted(pair for body in shares for pair in body["outcomes"].items()):
+        if status != "killed":
+            print(f"  {name}: {status}")
+    return 0
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Статистика порч Python частями")
     commands = parser.add_subparsers(required=True)
@@ -209,6 +332,20 @@ def main(argv: list[str]) -> int:
     whole.add_argument("--head", required=True)
     whole.add_argument("--out", type=Path, required=True)
     whole.set_defaults(call=merge)
+    own = commands.add_parser("share")
+    own.add_argument("shard")
+    own.add_argument("--parts", type=Path, required=True)
+    own.add_argument("--head", required=True)
+    own.add_argument("--stats", type=Path, required=True)
+    own.add_argument("--plan", type=Path, required=True)
+    own.set_defaults(call=share)
+    said = commands.add_parser("outcomes")
+    said.add_argument("--plan", type=Path, required=True)
+    said.set_defaults(call=outcomes)
+    summed = commands.add_parser("sum")
+    summed.add_argument("--dir", type=Path, required=True)
+    summed.add_argument("--count", type=int, required=True)
+    summed.set_defaults(call=total)
     args = parser.parse_args(argv)
     code: int = args.call(args)
     return code

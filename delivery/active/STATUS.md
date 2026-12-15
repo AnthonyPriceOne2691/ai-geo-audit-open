@@ -9,10 +9,13 @@
 - **kind:** feature
 - **repro_test:** n/a reason=не bugfix
 - **diagnosis:** n/a reason=не bugfix
-- **phase:** implement
+- **phase:** verify
   <!-- Новый режим (2026-12-14): критерии и тесты — spec.md и tasks.md, решения — decisions.md и
        описание PR. Ветка перенесена на вершину Ч1.10а `3918327`: открытие — перед тестами,
        код и тесты — как на `38ad285`; гейт — с `--diff-base` этой вершины. -->
+  <!-- Verify — 2026-12-15: весь набор, tsc и eslint на вершине переноса, порчи «равнозначные»
+       до переноса — заново; дайджест и ревью рисков — `verify-report.md`; приёмку ведёт
+       ведущая. -->
 - **builder:** agent:front2-session
 - **verifier:** agent:lead-session
 - **human_ok_spec:** yes (by=agent:lead-session at=2026-12-14T11:02:45Z)

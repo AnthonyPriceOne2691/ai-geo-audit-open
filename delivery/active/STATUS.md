@@ -15,7 +15,7 @@
 - **kind:** feature
 - **repro_test:** n/a reason=не bugfix
 - **diagnosis:** n/a reason=не bugfix
-- **phase:** implement
+- **phase:** verify
   <!-- Новый режим по слову владельца 2026-12-14: спека — критерии приёмки и тесты, плана нет,
        решения и итоги — строкой в описании PR. -->
 - **builder:** agent:parts-4-session

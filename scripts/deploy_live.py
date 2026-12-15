@@ -38,8 +38,13 @@ OWNER = {
     "AUDIT_COMPETITORS_MAX": "8",
     "AUDIT_PARALLEL_DEFAULT": "2",
     "AUDIT_PARALLEL_MAX": "6",
+    # Правило оценки — условные веса и доля: без них api и worker в бою не стартуют.
+    "AUDIT_SCORE_WEIGHTS": '{"critical": 9, "important": 5, "low": 4}',
+    "AUDIT_SCORE_MIDDLE_SHARE": "0.375",
     # Пауза экономного обхода — условное число: без неё worker в бою не стартует.
     "CRAWL_ECONOMY_PAUSE_SECONDS": "0.45",
+    # Предел разных href страницы — условное число: без него worker в бою не стартует.
+    "CRAWL_PAGE_HREFS_MAX": "3046",
 }
 #: Образы боя пишет выкат (6в); для проверки наложения — выдуманные по дайджесту.
 IMAGES = {

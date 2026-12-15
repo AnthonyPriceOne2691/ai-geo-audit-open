@@ -33,7 +33,7 @@ def keys(*names: str) -> dict[str, str]:
 
 
 #: Ключи параметров аудита, что читает api — и одновременные: N отдаёт список аудитов, — и ключи
-#: одновременных, что читает worker.
+#: одновременных, что читает worker; правило оценки читают оба.
 API_KEYS = (
     "AUDIT_PAGE_LIMITS",
     "AUDIT_PAGE_LIMIT_DEFAULT",
@@ -41,8 +41,15 @@ API_KEYS = (
     "AUDIT_COMPETITORS_MAX",
     "AUDIT_PARALLEL_DEFAULT",
     "AUDIT_PARALLEL_MAX",
+    "AUDIT_SCORE_WEIGHTS",
+    "AUDIT_SCORE_MIDDLE_SHARE",
 )
-WORKER_KEYS = ("AUDIT_PARALLEL_DEFAULT", "AUDIT_PARALLEL_MAX")
+WORKER_KEYS = (
+    "AUDIT_PARALLEL_DEFAULT",
+    "AUDIT_PARALLEL_MAX",
+    "AUDIT_SCORE_WEIGHTS",
+    "AUDIT_SCORE_MIDDLE_SHARE",
+)
 
 
 HEALTH = {"interval": "5s", "timeout": "3s", "retries": 12, "start_period": "10s"}
@@ -265,7 +272,7 @@ WORKER = {
         "DATABASE_URL": "${WORKER_DATABASE_URL:?адрес базы}",
         "REDIS_URL": "${WORKER_REDIS_URL:?адрес очереди}",
         "KEYS_MASTER_KEY_FILE": "/run/secrets/master_key",
-        **keys(*WORKER_KEYS, params_sample.PAUSE),
+        **keys(*WORKER_KEYS, params_sample.PAUSE, params_sample.HREFS),
     },
     "secrets": [{"source": "master_key", "target": "/run/secrets/master_key"}],
     "healthcheck": {"test": ["CMD", "python", "-m", "ai_geo_audit.worker.health"]},

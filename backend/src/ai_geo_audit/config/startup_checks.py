@@ -60,10 +60,11 @@ _CHAT_ID = re.compile(r"-?[0-9]+")
 
 #: Миграциям не нужен секрет входа, воркеру — тоже; адреса прокси и пара бота тревог (A192) нужны
 #: только api. Ключи параметров аудита — у читателей: api судит ввод аудита и отдаёт в списке число
-#: одновременных, worker по нему берёт аудиты (A900). Умолчание и предел одновременных нужны обоим:
-#: без них чтение настройки отказывает на первом запросе, а не на старте. Пауза экономного режима —
-#: только worker: её читает обход. Команде учёток — адреса базы и очереди, оба из списка api (L138):
-#: тревога «новый Админ» идёт в исходящие Redis.
+#: одновременных, worker по нему берёт аудиты (A900). Умолчание и предел одновременных и правило
+#: оценки версии 0 нужны обоим: без них чтение настройки отказывает на первом запросе, а не на
+#: старте. Пауза экономного режима и предел разных `href` страницы — только worker: их читает обход.
+#: Команде учёток — адреса базы и очереди, оба из списка api (L138): тревога «новый Админ» идёт в
+#: исходящие Redis.
 _NEEDS: dict[Process, frozenset[str]] = {
     "api": frozenset(
         {
@@ -80,6 +81,8 @@ _NEEDS: dict[Process, frozenset[str]] = {
             "AUDIT_COMPETITORS_MAX",
             "AUDIT_PARALLEL_DEFAULT",
             "AUDIT_PARALLEL_MAX",
+            "AUDIT_SCORE_WEIGHTS",
+            "AUDIT_SCORE_MIDDLE_SHARE",
         }
     ),
     "worker": frozenset(
@@ -89,7 +92,10 @@ _NEEDS: dict[Process, frozenset[str]] = {
             "KEYS_MASTER_KEY_FILE",
             "AUDIT_PARALLEL_DEFAULT",
             "AUDIT_PARALLEL_MAX",
+            "AUDIT_SCORE_WEIGHTS",
+            "AUDIT_SCORE_MIDDLE_SHARE",
             "CRAWL_ECONOMY_PAUSE_SECONDS",
+            "CRAWL_PAGE_HREFS_MAX",
         }
     ),
     "migrate": frozenset({"DATABASE_URL"}),

@@ -389,8 +389,27 @@ PASS = {"X-Access-Token": probes.PASS}
 CONSOLES = ("/api/docs", "/api/redoc")
 REDIRECTS = ("/api/docs/oauth2-redirect", "/docs/oauth2-redirect")
 OPEN_IN_DEVELOPMENT = ["/api/docs", "/api/health", "/api/openapi.json", "/api/redoc"]
-#: Пути схемы `create_app()` (A51, правило списков): маршруты сеанса Ч1.9а и здоровье.
-SCHEMA_PATHS = ["/api/auth/logout", "/api/auth/me", "/api/auth/renew", "/api/health"]
+#: Пути схемы `create_app()` (A51, правило списков): маршруты сеанса Ч1.9а, здоровье и 14
+#: маршрутов Ч2.3 на 13 путях — строка PR Ч2.3.
+SCHEMA_PATHS = [
+    "/api/auth/logout",
+    "/api/auth/me",
+    "/api/auth/renew",
+    "/api/health",
+    "/api/reference",
+    "/api/reference/changes",
+    "/api/reference/checks/{code}",
+    "/api/reference/preview",
+    "/api/sets",
+    "/api/sets/catalog",
+    "/api/sets/copies",
+    "/api/sets/{set_id}",
+    "/api/sets/{set_id}/archive",
+    "/api/sets/{set_id}/description",
+    "/api/sets/{set_id}/discard",
+    "/api/sets/{set_id}/draft",
+    "/api/sets/{set_id}/publish",
+]
 PROD_PATHS = (
     "/api/openapi.json",
     "/api/docs",
@@ -418,7 +437,7 @@ async def test_a51_schema_and_consoles_are_open_in_development(
     monkeypatch: pytest.MonkeyPatch, app_module: ModuleType, env: str
 ) -> None:
     """A51: `APP_ENV=dev` и `test`, `create_app()`; без пропуска схема — 200 `application/json`, в
-    `paths` ровно `/api/auth/logout`, `/api/auth/me`, `/api/auth/renew` и `/api/health`, схема
+    `paths` ровно `SCHEMA_PATHS`: сеанс, здоровье и пути справочника и наборов Ч2.3, схема
     входа одна — `apiKey` заголовка `X-Access-Token`; консоли — 200 `text/html`, обе ссылаются на
     `/api/openapi.json`, слова `oauth2RedirectUrl` нет. Оба пути oauth2-redirect — 403
     `signed-out` без пропуска и 404 `not-found` с ним; `swagger_ui_oauth2_redirect_url` — `None`

@@ -361,7 +361,14 @@ def test_a43_kinds_in_code_are_exactly_the_samples() -> None:
     assert set(contract.KINDS) == ids
 
 
-@pytest.mark.parametrize("kind", [s["id"] for s in probes.SAMPLES["samples"]])
+#: Образцы видов Ч2.3 — ответы маршрутов справочника и наборов на данных: их судят A1195, A1196
+#: и A1216; `test_api_refusal_kinds.py` сверяет, что вместе с этим списком — каждый образец файла.
+CH23_KINDS = ("conflict", "rejected", "too-many-changes")
+
+
+@pytest.mark.parametrize(
+    "kind", [s["id"] for s in probes.SAMPLES["samples"] if s["id"] not in CH23_KINDS]
+)
 async def test_a43_every_answer_is_its_sample(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
     """A43, A58: по каждому образцу — запрос из его `when`; ответ равен образцу: код, заголовки
     договора (и `retry-after` у `busy`), тело. У `internal` — номер по `header_patterns` и

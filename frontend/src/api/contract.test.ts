@@ -21,6 +21,9 @@ const REFUSALS: Record<string, ApiErrorKind> = {
   busy: 'server',
   permission: 'refused',
   'change-password': 'refused', // pragma: allowlist secret
+  conflict: 'server',
+  rejected: 'server',
+  'too-many-changes': 'server',
   'proxy-too-large': 'server',
   'proxy-bad-gateway': 'server',
   'proxy-gateway-timeout': 'server',
@@ -47,8 +50,8 @@ describe('клиент на образцах файла договора', () =>
       );
       expect(error).toBeInstanceOf(ApiError);
       const { kind, status, message, serverKind, retry, retryAfter } = error as ApiError;
-      // Срок — только у 429 входа и из заголовка образца; у прочих, и у `busy` (503, 60 с), — нет.
-      const header = id === 'too-many-attempts' ? sample.headers['retry-after'] : undefined;
+      // Срок — только у 429 и из заголовка образца; у прочих, и у `busy` (503, 60 с), — нет.
+      const header = sample.status === 429 ? sample.headers['retry-after'] : undefined;
       expect({ kind, status, message, serverKind, retry, retryAfter }).toEqual({
         kind: REFUSALS[id],
         status: sample.status,

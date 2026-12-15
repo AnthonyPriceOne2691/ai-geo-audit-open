@@ -43,18 +43,19 @@ SNAPSHOT = (
 
 
 async def edit(engine: AsyncEngine, *changes: Any, expected: int = 1, apply: bool = True) -> Any:
-    """`change_thresholds` в своей сессии; модуль — здесь: без кода среза тест красный сам. Запись
-    завершает свою транзакцию — фиксацией, отказом или сбоем: замок снят и при открытой сессии
-    (A313, A319)."""
+    """Строки отчёта `change_thresholds` в своей сессии; модуль — здесь: без кода среза тест
+    красный сам. Запись завершает свою транзакцию — фиксацией, отказом или сбоем: замок снят и при
+    открытой сессии (A313, A319); предпросмотр закрывает свою и при удаче, и при отказе (Ч2.3)."""
     from ai_geo_audit.reference import edit as module
 
     async with AsyncSession(engine, expire_on_commit=False) as session:
         try:
-            return await module.change_thresholds(
+            found = await module.change_thresholds(
                 session, expected=expected, changes=list(changes), apply=apply
             )
+            return found.lines
         finally:
-            assert not (apply and session.in_transaction())
+            assert not session.in_transaction()
 
 
 async def refused(engine: AsyncEngine, *changes: Any, **kw: Any) -> list[str]:
@@ -363,3 +364,60 @@ async def test_a319_an_edit_and_a_load_wait_and_one_writes(committed: AsyncEngin
     outcome = [d.reasons if isinstance(d, file.FileRefusedError) else "записала" for d in done]
     assert outcome in (["записала", [CHANGED.format(1, 2)]], [[STALE.format(1, 2)], "записала"])
     assert await numbers() == [(1, "archived"), (2, "active")]
+
+
+# --- Ч2.3: номер новой редакции и классы отказов для HTTP ----------------------------------------
+
+
+async def outcome(engine: AsyncEngine, *changes: Any, apply: bool = True) -> Any:
+    """Исход `change_thresholds` целиком — строки отчёта и номер."""
+    from ai_geo_audit.reference import edit as module
+
+    async with AsyncSession(engine, expire_on_commit=False) as session:
+        return await module.change_thresholds(
+            session, expected=1, changes=list(changes), apply=apply
+        )
+
+
+async def test_a1193_preview_and_write_name_the_new_revision_number(committed: AsyncEngine) -> None:
+    """A1193, A1194 (слой данных Ч2.3): предпросмотр называет номер, которым редакция станет,
+    запись — номер, которым стала, из записи; строки отчёта — те же."""
+    await insert_all(ONE)
+    preview = await outcome(committed, *CHANGES, apply=False)
+    written = await outcome(committed, *CHANGES)
+    assert (preview.lines, preview.number, written.lines, written.number) == (REPORT, 2, REPORT, 2)
+
+
+async def kind_of(engine: AsyncEngine, *changes: Any, **kw: Any) -> tuple[str, list[str]]:
+    """Класс отказа правки и его причины."""
+    with pytest.raises(file.FileRefusedError) as refusal:
+        await edit(engine, *changes, **kw)
+    return type(refusal.value).__name__, refusal.value.reasons
+
+
+async def test_a1195_stale_and_not_loaded_are_their_own_refusal_classes(
+    committed: AsyncEngine,
+) -> None:
+    """A1195, A1191 (слой данных Ч2.3): «не загружен» — `NotLoadedRefusedError`, «уже изменён» —
+    `StaleRevisionError`, оба — `FileRefusedError`, у предпросмотра и у записи; отказ правила
+    данных — сам `FileRefusedError`: маршрут переводит отказы по классу, а не по тексту."""
+    empty = [await kind_of(committed, *CHANGES, apply=a) for a in (False, True)]
+    await insert_all(
+        [{"rows": SAMPLE, "number": 1, "status": "archived"}, {"rows": SAMPLE, "number": 2}]
+    )
+    stale = [await kind_of(committed, *CHANGES, apply=a) for a in (False, True)]
+    rule = await kind_of(committed, ("77", "param:max_seconds", D("3.5")), expected=2)
+    assert empty == [("NotLoadedRefusedError", [store.NOT_LOADED])] * 2
+    assert stale == [("StaleRevisionError", [STALE.format(1, 2)])] * 2
+    assert rule == ("FileRefusedError", ["кода 77 нет в редакции 2"])
+
+
+async def test_a1198_a_held_lock_is_the_busy_refusal_class(
+    committed: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A1198 (слой данных Ч2.3): замок держит соединение теста дольше предела (1 с) —
+    `ReferenceBusyError` словами `BUSY`."""
+    monkeypatch.setattr(store, "LOCK_WAIT_SECONDS", 1)
+    async with holding(SAMPLE):
+        found = await kind_of(committed, *CHANGES)
+    assert found == ("ReferenceBusyError", [store.BUSY.format(1)])

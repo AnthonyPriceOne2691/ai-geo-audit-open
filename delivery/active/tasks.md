@@ -34,6 +34,9 @@
 - `test_login.py::test_a_success_zeroes_the_failures_in_a_row` — удача обнуляет неудачи подряд.
 - `test_login.py::test_a_reset_during_the_check_refuses_and_keeps_the_one_time_hash` — сброс во
   время сверки — отказ, хеш — разового пароля.
+- `test_login.py::test_the_dummy_hash_is_ready_after_the_first_sign_in_of_a_known_email` —
+  подставной хеш готов после первого входа знакомой почтой: первый запрос незнакомой почты не стоит
+  двух хешей.
 - `test_login.py::test_99_failures_in_a_row_raise_no_alert_and_keep_the_account_open` — 99 неудач
   подряд — тревоги нет, учётка открыта.
 - `test_login.py::test_the_burst_alert_comes_above_the_threshold_not_on_it` — на пороге тревоги
@@ -41,6 +44,8 @@
 - `test_login_attempts.py::test_the_far_end_of_a_64_network_is_in_the_same_window` — край /64.
 - `test_login_attempts.py::test_a_variant_of_the_email_counts_in_its_window` — почта с пробелами
   по краям и в другом регистре считается в окне той же почты.
+- `test_login_attempts.py::test_a_redis_that_takes_no_connection_closes_sign_in_within_the_connect_term`
+  — соединение с Redis не устанавливается: отказ быстрее 1,5 с сроком соединения клиента входа.
 - `test_login_attempts.py::test_a632_without_redis_sign_in_is_closed_before_the_check[oom]` —
   `OOM` — «вход временно недоступен».
 - `test_accounts_command.py::test_a_reset_by_a_variant_of_the_email_clears_its_window` —
@@ -49,4 +54,10 @@
   неудачи подряд 0 в своей транзакции.
 - `test_config.py::test_login_setting_of_one_is_accepted` — 1 принята у каждой настройки.
 - `test_config.py::test_login_defaults_are_the_example_values` — умолчания равны `.env.example`.
-- `test_access_models.py` — ревизия `0013`: колонки, ограничение неудач подряд, откат.
+- `test_access_models.py` — ревизия `0013`: колонки, ограничение неудач подряд, откат —
+  `test_login_counts_revision_comes_over_old_users_and_goes_with_its_downgrade`,
+  `test_failed_in_row_below_zero_is_refused_by_its_check`,
+  `test_new_row_has_no_failures_in_row_and_no_last_login`; прежний
+  `test_users_columns_are_the_spec_table_and_only_the_expiry_is_null` стал
+  `test_users_columns_are_the_spec_table_and_only_the_two_times_are_null` — пуст может быть и
+  последний вход.

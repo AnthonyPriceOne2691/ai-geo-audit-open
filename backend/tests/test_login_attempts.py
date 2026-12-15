@@ -10,7 +10,7 @@ import asyncio
 import logging
 import math
 import time
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 
 import passtools
 import pytest
@@ -32,6 +32,9 @@ Log = pytest.LogCaptureFixture
 
 #: Отказ входа без Redis — быстрее этого, секунд: срок сокета клиента входа — 1 с.
 UNAVAILABLE_WITHIN = 1.5
+#: Дольше этого тест попытку не ждёт, секунд: клиент без срока сокета на молчащем Redis висел бы
+#: без конца — тест отпускает его сам и видит «висит», а не ждёт сторожа прогона.
+GIVE_UP_AFTER = 5.0
 
 
 async def attempt(
@@ -185,10 +188,12 @@ async def test_a638_the_pause_follows_the_longest_full_window(
 ) -> None:
     """A638: окна — короткие; 10 неудач с `Ад1` по разным почтам; через полокна — 10 неудач по `m`
     с `Ад2`; попытка `m` с `Ад1` — `too-many-attempts`; пауза — по окну почты `m`, самому долгому
-    из двух переполненных, вверх до целых секунд."""
-    short = LIMITS.model_copy(update={"window_seconds": 4})
+    из двух переполненных, вверх до целых секунд. «Через полокна» — срок ключа окна `Ад1` урезан
+    до половины окна, а не сном: со сном окно `Ад1` под нагрузкой сходило до последней попытки и
+    открывалось заново (доля порч CI, 2026-12-15)."""
+    short = LIMITS.model_copy(update={"window_seconds": 20})
     assert await series(committed, client, [(e, AD1) for e in emails(10)], short) == ["отказ"] * 10
-    await asyncio.sleep(2)
+    assert await client.pexpire(attempts.address_key(AD1), short.window_seconds * attempts.MS // 2)
     assert await series(committed, client, [(M, AD2)] * 10, short) == ["отказ"] * 10
     before = await client.pttl(attempts.email_key(M))
     outcome = await attempt(committed, client, M, AD1, limits=short)
@@ -200,9 +205,12 @@ async def test_a638_the_pause_follows_the_longest_full_window(
 
 
 async def unavailable(engine: AsyncEngine, client: aredis.Redis) -> tuple[str, float]:
-    """Попытка входа и её время, секунд."""
+    """Попытка входа и её время, секунд; дольше `GIVE_UP_AFTER` — исход «висит»."""
     start = time.monotonic()
-    outcome = await attempt(engine, client, A, AD1)
+    try:
+        outcome = await asyncio.wait_for(attempt(engine, client, A, AD1), GIVE_UP_AFTER)
+    except TimeoutError:
+        outcome = "висит"
     return outcome, time.monotonic() - start
 
 
@@ -225,9 +233,31 @@ async def test_a632_without_redis_sign_in_is_closed_before_the_check(
             outcome, took = await unavailable(committed, made)
             await made.aclose()
     assert (outcome, quick, took < UNAVAILABLE_WITHIN) == ("недоступен", [], True)
-    assert any(
-        r.levelno == logging.ERROR and "Redis не ответил" in r.getMessage() for r in caplog.records
-    )
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert errors == ["вход: Redis не ответил — вход закрыт, пароль не сверялся"]
+
+
+async def test_a_redis_that_takes_no_connection_closes_sign_in_within_the_connect_term(
+    committed: AsyncEngine,
+    password_hash: str,
+    quick: list[str | None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Без номера (критерий 6 спеки: без Redis — отказ меньше чем за 1,5 с): соединение с Redis не
+    устанавливается — `asyncio.open_connection` ждёт без конца; `login(a, P, Ад1)` — «вход временно
+    недоступен» быстрее 1,5 с, сверки нет. Без своего срока соединения клиент входа ждал бы срок
+    redis-py по умолчанию — 5 с."""
+    await seed(committed, A, password_hash)
+
+    async def never(**_: object) -> NoReturn:
+        await asyncio.Event().wait()
+        raise AssertionError("соединение не должно было открыться")
+
+    monkeypatch.setattr(asyncio, "open_connection", never)
+    made = attempts.redis_client(redis_fakes.url(redis_fakes.closed_port()))
+    outcome, took = await unavailable(committed, made)
+    await made.aclose()
+    assert (outcome, quick, took < UNAVAILABLE_WITHIN) == ("недоступен", [], True)
 
 
 class Breaks:

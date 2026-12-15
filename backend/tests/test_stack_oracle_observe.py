@@ -277,12 +277,14 @@ def test_a213_worker_exits_soft_restart_each_copy(
 ) -> None:
     """Мягкий перезапуск копий worker по одной; у каждой — событие `die` с кодом 0 и одна запись
     «воркер: остановлен», то и другое — по Id копии и с секунды её перезапуска; окно событий с
-    концом — команда кончается сама. Выходы прежних `up` не судятся; копий нет — красное."""
+    концом — команда кончается сама. Выходы прежних `up` не судятся; копий нет — красное,
+    и в обеих строках — «0 из 0»."""
     journals = SOFT | changed
     problems, out, calls = worker_block(tmp_path, "observe-worker-exits", journals, COPIES=copies)
     assert (problems == []) == (not red), out
     assert "код выхода не по суду" not in problems, out
     assert not red or red in out.splitlines()
+    assert copies or ONCE + "0 из 0" in out.splitlines(), out
     assert calls[0] == "docker compose ps -q worker"
     rows = iter(calls[1:])
     for copy in copies.split():

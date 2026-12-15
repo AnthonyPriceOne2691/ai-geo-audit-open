@@ -62,6 +62,15 @@ jobs:
           python -m pip install uv==0.11.26
           cd backend && uv sync --frozen
 
+      # quality.yml у пробы снят, чтобы шла одна джоба, а тесты его читают: первый прогон пробы
+      # 49498977322 упал на чистом прогоне mutmut (test_a99 — нет quality.yml). На диск — файл базы
+      # запроса (у №7 он тот же), файл пробы — прочь: дерево тестов — как у слияния без пробы.
+      - name: Файлы workflows — как у слияния без пробы
+        run: |
+          git show HEAD^2:.github/workflows/quality.yml > .github/workflows/quality.yml
+          rm .github/workflows/probe-selfcheck.yml
+          git status --short
+
       - name: Mutation testing (доля 2, потолок самопроверки 1200 с)
         env:
           BASE: origin/${{ github.base_ref }}

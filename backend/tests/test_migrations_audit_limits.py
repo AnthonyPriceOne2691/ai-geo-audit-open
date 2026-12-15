@@ -27,6 +27,8 @@ DEFAULTS = (
     "WHERE table_schema = 'public' AND table_name = 'audits' ORDER BY 1"
 )
 ROWS = "SELECT * FROM audits ORDER BY id"
+#: Колонки аудита ревизий после ограничений — у прежних строк NULL: прогноз срока (Ч3.7).
+LATER = {"forecast_seconds": None}
 #: Как Postgres печатает общие ограничения ревизии.
 PAGE_LIMIT = "CHECK ((page_limit >= 1))"
 PAGES = "CHECK ((cardinality(priority_pages) >= 1))"
@@ -67,10 +69,10 @@ async def catalog() -> Catalog:
     return checks, defaults
 
 
-async def fresh() -> Catalog:
-    """Каталог новой базы: пустая схема, `upgrade head`."""
+async def fresh(to: str = "head") -> Catalog:
+    """Каталог новой базы: пустая схема, `upgrade` до ревизии `to`."""
     await dbtools.empty_schema(dbtools.own_url())
-    assert dbtools.alembic("upgrade", "head").returncode == 0
+    assert dbtools.alembic("upgrade", to).returncode == 0
     return await catalog()
 
 
@@ -120,7 +122,7 @@ async def test_a911_a_fresh_base_has_the_value_free_limits() -> None:
 async def test_a912_the_stand_base_comes_to_the_fresh_schema_and_keeps_its_rows() -> None:
     """A912: прежние ограничения числами набора, умолчание лимита, два аудита;
     `upgrade head` — прежних ограничений нет, общие стоят, умолчания нет: каталог тот же, что у
-    новой базы; строки аудитов те же, значение за значением."""
+    новой базы; строки аудитов те же, значение за значением, а колонки поздних ревизий — NULL."""
     try:
         expected = await fresh()
         before = await stand_rows()
@@ -129,15 +131,16 @@ async def test_a912_the_stand_base_comes_to_the_fresh_schema_and_keeps_its_rows(
     finally:
         await dbtools.prepare()
     assert up.returncode == 0, up.stdout + up.stderr
-    assert (found, after) == (expected, before)
+    assert (found, after) == (expected, [row | LATER for row in before])
 
 
 async def test_a913_a_step_down_and_up_on_the_stand_brings_no_values_back() -> None:
     """A913: база стенда после ревизии ограничений — вниз на шаг и снова вверх — код 0;
     откат прежних ограничений и умолчания не возвращает: после шага вниз каталог тот же, что у
-    новой базы (откат ревизии пуст)."""
+    новой базы на ревизии ограничений (её откат пуст), после подъёма — что у новой базы на
+    голове."""
     try:
-        expected = await fresh()
+        limits, expected = await fresh(LIMITS), await fresh()
         await stand_rows()
         runs = {"вверх": dbtools.alembic("upgrade", "head")}
         runs["вниз"] = dbtools.alembic("downgrade", BEFORE_LIMITS)
@@ -147,4 +150,4 @@ async def test_a913_a_step_down_and_up_on_the_stand_brings_no_values_back() -> N
     finally:
         await dbtools.prepare()
     assert {what: run.returncode for what, run in runs.items() if run.returncode} == {}
-    assert (down, again) == (expected, expected)
+    assert (down, again) == (limits, expected)

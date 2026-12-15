@@ -308,23 +308,23 @@ def test_a182_live_put_secret_counts_the_owner_names(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, owner: dict[str, str] | None
 ) -> None:
     """A182, К6: итог `put-secret` — «внесено N» по числу имён файла владельца, тем же, что ждёт
-    вывод выката, а не литералом; у файла владельца образца — 17 имён."""
+    вывод выката, а не литералом; у файла владельца образца — 21 имя (с ключами срока Ч3.7)."""
     live = put_secret_live(monkeypatch, tmp_path, "внесено: {}\n".format)
     if owner is not None:
         monkeypatch.setattr(live, "OWNER", owner)
     count = len(live.OWNER)
-    assert count == (17 if owner is None else 2)
+    assert count == (21 if owner is None else 2)
     assert live.step_put_secret() == f"код 0, внесено {count}, входящий удалён"
 
 
 def test_a182_live_put_secret_said_count_is_a_whole_number(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A182, К6: «внесено: 170» при 17 именах владельца — красное: число сверяется целым, а не
+    """A182, К6: «внесено: 210» при 21 имени владельца — красное: число сверяется целым, а не
     подстрокой."""
     live = put_secret_live(monkeypatch, tmp_path, "внесено: {}0\n".format)
     with pytest.raises(
-        live.LiveError, match=r"^put-secret — код 0, внесено 170, в файле владельца 17$"
+        live.LiveError, match=r"^put-secret — код 0, внесено 210, в файле владельца 21$"
     ):
         live.step_put_secret()
 

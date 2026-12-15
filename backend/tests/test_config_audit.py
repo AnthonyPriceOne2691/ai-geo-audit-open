@@ -42,10 +42,11 @@ def refusal(invalid: ValidationError) -> list[str]:
     return invalid_settings("api", invalid).splitlines()[1:]
 
 
-def test_the_audit_keys_are_config_names() -> None:
-    """Ключей параметров аудита восемь — шесть параметров и два правила оценки, все — у полей
-    `AuditSettings`; класс — в `DOMAINS`: имена видят `env_names()` и сверка образца окружения."""
-    assert sorted(AUDIT_KEYS) == sorted(fields()) and len(fields()) == 8
+def test_the_audit_keys_are_twelve_and_are_config_names() -> None:
+    """Ключей параметров аудита двенадцать — шесть параметров, два правила оценки и четыре прогноза
+    срока, все — у полей `AuditSettings`; класс — в `DOMAINS`: имена видят `env_names()` и сверка
+    образца окружения."""
+    assert sorted(AUDIT_KEYS) == sorted(fields()) and len(fields()) == 12
     assert config.AuditSettings in config.DOMAINS
     assert set(fields()) <= set(config.env_names())
 
@@ -194,3 +195,45 @@ def test_no_number_below_one_passes(value: int) -> None:
     with pytest.raises(ValidationError) as bad:
         config.AuditSettings(AUDIT_PARALLEL_MAX=str(value))
     assert refusal(bad.value) == [f"  AUDIT_PARALLEL_MAX — {NOT_NUMBER}"]
+
+
+#: Ключи прогноза срока — имена спеки Ч3.7, по паре на режим.
+FORECAST = [
+    "AUDIT_FORECAST_URGENT_BASE_SECONDS",
+    "AUDIT_FORECAST_URGENT_PAGE_MS",
+    "AUDIT_FORECAST_ECONOMY_BASE_SECONDS",
+    "AUDIT_FORECAST_ECONOMY_PAGE_MS",
+]
+#: Ключи, что читают и api, и worker сверх одновременных: правило оценки и прогноз срока.
+READ_BY_BOTH = (*SCORE_KEYS, *FORECAST)
+
+
+#: Негодные записи примера A1731 — сверх общих `BAD_NUMBERS`.
+A1731_BAD = ["0", "-1", "1.5", "١٢", "1_0"]
+
+
+@pytest.mark.parametrize("key", FORECAST)
+def test_a1731_forecast_keys_parse_like_audit_params_and_refuse_without_value(
+    monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    """A1731: ключ прогноза — поле `AuditSettings` и ключ наборов; не задан — сборка проходит,
+    чтение — «не задан `<ключ>`»; «» — не задан; «0», «-1», «1.5», «١٢», «1_0» — отказ сборки
+    «ключ — не целое больше нуля» без записи; «7» — 7."""
+    assert key in fields() and key in params_sample.KEYS
+    name = fields()[key]
+    params_sample.unset(monkeypatch, key)
+    with pytest.raises(config.NotSetError) as unset:
+        config.need(config.audit, name)
+    monkeypatch.setenv(key, "")
+    with pytest.raises(config.NotSetError):
+        config.need(config.AuditSettings(), name)
+    refused = {}
+    for raw in A1731_BAD:
+        monkeypatch.setenv(key, raw)
+        with pytest.raises(ValidationError) as bad:
+            config.AuditSettings()
+        refused[raw] = (refusal(bad.value), raw in invalid_settings("api", bad.value))
+    monkeypatch.setenv(key, "7")
+    assert unset.value.args == (f"не задан `{key}`",)
+    assert refused == {raw: ([f"  {key} — {NOT_NUMBER}"], False) for raw in A1731_BAD}
+    assert config.need(config.AuditSettings(), name) == 7

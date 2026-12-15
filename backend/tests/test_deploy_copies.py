@@ -16,6 +16,7 @@ import deploy_records as rec
 import params_sample
 import pytest
 from deploy_fakes import (
+    ROOT,
     compose_file,
     copies_tool,
     copies_written,
@@ -24,6 +25,7 @@ from deploy_fakes import (
     tool,
     write_env,
 )
+from test_config_audit import FORECAST
 from test_deploy_raise import stack_ctx
 from test_deploy_up import GOOD, rows, up
 from test_deploy_verify import fresh, verify
@@ -69,18 +71,18 @@ def compose_calls(made: Any) -> list[tuple[str, ...]]:
 def test_a933_compose_takes_the_audit_keys_with_an_empty_default() -> None:
     """A933 (часть compose): ключи параметров аудита в файлах compose — подстановкой с пустым
     умолчанием `${ИМЯ:-}`, без `:?`: файл сервера без этих ключей compose разбирает, `config`,
-    `ps` и `logs` работают, а «не задан» судит старт процесса. api получает восемь ключей
-    параметров — с одновременными, их отдаёт список, и с правилом оценки, — worker — копии, запас
-    роста и правило оценки."""
+    `ps` и `logs` работают, а «не задан» судит старт процесса. api получает шесть ключей
+    параметров — с одновременными, их отдаёт список, — worker — копии и запас роста; оба — два
+    ключа правила оценки и четыре ключа срока (A1732)."""
     found = {
         name: {k: v for k, v in item["environment"].items() if k.startswith("AUDIT_")}
         for name, item in stack_files().items()
     }
     api = ("AUDIT_PAGE_LIMITS", "AUDIT_PAGE_LIMIT_DEFAULT", "AUDIT_PRIORITY_PAGES_MAX")
-    api += ("AUDIT_COMPETITORS_MAX", KEY, GROWTH, *SCORE)
+    api += ("AUDIT_COMPETITORS_MAX", KEY, GROWTH, *SCORE, *FORECAST)
     assert {name: keys for name, keys in found.items() if keys} == {
         "api": {key: f"${{{key}:-}}" for key in api},
-        "worker": {key: f"${{{key}:-}}" for key in (KEY, GROWTH, *SCORE)},
+        "worker": {key: f"${{{key}:-}}" for key in (KEY, GROWTH, *SCORE, *FORECAST)},
     }
 
 
@@ -245,3 +247,16 @@ def test_check_counts_the_worker_limit_by_the_server_key(
     assert tool.our_stack(made)[2]["worker"] == per_copy
     limits = tool.our_stack(made, tool.copies_of({KEY: str(sample.parallel_default)}))[2]
     assert limits["worker"] == sample.parallel_default * per_copy
+
+
+def test_a1732_env_example_carries_the_forecast_keys_without_values() -> None:
+    """A1732 (часть образца): в `.env.example` у каждого ключа срока — строка «ключ=» без
+    значения и строка блока «задаёт владелец» с заглушкой; чисел у ключей срока в образце нет."""
+    lines = (ROOT / ".env.example").read_text(encoding="utf-8").splitlines()
+    owner = lines[lines.index("## задаёт владелец") + 1 : lines.index("## пишет выкат")]
+    assert [key for key in FORECAST if f"{key}=" not in lines] == []
+    assert [key for key in FORECAST if f"# {key}=CHANGE_ME" not in owner] == []
+    assert [line for line in lines if line.lstrip("# ").startswith(tuple(FORECAST))] == [
+        *(f"{key}=" for key in FORECAST),
+        *(f"# {key}=CHANGE_ME" for key in FORECAST),
+    ]

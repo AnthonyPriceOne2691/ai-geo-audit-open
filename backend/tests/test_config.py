@@ -121,6 +121,15 @@ CASES = [
                 params_sample.TWO.score_middle_share,
                 "score_middle_share",
             ),
+            *(
+                (key, str(getattr(params_sample.TWO, field)), field)
+                for key, field in (
+                    ("AUDIT_FORECAST_URGENT_BASE_SECONDS", "forecast_urgent_base_seconds"),
+                    ("AUDIT_FORECAST_URGENT_PAGE_MS", "forecast_urgent_page_ms"),
+                    ("AUDIT_FORECAST_ECONOMY_BASE_SECONDS", "forecast_economy_base_seconds"),
+                    ("AUDIT_FORECAST_ECONOMY_PAGE_MS", "forecast_economy_page_ms"),
+                )
+            ),
         )
     ),
     ("PAGESPEED_API_KEY", "psi-case-label-x", config.PsiSettings, "key", None),

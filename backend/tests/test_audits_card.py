@@ -1,8 +1,8 @@
 """Чтение карточки аудита (Ч3.9б; Р7): `read_card` одной транзакцией REPEATABLE READ READ ONLY,
 как список: строка аудита с набором, версией, местом, временем окончания, фактом и `repeat`,
-затем цели и сделанные — два запроса; номера нет — `None` после первого. Причина — словами
-(`reasons`). Аудиты — сырые вставки без журнала смен статуса; где нужны время окончания и факт,
-строки журнала — прямые вставки со своим временем."""
+затем цели и сделанные — два запроса, у идущего и ждущего — ещё N и снимок очереди (Ч3.7); номера
+нет — `None` после первого. Причина — словами (`reasons`). Аудиты — сырые вставки без журнала смен
+статуса; где нужны время окончания и факт, строки журнала — прямые вставки со своим временем."""
 
 from __future__ import annotations
 
@@ -26,8 +26,9 @@ async def test_read_card_takes_one_snapshot_and_says_the_reason(
 ) -> None:
     """Р7: № 1 «остановлен сбоем» на этапе `crawl` — набор `NAME` № 10, версия 1,
     время взятия, причина словами, `repeat` при активной версии; № 2 «в очереди» — место 1, без
-    причины; № 3 нет — `None`. Запросы — два на карточку, один без неё; все — REPEATABLE READ READ
-    ONLY, после чтения сессия без транзакции."""
+    причины; № 3 нет — `None`. Запросы — два на карточку, у ждущего ещё три: N, время чтения и
+    очередь (Ч3.7), один без карточки; все — REPEATABLE READ READ ONLY, после чтения сессия без
+    транзакции."""
     monkeypatch.setitem(stage_names.TITLES, "crawl", "Обход сайта")
     failed = row(1, "failed", t(9), stage="crawl", started_at=t(10), reason="этап crawl: сбой E")
     await insert_committed(*BASE, failed, row(2, "queued", t(9)), journal=False)
@@ -59,7 +60,7 @@ async def test_read_card_takes_one_snapshot_and_says_the_reason(
     )
     assert one.reason == "Этап «Обход сайта»: сбой — подробности в журнале сервиса"
     assert (two.item.place, two.reason, three) == (1, None, None)
-    assert (counts, set(seen), still) == ([2, 2, 1], {("REPEATABLE READ", True)}, False)
+    assert (counts, set(seen), still) == ([2, 5, 1], {("REPEATABLE READ", True)}, False)
 
 
 async def test_the_card_says_the_same_numbers_as_the_list(

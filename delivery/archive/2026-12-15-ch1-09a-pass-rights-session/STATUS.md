@@ -13,13 +13,13 @@
 - **kind:** feature
 - **repro_test:** n/a reason=не bugfix
 - **diagnosis:** n/a reason=не bugfix
-- **phase:** verify
+- **phase:** handoff
 - **builder:** agent:ch1-09-session
 - **verifier:** agent:lead-session
 - **human_ok_spec:** yes (by=human:owner at=2026-12-09T20:24:42Z)
   <!-- Подпись владельца под спекой Ч1.9; блок нового режима в начале spec.md — подпись ведущей
        2026-12-14T09:05:59Z. -->
-- **human_ok_plan:** deferred (reason=новый режим по слову владельца 2026-12-14: плана нет, plan.md минимальный — уроки и отклонённые подходы; подпись до handoff — ведущей)
+- **human_ok_plan:** yes (by=agent:lead-session at=2026-12-14T11:27:32Z)
 - **shape-oracles:** cqg-deployed
 - **behavior-oracles:** tests-present — pytest на настоящем Postgres 16 и тестовом Redis: ворота пропуска и права по HTTP, обходы маршрутов `create_app()` и оракул прав, продление и выход при условии, ревизия действий журнала и её откат подпроцессом `alembic`, страж записей хеша обходом кода
 - **artifact_oracle:** `scripts/stack_oracle.py` — стек поднимается, migrate кладёт ревизию действий журнала под ролью миграций, api healthy; маршруты, ворота и права судят тесты на `create_app()`
@@ -40,6 +40,6 @@
 - **baseline_growth_waiver:** no
 - **observability:** 1
 - **observe_signal:** первый прогон CI на main после слияния Ч1.9а (`quality`) и первый запрос на слияние после него: `tests` — набор не меньше числа CI на вершине сдачи, A650–A665, A686 и A687 зелёные; `stack` — migrate с ревизией действий журнала без красных
-- **observe_until:** неделя после слияния — дату ставит сдача
+- **observe_until:** 2026-12-22 — неделя от сдачи; основа — main с Ч1.8а
 - **circuit_breakers:** max_loc_diff=6000 max_files_touched=60 max_runtime_paths=3 reason=новый режим: поставка — функция by=human:owner (подпись 14.12)
 - **waivers:** none

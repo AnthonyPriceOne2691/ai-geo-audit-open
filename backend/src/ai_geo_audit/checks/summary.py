@@ -52,3 +52,6 @@ async def summary(session: AsyncSession, audit_id: object) -> Summary:
         site=score(pairs, rule),
         blocks={block: score(items, rule) for block, items in blocks.items()},
     )
+
+
+# проба: файл в диффе, не сливать

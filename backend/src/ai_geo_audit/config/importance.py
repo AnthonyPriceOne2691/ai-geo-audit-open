@@ -12,3 +12,6 @@ class Importance(StrEnum):
     CRITICAL = "critical"
     IMPORTANT = "important"
     LOW = "low"
+
+
+# проба: файл в диффе, не сливать

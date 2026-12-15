@@ -124,3 +124,6 @@ class _Judge:
 
 def _no_data(basis: Basis, detail: str | None = None) -> Finding:
     return Finding(Status.NO_DATA, basis, detail=detail)
+
+
+# проба: файл в диффе, не сливать

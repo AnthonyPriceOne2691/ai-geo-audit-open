@@ -83,3 +83,6 @@ def _no_data(pages: Sequence[PageVerdict]) -> Finding:
     basis = Basis.FAILED if Basis.FAILED in kinds else Basis.NOT_COLLECTED
     detail = "; ".join(f"{WORDS[kind]} — {kinds[kind]}" for kind in Basis if kind in kinds)
     return Finding(Status.NO_DATA, basis, detail=detail)
+
+
+# проба: файл в диффе, не сливать

@@ -70,3 +70,6 @@ def score(pairs: Iterable[tuple[Importance, Status]], rule: ScoreRule) -> Score:
     if not checked:
         return Score(None, checked, total)
     return Score(math.floor(100 * earned / possible + Fraction(1, 2)), checked, total)
+
+
+# проба: файл в диффе, не сливать

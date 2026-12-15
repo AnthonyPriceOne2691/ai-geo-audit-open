@@ -87,3 +87,6 @@ def _page_row(result_id: int, page: PageVerdict) -> dict[str, object]:
         "unit": finding.unit if full else None,
         "detail": finding.detail if full else None,
     }
+
+
+# проба: файл в диффе, не сливать

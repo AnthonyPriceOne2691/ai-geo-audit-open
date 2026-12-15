@@ -45,7 +45,8 @@ AUTHOR_FORM_CHECK = "author ~ '^user:[1-9][0-9]*$' OR author = 'консоль'"
 class JournalAction(StrEnum):
     """Действие записи журнала: в базе — значение, слова для людей — у `access.journal`.
     Вход и неудачный вход пишет Ч1.8б; выход — Ч1.9а, смену пароля и неудачную смену — Ч1.9б;
-    правку справочника и шаги наборов — Ч2.3."""
+    правку справочника и шаги наборов — Ч2.3.
+    Паузу, снятие, отмену, повтор, отмену очереди и выключатель «Пауза для Юзеров» — Ч3.5а."""
 
     account_created = "account_created"
     password_reset = "password_reset"  # noqa: S105 -- код действия  # pragma: allowlist secret
@@ -61,6 +62,12 @@ class JournalAction(StrEnum):
     set_published = "set_published"
     set_archived = "set_archived"
     set_described = "set_described"
+    audit_paused = "audit_paused"
+    audit_resumed = "audit_resumed"
+    audit_cancelled = "audit_cancelled"
+    audit_retried = "audit_retried"
+    queue_cancelled = "queue_cancelled"
+    user_pause_changed = "user_pause_changed"
 
 
 class User(Base):

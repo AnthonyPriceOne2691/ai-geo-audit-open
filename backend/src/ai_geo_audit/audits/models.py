@@ -7,17 +7,22 @@
 CHECK с NULL проходит, а индекс NULL не сравнивает. Отметки специалиста — NULL «не отмечено»,
 «без robots.txt» — «нет» по умолчанию. Колонки захвата (Ч3.3а) — с NULL по смыслу: «задачи не
 было» (`job_id`), «этапа нет» (`stage`), «не брался» (`started_at`), «причины нет» (`reason`).
+Колонки паузы (Ч3.5а) — причина, учётка и её роль в миг паузы; у статуса не «на паузе» их нет,
+«на паузе» без них — пауза мимо Ч3.5 (её снимают Руководитель и Админ).
 Выражения проверок записаны так, как их печатает Postgres (A236).
 
 Шаг: ключ — аудит, вид, цель, номер попытки; живая или сделанная попытка у цели — одна, условие
 частичного индекса — из кортежа `LIVE`, как у `ACTIVE`. Проверки по статусу — импликациями от
 известных значений: неизвестный статус называет своя проверка `ck_audit_steps_status` (L222).
 Цель — в байтах: строка индекса B-дерева ограничена по байтам.
+
+Страница: путь у аудита — одна строка, путь — в байтах, как цель шага. Исход — перечисление
+запроса страницы; время запроса — интервал: плавающая точка в моделях — только поимённо.
 """
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Final
 
@@ -26,6 +31,7 @@ from sqlalchemy import (
     ForeignKey,
     Identity,
     Index,
+    Interval,
     Text,
     UniqueConstraint,
     false,
@@ -35,6 +41,9 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
+from ai_geo_audit.access.models import User
+from ai_geo_audit.access.rights import Role
+from ai_geo_audit.crawl.page_fetch import Outcome
 from ai_geo_audit.reference.models import ReferenceRevision
 from ai_geo_audit.sets.models import CheckSetVersion
 from ai_geo_audit.storage.models import Base, enum_column
@@ -60,6 +69,12 @@ class LogsAiBots(StrEnum):
 
     SERVED = "served"
     BLOCKED = "blocked"
+
+
+class PauseReason(StrEnum):
+    """Причина паузы: человек (Ч3.5а); пауза по лимиту — Ч3.6."""
+
+    PERSON = "person"
 
 
 class StepKind(StrEnum):
@@ -99,6 +114,14 @@ WORDS: Final = {
 }
 #: Условие индекса «такого же» — из `ACTIVE`, по его порядку.
 ACTIVE_WHERE: Final = "status IN ({})".format(", ".join(f"'{status}'" for status in ACTIVE))
+#: Колонки паузы — только у «на паузе»; пауза человека — с учёткой и ролью (Ч3.5а).
+PAUSE_ONLY_PAUSED: Final = (
+    "status = 'paused' OR pause_reason IS NULL AND paused_by IS NULL AND paused_role IS NULL"
+)
+PAUSE_PERSON: Final = (
+    "pause_reason IS NULL OR pause_reason <> 'person'"
+    " OR paused_by IS NOT NULL AND paused_role IS NOT NULL"
+)
 #: Попытки, что держат цель: живая и сделанная — вторую такую у цели база не примет.
 LIVE: Final = (StepStatus.RUNNING, StepStatus.DONE)
 #: Условие индекса живой попытки — из `LIVE`, по его порядку.
@@ -120,6 +143,8 @@ class Audit(Base):
         CheckConstraint("job_id ~ '^ring-[0-9a-f]{32}$'", name="job_id"),
         CheckConstraint("stage ~ '^[a-z][a-z_]{0,39}$'", name="stage"),
         CheckConstraint("char_length(reason) >= 1 AND char_length(reason) <= 1000", name="reason"),
+        CheckConstraint(PAUSE_ONLY_PAUSED, name="pause_only_paused"),
+        CheckConstraint(PAUSE_PERSON, name="pause_person"),
         Index(
             "uq_audits_active_target",
             "domain",
@@ -165,6 +190,12 @@ class Audit(Base):
     reason: Mapped[str | None]
     #: Прогноз длительности, с, — по ключам в миг создания (Ч3.7, Р4); у строк до ревизии — NULL.
     forecast_seconds: Mapped[int | None]
+    #: Пауза (Ч3.5а): причина, учётка и её роль в миг паузы; снятие и отмена их сбрасывают.
+    pause_reason: Mapped[PauseReason | None] = mapped_column(
+        enum_column(PauseReason, name="pause_reason")
+    )
+    paused_by: Mapped[int | None] = mapped_column(ForeignKey(User.id, ondelete="RESTRICT"))
+    paused_role: Mapped[Role | None] = mapped_column(enum_column(Role, name="paused_role"))
 
 
 class AuditStep(Base):
@@ -217,3 +248,39 @@ class AuditStep(Base):
     failure: Mapped[StepFailure | None] = mapped_column(enum_column(StepFailure, name="failure"))
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     finished_at: Mapped[datetime | None]
+
+
+class PageSource(StrEnum):
+    """Источник строки страницы: свой обход или выгрузка внешнего обхода (Ч4.9)."""
+
+    CRAWL = "crawl"
+    EXPORT = "export"
+
+
+class AuditPage(Base):
+    """Страница аудита — строка на путь: адреса запроса и последнего запроса, код, исход и
+    причина, цепочка ответов и заголовки, время, байт тела, «обрезана» и копия gzip."""
+
+    __tablename__ = "audit_pages"
+    __table_args__ = (
+        UniqueConstraint("audit_id", "path"),
+        CheckConstraint("octet_length(path) >= 1 AND octet_length(path) <= 2048", name="path"),
+    )
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    audit_id: Mapped[int] = mapped_column(ForeignKey(Audit.id, ondelete="RESTRICT"))
+    path: Mapped[str]
+    source: Mapped[PageSource] = mapped_column(enum_column(PageSource, name="source"))
+    url: Mapped[str]
+    final_url: Mapped[str]
+    status: Mapped[int | None]
+    outcome: Mapped[Outcome] = mapped_column(enum_column(Outcome, name="outcome"))
+    reason: Mapped[str | None]
+    cause: Mapped[str | None]
+    chain: Mapped[list[dict[str, object]]] = mapped_column(JSONB)
+    headers: Mapped[list[list[str]]] = mapped_column(JSONB)
+    elapsed: Mapped[timedelta] = mapped_column(Interval)
+    body_bytes: Mapped[int]
+    truncated: Mapped[bool]
+    copy: Mapped[bytes | None]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())

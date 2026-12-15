@@ -1,6 +1,7 @@
 """Чтение robots.txt (Ч4.2): клиентом защиты Ч4.1а под открытым именем, по адресу `/robots.txt`
 начала аудита, без перебора схем (по вопросу 5); запись чтения — значение, хранит её обход (по
-вопросу 6). Здесь же предел адреса целиком с перенаправлениями — им читают и страницы (Ч4.4).
+вопросу 6). Здесь же предел адреса целиком с перенаправлениями; страницы (Ч4.4) читает своя цепочка
+шагов с тем же сроком `CRAWL_PAGE_SECONDS`, признак плохого сертификата у них общий.
 
 Исходы по RFC 9309 (§2.3.1): 2xx — «прочитан»; 4xx, кроме 429, и перенаправлений больше предела —
 «недоступен», ограничений нет; 429, 5xx, сбой сети и срок — «не прочитан» после повторов (429 как
@@ -180,13 +181,13 @@ def _transport_failed(error: httpx.TransportError) -> tuple[RobotsRecord, bool]:
     попытке тот же. Ошибка без текста — именем класса."""
     if str(error).startswith(_BAD_LOCATION):
         return _not_read("негодный адрес перенаправления"), False
-    if _bad_certificate(error):
+    if is_bad_certificate(error):
         record = _not_read("сертификат robots.txt не прошёл проверку")
         return replace(record, cause=CERTIFICATE), False
     return _not_read(str(error) or type(error).__name__), True
 
 
-def _bad_certificate(error: BaseException) -> bool:
+def is_bad_certificate(error: BaseException) -> bool:
     """`ssl.SSLCertVerificationError` в цепочке причин: у httpx 0.28.1 он в `__context__` у
     `httpcore.ConnectError`, а тот — в `__cause__` у `httpx.ConnectError` (проба 9 шага 0)."""
     link: BaseException | None = error

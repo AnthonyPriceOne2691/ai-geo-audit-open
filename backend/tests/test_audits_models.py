@@ -256,10 +256,10 @@ RAISED = {
 async def test_a464_steps_and_marks_come_with_0008_and_go_with_its_downgrade() -> None:
     """A464: `alembic upgrade 0007` с пустой схемы, аудит № 1 сырой вставкой (с набором, версией и
     редакцией); `upgrade head` — голова `dbtools.HEAD`, таблица `audit_steps`, у № 1
-    `ignore_robots` ложно, три отметки, четыре колонки захвата Ч3.3а и прогноз Ч3.7 — NULL, других
-    новых колонок нет; `alembic check` — код 0; откат на `0007` снимает `audit_steps`, отметки,
-    колонки захвата и прогноз, № 1 остаётся с колонками Ч3.1; снова `upgrade head` — код 0,
-    голова — `dbtools.HEAD`. Голова — в `finally`."""
+    `ignore_robots` ложно, три отметки, четыре колонки захвата Ч3.3а, прогноз Ч3.7 и три колонки
+    паузы Ч3.5а — NULL, других новых колонок нет; `alembic check` — код 0; откат на `0007` снимает
+    `audit_steps`, отметки, колонки захвата, прогноз и паузу, № 1 остаётся с колонками Ч3.1;
+    снова `upgrade head` — код 0, голова — `dbtools.HEAD`. Голова — в `finally`."""
     await dbtools.empty_schema(dbtools.own_url())
     try:
         below = dbtools.alembic("upgrade", "0007")
@@ -276,7 +276,8 @@ async def test_a464_steps_and_marks_come_with_0008_and_go_with_its_downgrade() -
     runs = {"до 0007": below, "вверх": up, "check": check, "вниз": down, "снова вверх": again}
     assert {what: run.returncode for what, run in runs.items() if run.returncode} == {}
     marks = {column: value for column, value in raised.items() if column not in CH31}
-    raised_too = RAISED | dict.fromkeys(CLAIM_COLUMNS) | {"forecast_seconds": None}
+    raised_too = RAISED | dict.fromkeys(CLAIM_COLUMNS) | dict.fromkeys(PAUSE_COLUMNS)
+    raised_too |= {"forecast_seconds": None}
     assert (head, "audit_steps" in made, marks) == (dbtools.HEAD, True, raised_too)
     assert (down_head, "audit_steps" in left, set(kept), kept.get("id")) == ("0007", False, CH31, 1)
     assert head_again == dbtools.HEAD
@@ -524,6 +525,35 @@ async def test_a529_claim_columns_come_over_old_rows_and_go_with_the_downgrade()
     assert (head, made, checks, claim) == (dbtools.HEAD, CLAIM_COLUMNS, CLAIM_CHECKS, nulls)
     assert (left, left_checks, len(left_rows)) == ({}, set(), 1)
     assert (made_again, checks_again) == (CLAIM_COLUMNS, CLAIM_CHECKS)
+
+
+#: Колонки паузы Ч3.5а и годная пауза человека — учётки № 1 нет: её судит внешний ключ.
+PAUSE_COLUMNS = ("pause_reason", "paused_by", "paused_role")
+PAUSED = {"status": "paused", "pause_reason": "person", "paused_by": 1, "paused_role": "user"}
+PAUSE_ONLY = "ck_audits_pause_only_paused"
+PAUSES: tuple[tuple[str, dict[str, Any], str | None], ...] = (
+    ("paused-without-columns", {"status": "paused"}, None),
+    ("queued-with-reason", PAUSED | {"status": "queued"}, PAUSE_ONLY),
+    ("cancelled-with-role", {"status": "cancelled", "paused_role": "user"}, PAUSE_ONLY),
+    ("running-with-account", {"status": "running", "paused_by": 1}, PAUSE_ONLY),
+    ("person-without-account", PAUSED | {"paused_by": None}, "ck_audits_pause_person"),
+    ("person-without-role", PAUSED | {"paused_role": None}, "ck_audits_pause_person"),
+    ("reason-unknown", PAUSED | {"pause_reason": "whim"}, "ck_audits_pause_reason"),
+    ("role-unknown", PAUSED | {"paused_role": "root"}, "ck_audits_paused_role"),
+    ("no-such-account", PAUSED, "fk_audits_paused_by_users"),
+)
+
+
+@pytest.mark.parametrize(
+    ("changes", "constraint"), [case[1:] for case in PAUSES], ids=[case[0] for case in PAUSES]
+)
+async def test_the_base_keeps_the_pause_columns_whole(
+    changes: dict[str, Any], constraint: str | None
+) -> None:
+    """A1785 (Ч3.5а): колонки паузы — только у «на паузе», пауза человека — с учёткой и ролью,
+    причина и роль — из перечислений, учётка — из `users`; «на паузе» без колонок база принимает
+    (пауза мимо действий Ч3.5а)."""
+    assert await refused_by(*BASE, audit(**changes)) == constraint
 
 
 #: Годный номер задачи: `ring-` и 32 строчных шестнадцатеричных знака.

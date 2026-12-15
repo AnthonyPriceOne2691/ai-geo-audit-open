@@ -31,6 +31,12 @@ WORDS = {
     JournalAction.set_published: "публикация набора",
     JournalAction.set_archived: "набор в архив",
     JournalAction.set_described: "описание набора",
+    JournalAction.audit_paused: "пауза аудита",
+    JournalAction.audit_resumed: "снятие паузы",
+    JournalAction.audit_cancelled: "отмена аудита",
+    JournalAction.audit_retried: "повтор после сбоя",
+    JournalAction.queue_cancelled: "отмена очереди",
+    JournalAction.user_pause_changed: "пауза для Юзеров",
 }
 
 

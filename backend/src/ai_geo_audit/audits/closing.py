@@ -5,20 +5,22 @@
 шагу из базы. Вход, который база не примет, — отказ до запроса к базе; объекты ORM не грузятся,
 отказ от карты сессии не зависит (L353, L354). Фиксации, отката и своей транзакции здесь нет,
 ошибки базы не перехватываются (L9). Взятие, новая попытка, слова исходов и проверки номера и
-текста — `audits/steps.py`.
+текста — `audits/steps.py`. Предел открытой попытки (Ч3.5а) — тот же условный `UPDATE` с ещё одним
+условием: попытка старше предела по часам базы.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Iterable
+from datetime import timedelta
 from typing import Any, Final, NamedTuple
 
-from sqlalchemy import func, select, update
+from sqlalchemy import ColumnElement, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ai_geo_audit.audits.domain import AuditRefusedError
-from ai_geo_audit.audits.models import AuditStep, StepStatus
+from ai_geo_audit.audits.models import AuditStep, StepFailure, StepStatus
 from ai_geo_audit.audits.steps import (
     ATTEMPT_COLUMNS,
     FAILURES,
@@ -39,6 +41,9 @@ RESULT: Final = (
 REASON: Final = "причина сбоя — текст от 1 до 1000 знаков без знака NUL и одиночных суррогатов"
 FAILURE: Final = "вид сбоя — retry, final или unknown"
 KEPT: Final = "шаг № {number} уже «{status}» — не перезаписан"
+#: Причина попытки, закрытой пределом (Ч3.5а): ответа не было за предел с запасом.
+EXPIRED: Final = "ответа нет за {} с"
+LIMIT: Final = "предел попытки, с — целое от 1"
 #: Числа — конечные: NaN и бесконечность `jsonb` не примет.
 _JSON: Final = json.JSONEncoder(allow_nan=False)
 #: Вложенность результата — до 9000 уровней, корень — первый: глубже `json.dumps` SQLAlchemy при
@@ -74,6 +79,23 @@ async def fail_step(
     if not (isinstance(failure, str) and failure in FAILURES):
         raise AuditRefusedError(FAILURE)
     return await _close(session, number, status=StepStatus.FAILED, error=reason, failure=failure)
+
+
+async def expire_step(session: AsyncSession, step_id: object, *, seconds: object) -> Closed:
+    """«В работе» и старше `seconds` по часам базы → «не удался» (повтор поможет) словами
+    «ответа нет за N с»; моложе предела или закрытый раньше — без записи (Ч3.5а)."""
+    number = checked_number(step_id, STEP_NUMBER)
+    if type(seconds) is not int or seconds < 1:
+        raise AuditRefusedError(LIMIT)
+    older = AuditStep.created_at < func.now() - timedelta(seconds=seconds)
+    return await _close(
+        session,
+        number,
+        older,
+        status=StepStatus.FAILED,
+        error=EXPIRED.format(seconds),
+        failure=StepFailure.RETRY,
+    )
 
 
 def _result(result: object) -> dict[str, object]:
@@ -112,12 +134,14 @@ def _fit(value: dict[Any, object]) -> bool:
     return True
 
 
-async def _close(session: AsyncSession, step_id: int, **values: object) -> Closed:
-    """Условный `UPDATE` из «в работе»; не прошёл — исход без записи по шагу из базы, шага нет —
-    отказ. Синхронизации сессии нет: объектов шагов в ней нет."""
+async def _close(
+    session: AsyncSession, step_id: int, *when: ColumnElement[bool], **values: object
+) -> Closed:
+    """Условный `UPDATE` из «в работе» (и условий `when`); не прошёл — исход без записи по шагу
+    из базы, шага нет — отказ. Синхронизации сессии нет: объектов шагов в ней нет."""
     query = (
         update(AuditStep)
-        .where(AuditStep.id == step_id, AuditStep.status == StepStatus.RUNNING)
+        .where(AuditStep.id == step_id, AuditStep.status == StepStatus.RUNNING, *when)
         .values(**values, finished_at=func.now())
         .returning(*ATTEMPT_COLUMNS)
         .execution_options(synchronize_session=False)

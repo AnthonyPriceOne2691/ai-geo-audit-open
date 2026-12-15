@@ -27,8 +27,9 @@ DEFAULTS = (
     "WHERE table_schema = 'public' AND table_name = 'audits' ORDER BY 1"
 )
 ROWS = "SELECT * FROM audits ORDER BY id"
-#: Колонки аудита ревизий после ограничений — у прежних строк NULL: прогноз срока (Ч3.7).
-LATER = {"forecast_seconds": None}
+#: Колонки аудита ревизий после ограничений — у прежних строк NULL: прогноз срока (Ч3.7) и
+#: пауза (Ч3.5а).
+LATER = dict.fromkeys(("forecast_seconds", "pause_reason", "paused_by", "paused_role"))
 #: Как Postgres печатает общие ограничения ревизии.
 PAGE_LIMIT = "CHECK ((page_limit >= 1))"
 PAGES = "CHECK ((cardinality(priority_pages) >= 1))"

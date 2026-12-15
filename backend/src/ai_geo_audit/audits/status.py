@@ -39,9 +39,12 @@ TRANSITIONS: Final[dict[AuditStatus, tuple[AuditStatus, ...]]] = {
 }
 #: Пары, чей условный UPDATE сбрасывает колонки (Ч3.3а, [П]5): повтор упавшего — без времени
 #: первого захвата и причины; этап и номер задачи остаются — повтор продолжает с места, но срочных
-#: не обгоняет.
+#: не обгоняет. Выход из «на паузе» — без колонок паузы (Ч3.5а): они живут только у паузы.
+_UNPAUSED: Final[dict[str, None]] = {"pause_reason": None, "paused_by": None, "paused_role": None}
 RESETS: Final[dict[tuple[AuditStatus, AuditStatus], dict[str, None]]] = {
     (_S.FAILED, _S.QUEUED): {"started_at": None, "reason": None},
+    (_S.PAUSED, _S.QUEUED): _UNPAUSED,
+    (_S.PAUSED, _S.CANCELLED): _UNPAUSED,
 }
 NO_STATUS: Final = "статуса «{}» нет — статусы: " + ", ".join(AuditStatus)
 NOT_THIS_SESSION: Final = "аудит — объект этой сессии: загрузите его в ней"
@@ -144,6 +147,12 @@ async def _same(session: AsyncSession, audit: Audit) -> str | None:
         return None
     number, status, domain = found
     return NOT_RETURNED.format(audit.id, number, WORDS[status], display(domain))
+
+
+async def same_words(session: AsyncSession, audit: Audit) -> str | None:
+    """Слова «такой же уже идёт» для `audit` — тот же суд, что у входа в `ACTIVE`: им Ч3.5а
+    называет нарушение индекса «такого же», когда вставка обогнала поиск без замка."""
+    return await _same(session, audit)
 
 
 async def _outcome(

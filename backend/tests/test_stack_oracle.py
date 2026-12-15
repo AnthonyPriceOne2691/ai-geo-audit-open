@@ -195,7 +195,7 @@ STEP_EXAMPLES |= {"A85", "A170", "A172"}
 STEP_EXAMPLES |= {"A171", "A173", "A380"}
 STEP_EXAMPLES |= {"A186", "A189"}
 STEP_EXAMPLES |= {"A185", "A183"}
-STEP_EXAMPLES |= {"A401", "A188", "A194", "A190"}
+STEP_EXAMPLES |= {"A401", "A188", "A194", "A190", "A213"}
 STEP_EXAMPLES |= {"A512", "A513"}
 STEP_EXAMPLES |= {"A615"}
 
@@ -215,7 +215,7 @@ def test_a76_steps_table_has_exactly_the_oracle_examples() -> None:
     A80, A81, A82, A83, A84, A86 и A87, с Ч1.5в — A88 и A89, с «Учётками-1» — A85, A170 и
     A172, с «Учётками-2» — A171, A173 и A380, с 6а-2 — A186 и A189, с 6а-3 — A185 и A183, с
     6в-2б — A401, A188, A194 и A190 (живой подъём, L212), с Ч3.2б — A512 и A513, с Ч1.8а —
-    A615."""
+    A615, с 6в-5 — A213 (команды памятки в живом подъёме)."""
     assert steps_problems(oracle.STEPS) == []
 
 

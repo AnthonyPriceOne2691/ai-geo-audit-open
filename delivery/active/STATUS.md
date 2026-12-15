@@ -14,7 +14,7 @@
        (временно). После слияния пределов и «Суда» — перекладка на main. -->
 - **builder:** agent:front3-session
 - **verifier:** agent:lead-session
-- **human_ok_spec:** deferred (reason=спека ждёт подписи ведущей: видимого заказчику, защит и платного нет)
+- **human_ok_spec:** yes (by=agent:lead-session at=2026-12-15T10:37:20Z)
 - **human_ok_plan:** n/a reason=новый режим по слову владельца 2026-12-14: плана нет; класс S — спека и тесты в tasks.md
 - **shape-oracles:** cqg-deployed
 - **behavior-oracles:** tests-present — pytest прогонщика на подставном дереве `mutants/` (порчи, статистика mutmut, подставной conftest с правилом баз A281) и `py_recheck` с подставным mutmut

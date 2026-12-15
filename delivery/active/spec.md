@@ -1,8 +1,7 @@
 # Spec — суд самопроверки гейта порч: подтверждает только убитый (`ci-recheck-killed-only`)
 
-Задание ведущей 2026-12-15, находка r5
-(`docs/deliveries/review-tools/r5/py-recheck-cost-2026-12-15.md`, «Попутно: дыра в суде
-самопроверки»). Класс S, kind bugfix.
+Задание ведущей 2026-12-15, находка второй проверяющей по коду `recheck_judge`
+(`scripts/lint/mutation_shard.sh`). Класс S, kind bugfix.
 
 ## Что не так
 

@@ -19,7 +19,7 @@ from ai_geo_audit import schema
 #: Ревизия действий правок и ревизия до неё — литералами: следующая ревизия их не сдвигает,
 #: голова сверяется с `dbtools.HEAD`, откат идёт до явного номера. Номер — по голове main в день
 #: кода (L224).
-CHANGES_REVISION, BEFORE = "0014", "0013"
+CHANGES_REVISION, BEFORE = "0015", "0014"
 #: Семь действий спеки — в её порядке.
 NEW_ACTIONS = (
     "reference_changed",

@@ -1,6 +1,6 @@
 """Действия журнала правок (Ч2.3): правка справочника и шесть шагов наборов.
 
-Ревизия 0014, после 0013. Создана руками по образцу `0013`: перечень действий — проверка колонки
+Ревизия 0015, после 0014. Создана руками по образцу `0013`: перечень действий — проверка колонки
 `action`, а её alembic не сравнивает; значения держат A16 и тест ревизии. Проверка пересоздаётся
 со всеми действиями `access.models.JournalAction` на день ревизии, в их порядке.
 
@@ -16,8 +16,8 @@ from __future__ import annotations
 
 from alembic import op
 
-revision: str = "0014"
-down_revision: str | None = "0013"
+revision: str = "0015"
+down_revision: str | None = "0014"
 branch_labels: str | None = None
 depends_on: str | None = None
 

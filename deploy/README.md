@@ -321,7 +321,9 @@ dc run --rm -T --no-deps migrate alembic check
 No new upgrade operations detected.
 ```
 
-Ревизия, соединения api и пояс сеанса — движком сервиса из контейнера api:
+Ревизия, соединения api, соединения задач worker и пояс сеанса — движком сервиса из контейнера
+api. Задача worker ходит в базу своим движком `ai-geo-audit:task` и закрывает его в конце: на
+пустой очереди таких соединений нет.
 
 ```sh id=observe-database
 dc exec -T api python - <<'EOF'
@@ -332,6 +334,7 @@ from ai_geo_audit.storage import build_engine
 ASK = {
     "rows": "SELECT count(*) FROM alembic_version",
     "api": "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'ai-geo-audit:api'",
+    "task": "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'ai-geo-audit:task'",
     "zone": "SHOW timezone",
 }
 
@@ -344,8 +347,10 @@ async def main() -> int:
     print(f"строк alembic_version: {got['rows']}")
     many = "не больше 10" if got["api"] <= 10 else f"{got['api']} — больше 10"
     print(f"соединений ai-geo-audit:api: {many}")
+    print(f"соединений ai-geo-audit:task: {got['task']}")
     print(f"пояс сеанса: {got['zone']}")
-    return 0 if got["rows"] == 1 and got["api"] <= 10 and got["zone"] == "UTC" else 1
+    good = got["rows"] == 1 and got["api"] <= 10 and got["task"] == 0 and got["zone"] == "UTC"
+    return 0 if good else 1
 
 
 raise SystemExit(asyncio.run(main()))
@@ -355,7 +360,79 @@ EOF
 ```text id=observe-database code=0
 строк alembic_version: 1
 соединений ai-geo-audit:api: не больше 10
+соединений ai-geo-audit:task: 0
 пояс сеанса: UTC
+```
+
+Разовый старт worker с заглушкой адреса базы:
+
+```sh id=observe-worker-stub
+stub='postgresql+asyncpg://audit_app:CHANGE_ME@db:5432/audit'  # pragma: allowlist secret
+DATABASE_URL="$stub" dc run --rm -T --no-deps -e DATABASE_URL worker
+```
+
+```text id=observe-worker-stub code=!0
+Процесс «worker» не стартует в боевом режиме:
+  DATABASE_URL — стоит заглушка из .env.example — подключение
+```
+
+Коды выхода копий worker за последние 2 ч — по событиям докера. Окно с концом: команда кончается
+сама. Разовые контейнеры `ai-geo-audit-worker-run-…` не в счёт. Копии выходят, когда `up`
+пересоздаёт их или рецепт их останавливает; на первом выкате прежних копий нет, и наблюдение
+снимают после повторного `up`.
+
+```sh id=observe-worker-exits
+exits=$(docker events --since 2h --until 0s --filter event=die \
+  --filter label=com.docker.compose.project=ai-geo-audit \
+  --format '{{.Actor.Attributes.name}} {{.Actor.Attributes.exitCode}}' \
+  | grep -E '^ai-geo-audit-worker-[0-9]+ ')
+bad=$(printf '%s\n' "$exits" | awk 'NF == 2 && $2 != "0"' | wc -l | tr -d ' ')
+echo "выходов копий worker за 2 ч: $([ -n "$exits" ] && echo есть || echo нет)"
+echo "код выхода не 0 у копий worker: $bad"
+[ -n "$exits" ] && [ "$bad" = 0 ]
+```
+
+```text id=observe-worker-exits code=0
+выходов копий worker за 2 ч: есть
+код выхода не 0 у копий worker: 0
+```
+
+Журнал копий worker за последние 2 ч: копии стартовали, звонок на старте без сбоя, его исход на
+пустой очереди — «в очереди нет ждущих аудитов». Реестр упавших задач rq читает копия worker,
+без уборки: наблюдение в Redis не пишет.
+
+```sh id=observe-worker-journal
+log=$(journalctl -t ai-geo-audit-worker --since '2 hours ago' -o cat --no-pager)
+seen() { printf '%s\n' "$log" | grep -c "$1"; }
+started=$(seen 'воркер: слушаю очередь')
+missed=$(seen 'воркер: звонок на старте не прошёл')
+idle=$(seen 'задача аудита: в очереди нет ждущих аудитов')
+echo "стартов копий worker за 2 ч: $([ "$started" -gt 0 ] && echo есть || echo нет)"
+echo "звонок на старте не прошёл: $missed"
+echo "исход «в очереди нет ждущих аудитов»: $([ "$idle" -gt 0 ] && echo есть || echo нет)"
+registry=$(dc exec -T worker python - <<'EOF'
+from redis import Redis
+from rq.registry import FailedJobRegistry
+
+from ai_geo_audit import config
+from ai_geo_audit.queue.contract import QUEUE_NAME
+
+url = config.storage.redis_url.get_secret_value()
+with Redis.from_url(url, socket_timeout=10) as client:
+    failed = FailedJobRegistry(QUEUE_NAME, connection=client).get_job_count(cleanup=False)
+print(f"упавших задач в реестре: {failed}")
+EOF
+)
+echo "$registry"
+[ "$started" -gt 0 ] && [ "$missed" = 0 ] && [ "$idle" -gt 0 ] \
+  && [ "$registry" = "упавших задач в реестре: 0" ]
+```
+
+```text id=observe-worker-journal code=0
+стартов копий worker за 2 ч: есть
+звонок на старте не прошёл: 0
+исход «в очереди нет ждущих аудитов»: есть
+упавших задач в реестре: 0
 ```
 
 ## Наблюдение после выката — копии worker

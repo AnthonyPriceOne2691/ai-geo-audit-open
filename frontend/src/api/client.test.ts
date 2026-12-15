@@ -303,6 +303,12 @@ describe('A1200, A1218 [договор]: причины отказа и пауз
     const error = await failure(getHealth());
     expect(error.retryAfter).toBeNull();
   });
+
+  it('сверх спеки: отказ без повтора с Retry-After — срока нет', async () => {
+    const body = { detail: 'Уже изменено', kind: 'conflict', retry: false };
+    answer('GET', '/api/health', json(409, body, { 'retry-after': '60' }));
+    expect((await failure(getHealth())).retryAfter).toBeNull();
+  });
 });
 
 const PAGE = '<html><body><h1>Bad Gateway</h1><hr>nginx/1.24.0 на host-7</body></html>';

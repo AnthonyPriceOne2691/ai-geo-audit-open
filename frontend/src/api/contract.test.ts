@@ -41,7 +41,7 @@ describe('клиент на образцах файла договора', () =>
   });
 
   it.each(SAMPLES.filter((s) => s.id !== 'health-ok').map((s) => [s.id, s] as const))(
-    'F24, A695: образец %s — код, вид и признак повтора из тела, срок 429, текст — detail целиком',
+    'F24, A695: образец %s — код, вид и признак повтора из тела, срок, текст — detail целиком',
     async (id, sample) => {
       answer('GET', '/api/health', reply(sample));
       const error: unknown = await getHealth().then(
@@ -50,8 +50,8 @@ describe('клиент на образцах файла договора', () =>
       );
       expect(error).toBeInstanceOf(ApiError);
       const { kind, status, message, serverKind, retry, retryAfter } = error as ApiError;
-      // Срок — только у 429 и из заголовка образца; у прочих, и у `busy` (503, 60 с), — нет.
-      const header = sample.status === 429 ? sample.headers['retry-after'] : undefined;
+      // Срок — у отказа с повтором и из заголовка образца: 429 и `busy` (503, 60 с); у прочих — нет.
+      const header = sample.body.retry === true ? sample.headers['retry-after'] : undefined;
       expect({ kind, status, message, serverKind, retry, retryAfter }).toEqual({
         kind: REFUSALS[id],
         status: sample.status,

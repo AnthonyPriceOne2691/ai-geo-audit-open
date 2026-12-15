@@ -27,6 +27,9 @@
 - `test_dockerfiles.py::test_a_browser_image_outside_the_scan_list_is_named`
 - `test_dockerfiles.py::test_playwright_or_node_in_the_backend_image_is_red`
 - `test_dockerfiles.py::test_playwright_in_the_main_dependencies_reaches_the_backend_image`
+- `test_dockerfiles.py::test_the_browser_image_takes_the_base_fixes_of_the_backend_image`
+- `test_dockerfiles.py::test_a_new_base_fix_of_the_backend_image_is_red_for_the_browser_image`
+- `test_dockerfiles.py::test_base_fixes_count_only_in_the_final_stage`
 - `test_render_protocol.py::test_only_the_first_frame_has_the_small_limit`
 - `test_render_protocol.py::test_break_reasons_are_distinct_words`
 - `test_render_protocol.py::test_messages_come_back_as_they_were_sent`

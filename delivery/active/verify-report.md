@@ -53,8 +53,8 @@
 
 База: `66d6f25` · сгенерировано `assert_digest.sh`
 
-Новых/изменённых утверждений: **235**, из них без ссылки на пример спеки:
-**158**. Вопрос к каждому непривязанному один: **откуда взято ожидаемое
+Новых/изменённых утверждений: **240**, из них без ссылки на пример спеки:
+**163**. Вопрос к каждому непривязанному один: **откуда взято ожидаемое
 значение — из спеки или придумано под реализацию?**
 
 ```
@@ -85,6 +85,11 @@ A1431	assert scan.guard_problems(dbtools.ROOT) == []
 A1431	assert problems, spoil
 A1431	assert all(problem.startswith(f"Dockerfile:{start}:") for problem in problems)
 A1431	assert any(why in problem for problem in problems)
+-	assert fixes
+-	assert fixes.items() <= stage_pins(BROWSER_IMAGE).items()
+-	assert base_fix_problems(BROWSER_IMAGE, service=backend) == [expected]
+-	assert len(problems) == len(stage_pins(BACKEND_IMAGE))
+-	assert all(problem.startswith("Dockerfile:3: нет ") for problem in problems)
 -	assert scan.guard_problems(dbtools.ROOT) == expected
 -	assert backend_problems(path) == [f"Dockerfile:{start}: {why}"], spoil
 -	assert "playwright" in main_closure(lock)
@@ -297,10 +302,10 @@ A1502	assert any(word in said for word in ([named] if named else seccomp.CALLS))
 
 Примеры спеки (`delivery/active/spec.md`): A1430 A1431 A1432 A1433 A1434 A1435 A1436 A1437 A1438 A1439 A1440 A1441 A1442 A1443 A1444 A1445 A1446 A1447 A1448 A1449 A1450 A1451 A1452 A1453 A1454 A1455 A1456 A1457 A1458 A1459 A1460 A1461 A1462 A1463 A1464 A1465 A1466 A1467 A1468 A1469 A1500 A1501 A1502 A1503 A1504 A1505 A1506 A1507 A1508.
 
-Привязаны к примерам: **A1431 A1432 A1433 A1434 A1435 A1439 A1502**. Остальные 158 — нет.
+Привязаны к примерам: **A1431 A1432 A1433 A1434 A1435 A1439 A1502**. Остальные 163 — нет.
 
 Читать нужно **только строки с `-` в первой колонке**: их ожидание
 ничем не подписано. Подпись: `asserts_reviewed_by: human:… at=…`.
 Старый тест, чьё ожидание поменял пример этой спеки, называет в метке и номер нового — прежний к ней не привязывает.
 
-asserts_without_example: 158
+asserts_without_example: 163

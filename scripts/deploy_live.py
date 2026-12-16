@@ -52,6 +52,8 @@ OWNER = {
     "AUDIT_FORECAST_URGENT_PAGE_MS": "13",
     "AUDIT_FORECAST_ECONOMY_BASE_SECONDS": "61",
     "AUDIT_FORECAST_ECONOMY_PAGE_MS": "211",
+    # Стоп-лист отчётов — файла по этому пути нет: до подъёма дело не доходит.
+    "REPORT_STOPLIST_HOST_FILE": "/etc/ai-geo-audit/stoplist.txt",
 }
 #: Образы боя пишет выкат (6в); для проверки наложения — выдуманные по дайджесту.
 IMAGES = {

@@ -25,23 +25,29 @@ def test_a213_check_row_after_the_first_up_restore_and_observations_before_the_s
     """Проверочная строка — сразу после первого `up`, его чтения и `verify`: копии следующих `up`
     несут её. Восстановление — `up` того же SHA с `--rehearsal`, наблюдения — после него; оба —
     после четвёртого `up` и до поиска значений, их вывод — в поиске; маска их красного — и с
-    прежней парой роли сервиса окружением: смена пароля была до них (L339)."""
+    прежней парой роли сервиса окружением: смена пароля была до них (L339). Стенд прокси — после
+    `verify --journal` и до четвёртого `up`: тот оставляет базу красной; вывод — своим списком, в
+    счёт сверок не идёт, но в поиске есть."""
     assert live(step, monkeypatch, machine) == up.LINE
     order = machine.order()
     first, fourth = order.index("verify") + 1, order.index("leaks")
     prior = {f"PRIOR_{name}": value for name, value in up.PRIOR.items()}
     restore = ("restore", fourth, ("--rehearsal", rec.SHA), prior)
-    assert machine.memo.calls == [("plant", first), restore, ("observe", fourth, prior)]
+    proxied = ("proxied", order.index("recreate") + 2, prior)
+    assert order[proxied[1] - 1] == "verify"
+    assert machine.memo.calls == [("plant", first), proxied, restore, ("observe", fourth, prior)]
     data = machine.given[machine.modes().index("leaks")][1] or ""
     assert memo_fakes.RECIPE_OUT in data and memo_fakes.SEEN_OUT in data
+    assert memo_fakes.PROXY_OUT in data
 
 
 @pytest.mark.parametrize(
     ("red", "called"),
     [
         ("plant", ["plant"]),
-        ("restore", ["plant", "restore"]),
-        ("observe", ["plant", "restore", "observe"]),
+        ("proxied", ["plant", "proxied"]),
+        ("restore", ["plant", "proxied", "restore"]),
+        ("observe", ["plant", "proxied", "restore", "observe"]),
     ],
 )
 def test_a213_red_memo_command_is_red_of_the_step_and_teardown_runs(
@@ -51,8 +57,8 @@ def test_a213_red_memo_command_is_red_of_the_step_and_teardown_runs(
     red: str,
     called: list[str],
 ) -> None:
-    """Красное проверочной строки, восстановления или наблюдений — красное шага со своей причиной:
-    дальше шаг не идёт, поиска значений нет; снятие заглушки и уборка — есть."""
+    """Красное проверочной строки, стенда прокси, восстановления или наблюдений — красное шага со
+    своей причиной: дальше шаг не идёт, поиска значений нет; снятие заглушки и уборка — есть."""
     machine.memo.red[red] = f"{red}: красное"
     with pytest.raises(compose_mod.StepError, match=f"^{red}: красное$"):
         live(step, monkeypatch, machine)

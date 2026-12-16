@@ -219,8 +219,10 @@ def test_memo_restore_recipe_refuses_unfilled_placeholder() -> None:
 def test_a199_to_a210_memo_proxy_steps_are_in_order_and_wait_for_the_owner() -> None:
     """Памятка прокси: пароль, сертификат, установка, пробы, затем снятие открытого текста — пробы с
     паролем идут, пока он на месте; откат — одной командой; на сервер — словом владельца и после
-    стенда. Снятие открытого текста — своим блоком: вставленное вместе с установкой, оно стёрло бы
-    пароль раньше, чем владелец его заберёт. Действия и флаги — скрипта выката."""
+    зелёного стенда. Срок сертификата до тревог никто не сторожит: памятка велит сверять его раз в
+    неделю и называет порог проб. Снятие открытого текста — своим блоком: вставленное вместе с
+    установкой, оно стёрло бы пароль раньше, чем владелец его заберёт. Действия и флаги — скрипта
+    выката."""
     text = MEMO.read_text(encoding="utf-8")
     part = text.split("## Прокси хоста\n", 1)[1].split("\n## ", 1)[0]
     run = re.findall(r"^python3 -I deploy/deploy\.py (.+)$", part, re.MULTILINE)
@@ -231,6 +233,11 @@ def test_a199_to_a210_memo_proxy_steps_are_in_order_and_wait_for_the_owner() -> 
     commands = importlib.import_module("proxy_commands")
     assert {row.split()[1] for row in run if row.startswith("proxy ")} == set(commands.ACTIONS)
     head = " ".join(part.split("```", 1)[0].split())
-    assert "только после стенда прокси в оракуле (6б-2) и словом владельца" in head
+    assert "только словом владельца и после зелёного стенда прокси в джобе `stack`" in head
+    days = importlib.import_module("proxy_probes").CERT_DAYS
+    assert (
+        f"раз в неделю: срок сертификата больше никто не сторожит, меньше {days} дней"
+        in " ".join(part.split())
+    )
     for flag in ("--replace", "--allow-directory-hooks", "--allow-shared-cli", "--account"):
         assert flag in part

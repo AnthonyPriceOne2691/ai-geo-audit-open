@@ -38,6 +38,8 @@ PROD, PROD_RULES = "docker-compose.prod.yml", 32
 #: Адрес базы процесса — роль и пароль (A65). Пароли выдумывает оракул: hex, у роли миграций —
 #: и «@», в адресе он идёт как `%40`.
 DB_URL = "postgresql+asyncpg://{}:{}@db:5432/audit"
+#: Метка вместо ключа PageSpeed: стек поднимается, Google не спрашивает.
+SPEED_LABEL = "stack-run-speed-label"
 
 
 APP_UID = "10001"
@@ -192,6 +194,7 @@ def stack_env(run: Run, wrong: str | None = None) -> dict[str, str]:
             "JWT_SECRET": run.jwt,
             "ALERT_TELEGRAM_BOT_TOKEN": run.bot_token,
             "ALERT_TELEGRAM_CHAT_ID": run.chat_id,
+            "PAGESPEED_API_KEY": SPEED_LABEL,
             "WEB_ADDRESS": web_address(subnet),
             "KEYS_MASTER_KEY_HOST_FILE": str(run.copy.parent / "master.key"),
         }

@@ -226,9 +226,9 @@ async def test_a_deep_result_of_lists_is_written_and_read_back_up_to_the_depth_l
 async def test_unhashable_kinds_are_refused_before_the_base(committed: AsyncEngine) -> None:
     """Без номера, утверждение без примера (spec.md:196, :204; решение ведущей 2026-12-09): аудит
     № 1 «в работе», у C попытка 1 «в работе», одна транзакция вызывающего. Вид шага `[]` у
-    `claim_step` и `done_count`, `{}` у `next_attempt` — «вид шага — page, check, answer или
-    file»; вид сбоя `[]` у `fail_step` — «вид сбоя — retry, final или unknown»: отказы до запроса к
-    базе, а не `TypeError` нехешируемого; запись вызывающего цела (Z)."""
+    `claim_step` и `done_count`, `{}` у `next_attempt` — «вид шага — page, check, answer,
+    file или speed»; вид сбоя `[]` у `fail_step` — «вид сбоя — retry, final или unknown»: отказы
+    до запроса к базе, а не `TypeError` нехешируемого; запись вызывающего цела (Z)."""
     await ready(committed)
     await put(committed, C, "running")
     seen, kept = await caller(

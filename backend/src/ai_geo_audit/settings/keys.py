@@ -33,6 +33,7 @@ __all__ = [
     "Resolved",
     "Written",
     "drop_key",
+    "outside",
     "put_key",
     "resolve",
     "states",
@@ -136,6 +137,12 @@ async def resolve(session: AsyncSession, name: str) -> Resolved:
         log.exception("ключ не расшифровывается: %s", refusal, extra=fields)
         raise
     return Resolved(value, row.fingerprint)
+
+
+def outside(name: str, value: str) -> Resolved:
+    """Ключ не из базы — из окружения сервера: отпечаток — тот же, что дала бы запись этого значения
+    в настройки; само значение — в вычистку журнала."""
+    return Resolved(value, crypto.seal(_spec(name).name, value).fingerprint)
 
 
 async def states(session: AsyncSession) -> list[KeyState]:

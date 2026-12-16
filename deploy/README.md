@@ -62,7 +62,7 @@ python3 -I deploy/deploy.py last
    `AUDIT_SCORE_WEIGHTS`, `AUDIT_SCORE_MIDDLE_SHARE`, `AUDIT_PROFILE_HOSTS`,
    `CRAWL_ECONOMY_PAUSE_SECONDS`, `CRAWL_PAGE_HREFS_MAX`, `AUDIT_FORECAST_URGENT_BASE_SECONDS`,
    `AUDIT_FORECAST_URGENT_PAGE_MS`, `AUDIT_FORECAST_ECONOMY_BASE_SECONDS`,
-   `AUDIT_FORECAST_ECONOMY_PAGE_MS`, `REPORT_STOPLIST_HOST_FILE`.
+   `AUDIT_FORECAST_ECONOMY_PAGE_MS`, `REPORT_STOPLIST_HOST_FILE`, `PAGESPEED_API_KEY`.
    Файл с правами 600 кладёт сам владелец из своего терминала —
    `scp -p <файл> <сервер>:<каталог входящих>/`; сессии его каталог секретов не читают.
    Затем, по его слову, ведущая запускает `put-secret` с путём к файлу: строки имён в файле
@@ -87,9 +87,15 @@ python3 -I deploy/deploy.py last
      `stoplist.txt` в каталоге мастер-ключа: файл кладёт владелец, хозяин файла — uid 10001, права
      400. Списка ещё нет — `/dev/null`: worker работает, файлы отчётов не выходят. Как заменить
      список и что говорит worker — `README.md` корня, «Файл XLS».
-   - На сервере, где `env-init` прошёл до ключей параметров аудита, правила оценки, обхода, срока
-     и стоп-листа, их строк в файле нет, и `put-secret` такие имена не вносит. Сначала их
-     дописывают заглушками — команда ниже, — затем значения вносит `put-secret` файлом владельца.
+   - `PAGESPEED_API_KEY` — ключ PageSpeed Insights, только у worker. Заводится в проекте Google без
+     оплаты и с ограничением «только PageSpeed Insights API»: утёкший ключ без ограничения открыл бы
+     платные API проекта. Старт worker ключа не требует — без него замеры скорости закрываются
+     строкой «ключ не задан», — но `check` без значения красный: так о ключе не забудут. Ключ,
+     заданный в настройках сервиса, главнее этого.
+   - На сервере, где `env-init` прошёл до ключей параметров аудита, правила оценки, обхода, срока,
+     стоп-листа и замера скорости, их строк в файле нет, и `put-secret` такие имена не вносит.
+     Сначала их дописывают заглушками — команда ниже, — затем значения вносит `put-secret` файлом
+     владельца.
      До того `check` называет их красной строкой, без значений.
 
      ```sh
@@ -98,7 +104,7 @@ python3 -I deploy/deploy.py last
        AUDIT_SCORE_WEIGHTS AUDIT_SCORE_MIDDLE_SHARE AUDIT_PROFILE_HOSTS \
        CRAWL_ECONOMY_PAUSE_SECONDS CRAWL_PAGE_HREFS_MAX AUDIT_FORECAST_URGENT_BASE_SECONDS \
        AUDIT_FORECAST_URGENT_PAGE_MS AUDIT_FORECAST_ECONOMY_BASE_SECONDS \
-       AUDIT_FORECAST_ECONOMY_PAGE_MS REPORT_STOPLIST_HOST_FILE; do
+       AUDIT_FORECAST_ECONOMY_PAGE_MS REPORT_STOPLIST_HOST_FILE PAGESPEED_API_KEY; do
        grep -q "^$name=" .env && continue
        [ -n "$(tail -c1 .env)" ] && echo >> .env
        echo "$name=CHANGE_ME" >> .env

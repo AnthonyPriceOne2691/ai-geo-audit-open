@@ -649,3 +649,11 @@ def test_a13_dev_database_is_the_compose_one_on_5462() -> None:
     assert "@localhost:5462/" in config.StorageSettings().database_url.get_secret_value()
     assert '"127.0.0.1:5462:5432"' in compose
     assert re.search(r"(?m)^name: ai-geo-audit-dev$", compose)
+
+
+def test_a1062_speed_key_comes_only_to_the_worker_and_may_be_blank() -> None:
+    """A1062: в основном файле compose ключ замера скорости — только у worker и пустой
+    подстановкой: без ключа в файле сервера команды compose не падают."""
+    name = "PAGESPEED_API_KEY"
+    found = {service: env[name] for service, env in compose_environment().items() if name in env}
+    assert found == {"worker": f"${{{name}:-}}"}

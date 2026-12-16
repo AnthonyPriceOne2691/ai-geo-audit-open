@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ai_geo_audit.access.models  # таблица учёток в общих метаданных
 import ai_geo_audit.audits.models  # таблица аудитов в общих метаданных
+import ai_geo_audit.audits.request_keys  # ключи запросов в общих метаданных
 import ai_geo_audit.audits.transitions  # журнал смен статуса в общих метаданных
 import ai_geo_audit.checks.models  # таблицы итогов проверок в общих метаданных
 import ai_geo_audit.facts.models  # таблица фактов страниц в общих метаданных

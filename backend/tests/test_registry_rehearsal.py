@@ -30,7 +30,9 @@ check = importlib.import_module("stack_oracle_check")
 SHA = "a" * 40
 ORIGIN = "https://github.com/Owner-X/Repo-Y"
 PATHS = ("ghcr.io/owner-x/repo-y-backend", "ghcr.io/owner-x/repo-y-web")
-DIGESTS = ("sha256:" + "1" * 64, "sha256:" + "2" * 64)
+DIGESTS = tuple("sha256:" + digit * 64 for digit in "123")
+#: Образ browser — по дайджесту из реестра, выкату он пока не нужен (A1917).
+BROWSER = f"ghcr.io/owner-x/repo-y-browser@{DIGESTS[2]}"
 REFS = {"BACKEND_IMAGE": f"{PATHS[0]}@{DIGESTS[0]}", "WEB_IMAGE": f"{PATHS[1]}@{DIGESTS[1]}"}
 ARGS = ("--rehearsal", SHA, "--backend-digest", DIGESTS[0], "--web-digest", DIGESTS[1])
 IDS = {REFS["BACKEND_IMAGE"]: "sha256:id-backend", REFS["WEB_IMAGE"]: "sha256:id-web"}
@@ -168,9 +170,12 @@ class Docker:
         self.calls: list[tuple[str, ...]] = []
         self.on: dict[str, str] = {}
         self.cleaned, self.left = False, list[str]()
+        self.no_pull = False
 
     def __call__(self, *argv: str, **_kw: Any) -> str:
         self.calls.append(argv)
+        if argv[0] == "pull" and self.no_pull:
+            raise reh.StepError("docker pull — код 1: manifest unknown")
         if argv[:2] == ("image", "inspect"):
             return IDS[argv[-1]] + "\n"
         if argv[:1] == ("inspect",):
@@ -271,7 +276,7 @@ def test_k4_order_from_roots_to_repeat_and_cleanup(machine: Machine, server: Ser
     assert machine.envs["owner"]["NEIGHBOR_HEALTH_URLS"] == f"http://127.0.0.1:{NEIGHBOR}/"
     assert server.killed and run.docker.cleaned
     labels = [f"{path}:{SHA}" for path in PATHS]
-    assert run.docker.images == [*REFS.values(), *labels]
+    assert run.docker.images == [*REFS.values(), BROWSER, *labels]
     copy = COPY.format(2, "2" * 12)
     assert f"восстановление — копия {copy}, шагов 4, up — сверка ок, проверочная строка" in line
     assert "обрыв — процесс снят после копии, метка устаревшая; повтор — метка снята" in line
@@ -288,6 +293,36 @@ def test_k4_containers_checked_against_digest_image_ids(machine: Machine, server
     }
     inspected = [argv[-1] for argv in run.docker.calls if argv[:2] == ("image", "inspect")]
     assert inspected == list(REFS.values())
+
+
+def test_a1917_browser_image_is_pulled_by_digest_before_the_first_up(
+    machine: Machine, server: Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A1917: образ browser скачан из реестра по дайджесту до корней и первого `up`, под пределом
+    передачи образа; `up` идёт с двумя дайджестами — их сверяет тест порядка."""
+    run, seen = job(), list[tuple[tuple[str, ...], int, object]]()
+    original = run.docker.__class__.__call__
+
+    def watched(docker: Docker, *argv: str, **kw: Any) -> str:
+        seen.append((argv, len(machine.calls), kw.get("limit")))
+        return original(docker, *argv, **kw)
+
+    monkeypatch.setattr(Docker, "__call__", watched)
+    line = rehearse(run)
+    assert [call for call in seen if call[0][0] == "pull"] == [(("pull", BROWSER), 0, "push")]
+    assert line.startswith("образ browser — скачан по дайджесту; ")
+
+
+def test_a1917_browser_image_not_in_the_registry_is_red_before_the_first_up(
+    machine: Machine, server: Server
+) -> None:
+    """A1917: образ browser по дайджесту не скачался — красное причиной docker, `up` нет, уборка
+    прошла."""
+    run = job()
+    run.docker.no_pull = True
+    with pytest.raises(reh.StepError, match=r"^образ browser: docker pull — код 1: manifest"):
+        rehearse(run)
+    assert machine.ups == 0 and run.docker.cleaned and server.killed
 
 
 @pytest.mark.parametrize(
@@ -472,12 +507,15 @@ def test_k4_only_on_push_to_main_on_ci(
         ({"PUBLISHED_SHA": "abc"}, "PUBLISHED_SHA — не 40 знаков hex"),
         ({"BACKEND_DIGEST": ""}, f"BACKEND_DIGEST — {NOT_DIGEST}"),
         ({"WEB_DIGEST": "sha256:12"}, f"WEB_DIGEST — {NOT_DIGEST}"),
+        ({"BROWSER_DIGEST": ""}, f"BROWSER_DIGEST — {NOT_DIGEST}"),
         ({"PUBLISHED_SHA": "b" * 40}, "SHA клона — не SHA публикации"),
     ],
 )
 def test_k4_input_must_be_this_publication(machine: Machine, env: dict[str, str], why: str) -> None:
     """Вход — SHA и дайджесты итога публикации; SHA — тот, на котором клон."""
     given = {"PUBLISHED_SHA": SHA, "BACKEND_DIGEST": DIGESTS[0], "WEB_DIGEST": DIGESTS[1]}
+    given["BROWSER_DIGEST"] = DIGESTS[2]
+    assert reh.published(tool, given) == (SHA, DIGESTS)
     with pytest.raises(reh.StepError, match=f"вход: {why}"):
         reh.published(tool, given | env)
     assert machine.calls == []

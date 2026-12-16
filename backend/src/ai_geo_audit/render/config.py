@@ -71,7 +71,9 @@ def _uid_problem(raw: str) -> str | None:
     return None if _DIGITS.fullmatch(raw) else "не целое от 0"
 
 
-def _limit_problem(raw: str) -> str | None:
+def limit_problem(raw: str) -> str | None:
+    """Запись ключа предела: только цифры 0–9 и больше нуля, иначе причина; правило одно у службы
+    и у worker (`config.render_limits`)."""
     if not raw:
         return _UNSET
     return None if _DIGITS.fullmatch(raw) and int(raw) > 0 else "не целое больше нуля"
@@ -82,7 +84,7 @@ _CHECKS: Final[tuple[tuple[str, Callable[[str], str | None]], ...]] = (
     (KEY_ENV, _key_problem),
     (SOCKET_ENV, _socket_problem),
     (WORKER_UID_ENV, _uid_problem),
-    *((name, _limit_problem) for name in LIMIT_ENVS.values()),
+    *((name, limit_problem) for name in LIMIT_ENVS.values()),
 )
 
 

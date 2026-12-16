@@ -190,14 +190,19 @@ async def bound(path: Path, served: asyncio.Task[None]) -> None:
 
 @contextlib.asynccontextmanager
 async def running(
-    path: Path, *, key: bytes, browser: FakeBrowser | None = None, worker_uid: int = UID
+    path: Path,
+    *,
+    key: bytes,
+    browser: FakeBrowser | None = None,
+    worker_uid: int = UID,
+    own_uid: int | None = None,
 ) -> AsyncIterator[asyncio.Task[None]]:
     """Служба в процессе теста, пока идёт блок: `serve` задачей; браузер — подставной или, без
-    него, настоящий Chromium. В конце задача снята, если ещё идёт; её ошибка — наружу."""
+    него, настоящий Chromium; `own_uid` — UID службы для пробы здоровья, `None` — UID процесса. В
+    конце задача снята, если ещё идёт; её ошибка — наружу."""
     launch = {} if browser is None else {"launch": browser.launch}
-    served = asyncio.create_task(
-        service.serve(path, key=key, worker_uid=worker_uid, limits=LIMITS, **launch)
-    )
+    uids = {"worker_uid": worker_uid, "own_uid": own_uid}
+    served = asyncio.create_task(service.serve(path, key=key, limits=LIMITS, **uids, **launch))
     try:
         await bound(path, served)
         yield served
@@ -289,8 +294,8 @@ def replies(data: bytes) -> tuple[list[protocol.Message], str | None]:
 
 
 def probing(raw: socket.socket) -> int:
-    """Шов `service.peer_uid`: пир с адресом пробы — чужой UID, как у проверки здоровья из
-    контейнера службы; прочие — настоящий UID пира."""
+    """Шов `service.peer_uid`: пир с адресом пробы — UID `FOREIGN` (тест пробы здоровья ставит его
+    UID службы, `own_uid`); прочие — настоящий UID пира."""
     name = raw.getpeername()
     if isinstance(name, bytes):
         name = name.decode()
@@ -480,23 +485,23 @@ async def test_a1433_a_second_session_is_refused(sock: Path) -> None:
 async def test_a1433_a_foreign_peer_is_cut_before_the_first_frame(
     sock: Path, caplog: pytest.LogCaptureFixture, waits: str
 ) -> None:
-    """A1433: служба ждёт UID worker, не равный UID теста, — соединение обрывается до первого
-    кадра: на «вход» — ни байта, у клиента — «повтор поможет», в журнале службы — причина
-    словами, отрисовок нет. Клиент ждёт UID службы, не равный UID теста, — отказ клиента до
-    первого кадра с причиной словами; служба сессию не потратила: клиент с верным UID рисует."""
+    """A1433: служба ждёт UID worker, не равный UID теста, и UID теста — не её собственный, —
+    соединение обрывается до первого кадра: на «вход» — ни байта, у клиента — «повтор поможет», в
+    журнале службы — предупреждение с причиной словами, отрисовок нет. Клиент ждёт UID службы, не
+    равный UID теста, — отказ клиента до первого кадра с причиной словами; служба сессию не
+    потратила: клиент с верным UID рисует."""
     caplog.set_level(logging.INFO)
     key = secrets.token_bytes(16)
     browser = FakeBrowser()
     if waits == "service-for-another-worker":
-        async with running(sock, key=key, browser=browser, worker_uid=FOREIGN):
+        async with running(sock, key=key, browser=browser, worker_uid=FOREIGN, own_uid=FOREIGN + 1):
             silence = await exchange(sock, hello())
             with pytest.raises(client.RenderError) as refused:
                 await enter(sock, key)
         assert silence == b""
         assert refused.value.retry is True
-        lines = [record.getMessage() for record in caplog.records]
-        named = [line for line in lines if service.FOREIGN_PEER in line]
-        assert named != []
+        named = [r for r in caplog.records if service.FOREIGN_PEER in r.getMessage()]
+        assert named != [] and {r.levelno for r in named} == {logging.WARNING}
         assert browser.drawn == []
     else:
         async with running(sock, key=key, browser=browser):
@@ -509,17 +514,19 @@ async def test_a1433_a_foreign_peer_is_cut_before_the_first_frame(
 
 
 async def test_a1433_a_health_probe_does_not_spend_the_session(
-    sock: Path, rundir: Path, monkeypatch: pytest.MonkeyPatch
+    sock: Path, rundir: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A1433: соединение с UID не worker — проба здоровья — до сессии и во время отрисовки:
     обрыв до первого кадра, на «вход» — ни байта; сессию не тратит: сессия с ключом после первой
     пробы идёт, отрисовка во время второй не прервана. UID пробы — шов `service.peer_uid`: пир,
-    привязанный к адресу пробы, — чужой UID."""
+    привязанный к адресу пробы, — UID самой службы, как у проверки здоровья из её контейнера;
+    предупреждения о чужом пире нет — только строка отладки на каждую пробу (мелочь 2 r4)."""
+    caplog.set_level(logging.DEBUG, logger="ai_geo_audit.render.service")
     monkeypatch.setattr(service, "peer_uid", probing)
     key = secrets.token_bytes(16)
     browser = FakeBrowser()
     browser.hold = asyncio.Event()
-    async with running(sock, key=key, browser=browser) as served:
+    async with running(sock, key=key, browser=browser, own_uid=FOREIGN) as served:
         before = await exchange(sock, hello(), bound=rundir / "probe-1")
         async with opened(sock, key) as session:
             drawing = asyncio.create_task(session.render(url=ROOT, markup=MARKUP, view=VIEW))
@@ -532,6 +539,10 @@ async def test_a1433_a_health_probe_does_not_spend_the_session(
     assert (before, during) == (b"", b"")
     assert drawn.outcome == protocol.Outcome.RENDERED
     assert (browser.launches, len(browser.drawn)) == (1, 1)
+    said = [(r.levelno, r.getMessage()) for r in caplog.records]
+    assert [m for m in said if service.FOREIGN_PEER in m[1]] == []
+    probes = [level for level, message in said if message == service.HEALTH_PROBE]
+    assert probes == [logging.DEBUG] * 2
 
 
 @chromium

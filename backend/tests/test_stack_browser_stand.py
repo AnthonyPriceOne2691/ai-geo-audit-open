@@ -493,8 +493,12 @@ def test_a1439_the_sandbox_is_on_under_the_built_profile(
             held.wait(CALL_LIMIT)
     assert not [args for _pid, args in processes if turned_off(args)]
     renderers = [pid for pid, args in processes if "--type=renderer" in args]
-    browsers = [pid for pid, args in processes if "chrom" in args and "--type=" not in args]
-    assert renderers and len(browsers) == 1
+    # Без `--type=` идут ещё два процесса отчётов о сбоях, `chrome_crashpad_handler`.
+    own_files = [(pid, args, PurePosixPath(args.split()[0]).name) for pid, args in processes]
+    browsers = [
+        pid for pid, args, name in own_files if name == "chromium" and "--type=" not in args
+    ]
+    assert renderers and len(browsers) == 1, own_files
     root = statuses[browsers[0]]
     for pid in renderers:
         own = statuses[pid]

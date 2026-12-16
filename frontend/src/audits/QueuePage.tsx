@@ -5,6 +5,8 @@
 // строка «Не обновилось» над таблицей, данные остаются. «Действия» (б2, A819): «Открыть» показывает
 // карточку на месте списка, «К аудитам» возвращает прежние вид и страницу; пока карточка открыта,
 // список не опрашивается. На телефоне строка — ярусами, домен обрезан «…» (`queue.module.css`).
+// «Создать аудит» (Ч3.11б, A1409) над таблицей — форма на месте списка; 201 — карточка из кэша и
+// «Аудит № N создан». Черновик формы стирают сигналы сеанса, пока экран на месте.
 import {
   Button,
   Card,
@@ -30,6 +32,7 @@ import { TableHead } from '../theme/table';
 import { words } from '../words';
 
 import { AuditPage } from './AuditPage';
+import { CreatePage, useDraftReset } from './CreatePage';
 import { formatDuration, formatMoment, formatReady } from './format';
 import { pollInterval } from './poll';
 import classes from './queue.module.css';
@@ -219,6 +222,20 @@ function Pages({ list, onPage }: { list: AuditList; onPage: (page: number) => vo
   );
 }
 
+/** Карточка на месте списка; после создания над ней — «Аудит № N создан» (A1409). */
+function Opened({ id, made, onBack }: { id: number; made: boolean; onBack: () => void }) {
+  return (
+    <>
+      {made && (
+        <Container pt="xl">
+          <Text role="status">{words.create.created(id)}</Text>
+        </Container>
+      )}
+      <AuditPage id={id} onBack={onBack} />
+    </>
+  );
+}
+
 /** Последний удачный ответ вида и время его прихода. */
 interface Kept {
   view: AuditView;
@@ -287,7 +304,10 @@ export function QueuePage() {
   const [view, setView] = useState<AuditView>('current');
   const [page, setPage] = useState(1);
   const [opened, setOpened] = useState<number | null>(null);
-  const query = useAuditList(view, page, setPage, opened === null);
+  const [creating, setCreating] = useState(false);
+  const [created, setCreated] = useState<number | null>(null);
+  useDraftReset();
+  const query = useAuditList(view, page, setPage, opened === null && !creating);
   const { data, dataUpdatedAt } = query;
   const kept = useKept(view, data, dataUpdatedAt);
   const { failure, stale, retry } = useReading(query, `${view}:${String(page)}`);
@@ -296,9 +316,32 @@ export function QueuePage() {
     setPage(1);
   };
   const shown = kept?.list;
-  if (opened !== null) return <AuditPage id={opened} onBack={() => setOpened(null)} />;
+  const show = (id: number, made: boolean): void => {
+    setCreating(false);
+    setCreated(made ? id : null);
+    setOpened(id);
+  };
+  if (creating) {
+    return (
+      <CreatePage
+        onBack={() => setCreating(false)}
+        onCreated={(card) => show(card.id, true)}
+        onOpen={(id) => show(id, false)}
+      />
+    );
+  }
+  if (opened !== null) {
+    const back = (): void => {
+      setOpened(null);
+      setCreated(null);
+    };
+    return <Opened id={opened} made={created === opened} onBack={back} />;
+  }
   return (
     <Container component="section" pt="xl" aria-labelledby={TITLE_ID}>
+      <Group justify="flex-end" mb="md">
+        <Button onClick={() => setCreating(true)}>{words.create.open}</Button>
+      </Group>
       <Card p="lg">
         <Title order={2} id={TITLE_ID}>
           {words.audits.title}

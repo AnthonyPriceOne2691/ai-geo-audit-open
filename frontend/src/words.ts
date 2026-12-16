@@ -1,3 +1,12 @@
+/** Слово по числу: на 1, кроме 11, — `one`; на 2–4, кроме 12–14, — `few`; прочие — `many`. */
+function byNumber(count: number, one: string, few: string, many: string): string {
+  const last = count % 10;
+  const tens = count % 100;
+  if (last === 1 && tens !== 11) return one;
+  if (last >= 2 && last <= 4 && (tens < 12 || tens > 14)) return few;
+  return many;
+}
+
 /** Строки экрана — в одном месте. */
 export const words = {
   stub: {
@@ -151,6 +160,36 @@ export const words = {
       roles: { user: 'Юзер', manager: 'Руководитель', admin: 'Админ' },
       withEmail: (role: string, email: string) => `${role}, ${email}`,
     },
+  },
+  // Форма создания аудита (Ч3.11б): подписи полей, строки пустой формы, счётчики, исходы запуска.
+  // Строки «Договора экрана» спеки — дословно; подписи отметок и списков — те же, что у карточки.
+  create: {
+    open: 'Создать аудит',
+    title: 'Новый аудит',
+    domain: 'Домен',
+    pair: 'Страна и язык',
+    set: 'Набор проверок',
+    pageLimit: 'Предел страниц',
+    ignoreRobots: 'без robots.txt',
+    crawlLine: (limit: number) =>
+      `Предел — ${limit} ${byNumber(limit, 'страница', 'страницы', 'страниц')}, robots.txt соблюдается`,
+    noSet: 'Выберите набор проверок',
+    noSets:
+      'Нет наборов с действующей версией — набор публикует Руководитель или Админ в разделе наборов',
+    noLocales: 'Список стран и языков пуст — его задаёт Админ в настройках',
+    badLocales: 'Список стран и языков в настройках не читается — его поправит Админ',
+    counts: {
+      pages: (count: number, most: number) => `страниц ${count} из ${most}`,
+      queries: (count: number, most: number) => `запросов ${count} из ${most}`,
+      competitors: (count: number, most: number) => `конкурентов ${count} из ${most}`,
+    },
+    over: (line: string) => `${line} — больше предела`,
+    notMarked: 'не отмечено',
+    launch: 'Запустить',
+    clear: 'Очистить форму',
+    unknown: 'Неизвестно, создан ли аудит',
+    created: (id: number) => `Аудит № ${id} создан`,
+    openAudit: (id: number) => `Открыть аудит № ${id}`,
   },
   // Справочник проверок (A1650, A1654): слова способа — у экрана, договор шлёт код; что не так со
   // значением — под полем, до отправки.

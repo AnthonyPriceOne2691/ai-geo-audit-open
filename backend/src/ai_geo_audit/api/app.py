@@ -21,7 +21,17 @@ from starlette.exceptions import HTTPException
 
 from ai_geo_audit import config
 from ai_geo_audit.access import attempts
-from ai_geo_audit.api import access, audits, auth, contract, forecast, health, reference, sets
+from ai_geo_audit.api import (
+    access,
+    audit_form,
+    audits,
+    auth,
+    contract,
+    forecast,
+    health,
+    reference,
+    sets,
+)
 from ai_geo_audit.api.middleware import EntryLayer
 from ai_geo_audit.config.startup_checks import check_startup
 from ai_geo_audit.logs.setup import setup_logging
@@ -72,6 +82,7 @@ def create_app(
     app.include_router(health.router)
     app.include_router(auth.router)
     app.include_router(audits.router)
+    app.include_router(audit_form.router)
     app.include_router(forecast.router)
     app.include_router(reference.router)
     app.include_router(sets.router)

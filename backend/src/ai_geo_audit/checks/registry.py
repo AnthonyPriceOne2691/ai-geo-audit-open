@@ -11,6 +11,7 @@ from collections.abc import Iterable, Mapping
 from types import MappingProxyType, ModuleType
 from typing import Final
 
+from ai_geo_audit.checks import navigation
 from ai_geo_audit.checks.content import registry as content
 from ai_geo_audit.checks.rules import Rule
 from ai_geo_audit.checks.verdict import CheckRefusedError
@@ -29,5 +30,5 @@ def build(modules: Iterable[ModuleType]) -> Mapping[str, Rule]:
     return MappingProxyType(rules)
 
 
-MODULES: Final = (content,)
+MODULES: Final = (content, navigation)
 RULES: Final[Mapping[str, Rule]] = build(MODULES)

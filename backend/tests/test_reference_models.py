@@ -450,6 +450,90 @@ async def test_a409_the_downgrade_is_refused_while_a_priority_row_exists() -> No
     assert (head, after, ("priority", 2) in before) == (dbtools.HEAD, before, True)
 
 
+#: Единицы перечня модели с Ч5.5б — в порядке записи (A1493); последняя — новая.
+NINE = ["s", "ms", "mb", "percent", "chars", "clicks", "count", "number", "months"]
+#: Таблицы, у которых проверку единицы меняет ревизия «месяцы».
+IN_UNITS = ("check_result_pages", "check_results", "reference_params")
+UNIT_CHECKS = (
+    "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint"
+    " WHERE conname = ANY($1::text[]) ORDER BY conname"
+)
+#: Ревизия под «месяцами»: откат идёт на неё. Номер сдвигает тот, кто сливается позже, вместе с
+#: `dbtools.HEAD`.
+MONTHS_PRIOR = "0020"
+
+
+async def unit_values() -> dict[str, list[str]]:
+    """Значения проверки единицы в базе — по имени проверки."""
+    conn = await asyncpg.connect(dbtools._raw(dbtools.own_url()))
+    try:
+        rows = await conn.fetch(UNIT_CHECKS, [f"ck_{table}_unit" for table in IN_UNITS])
+    finally:
+        await conn.close()
+    return {name: quoted(definition) for name, definition in rows}
+
+
+def in_units(units: list[str]) -> dict[str, list[str]]:
+    """Один и тот же список единиц у проверок трёх таблиц."""
+    return {f"ck_{table}_unit": units for table in IN_UNITS}
+
+
+async def test_a1493_months_come_with_the_revision_and_go_with_the_downgrade(
+    engine: AsyncEngine,
+) -> None:
+    """A1493, ревизия: `alembic upgrade head` с пустой схемы — единиц в проверках трёх таблиц
+    девять, в порядке перечня модели; `alembic check` и сверка перечислений (A16) — расхождений
+    нет; откат на ревизию под «месяцами» — восемь прежних; снова `upgrade head` — девять."""
+    await dbtools.empty_schema(dbtools.own_url())
+    try:
+        up = dbtools.alembic("upgrade", "head")
+        head, units = await version(), await unit_values()
+        check = dbtools.alembic("check")
+        async with engine.connect() as conn:
+            drift = await enum_drift(conn, schema.metadata)
+        down = dbtools.alembic("downgrade", MONTHS_PRIOR)
+        below, units_below = await version(), await unit_values()
+        again = dbtools.alembic("upgrade", "head")
+        units_again = await unit_values()
+    finally:
+        await dbtools.prepare()
+    runs = {"вверх": up, "check": check, "вниз": down, "снова вверх": again}
+    assert {what: run.returncode for what, run in runs.items() if run.returncode} == {}
+    assert ([unit.value for unit in Unit], head, units) == (NINE, dbtools.HEAD, in_units(NINE))
+    assert (drift, below, units_below) == ([], MONTHS_PRIOR, in_units(NINE[:-1]))
+    assert units_again == in_units(NINE)
+
+
+#: Порог в месяцах у строки `92`: замер — выдуманный, пределы ставит `insert_revision`.
+AGE = {"name": "age_error_months", "value": Decimal(7), "unit": "months"}
+IN_MONTHS = [item | ({"params": [AGE]} if item["code"] == "92" else {}) for item in SAMPLE]
+PARAM_ROWS = "SELECT name, value, unit FROM reference_params ORDER BY id"
+#: Отказ базы на проверке единицы — текст ошибки Postgres, а не имя проверки (как `SCOPE_REFUSED`).
+UNIT_REFUSED = (
+    'check constraint "ck_reference_params_unit" of relation "reference_params"'
+    " is violated by some row"
+)
+
+
+async def test_a1493_the_downgrade_is_refused_while_a_row_is_in_months() -> None:
+    """A1493, откат: сырая вставка порога в месяцах принята; `alembic downgrade` под «месяцы» — код
+    не 0, ошибка Postgres «строка нарушает `ck_reference_params_unit`»; прогон — одна транзакция
+    (A18): голова, пороги и проверки трёх таблиц прежние."""
+    conn = await asyncpg.connect(dbtools._raw(dbtools.own_url()))
+    try:
+        await insert_revision(conn, IN_MONTHS, number=1)
+        before = [tuple(row) for row in await conn.fetch(PARAM_ROWS)]
+        down = dbtools.alembic("downgrade", MONTHS_PRIOR)
+        left = (await version(), await unit_values())
+        after = [tuple(row) for row in await conn.fetch(PARAM_ROWS)]
+    finally:
+        await conn.close()
+        await dbtools.prepare()
+    assert (down.returncode != 0, UNIT_REFUSED in down.stderr) == (True, True)
+    assert left == (dbtools.HEAD, in_units(NINE))
+    assert (before, after) == ([("age_error_months", Decimal(7), "months")], before)
+
+
 INDEX = "uq_reference_revisions_active"
 INDEX_DEF = "SELECT pg_get_indexdef(oid) FROM pg_class WHERE relname = $1"
 

@@ -41,6 +41,8 @@ OWNER = {
     # Правило оценки — условные веса и доля: без них api и worker в бою не стартуют.
     "AUDIT_SCORE_WEIGHTS": '{"critical": 9, "important": 5, "low": 4}',
     "AUDIT_SCORE_MIDDLE_SHARE": "0.375",
+    # Площадки профилей бренда — условные имена: без них worker в бою не стартует.
+    "AUDIT_PROFILE_HOSTS": "social.example.test,video.example.test",
     # Пауза экономного обхода — условное число: без неё worker в бою не стартует.
     "CRAWL_ECONOMY_PAUSE_SECONDS": "0.45",
     # Предел разных href страницы — условное число: без него worker в бою не стартует.

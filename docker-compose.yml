@@ -178,6 +178,8 @@ services:
       AUDIT_FORECAST_URGENT_PAGE_MS: ${AUDIT_FORECAST_URGENT_PAGE_MS:-}
       AUDIT_FORECAST_ECONOMY_BASE_SECONDS: ${AUDIT_FORECAST_ECONOMY_BASE_SECONDS:-}
       AUDIT_FORECAST_ECONOMY_PAGE_MS: ${AUDIT_FORECAST_ECONOMY_PAGE_MS:-}
+      # Площадки профилей бренда — так же.
+      AUDIT_PROFILE_HOSTS: ${AUDIT_PROFILE_HOSTS:-}
     secrets:
       - master_key
     healthcheck:

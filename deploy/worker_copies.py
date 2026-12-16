@@ -45,7 +45,8 @@ FORECAST_KEYS = (
     "AUDIT_FORECAST_ECONOMY_PAGE_MS",
 )
 #: Числа блока «сервер», что поиск не ищет: параметры аудита, правило оценки (веса и доля), пауза
-#: экономного обхода и предел разных `href` страницы worker, пары прогноза срока.
+#: экономного обхода и предел разных `href` страницы worker, пары прогноза срока; с ними — площадки
+#: профилей бренда: имена хостов не секрет.
 NUMBER_KEYS = (
     *AUDIT_KEYS,
     "AUDIT_SCORE_WEIGHTS",
@@ -53,6 +54,7 @@ NUMBER_KEYS = (
     "CRAWL_ECONOMY_PAUSE_SECONDS",
     "CRAWL_PAGE_HREFS_MAX",
     *FORECAST_KEYS,
+    "AUDIT_PROFILE_HOSTS",
 )
 DIGITS_RE = re.compile(r"[0-9]+")
 #: Предел памяти compose: число байт или с единицей.

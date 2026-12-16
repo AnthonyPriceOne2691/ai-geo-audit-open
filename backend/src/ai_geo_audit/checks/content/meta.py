@@ -11,16 +11,16 @@ from collections.abc import Iterator, Mapping
 from decimal import Decimal
 
 from ai_geo_audit.checks.basis import number
-from ai_geo_audit.checks.content.markup import count, fold
+from ai_geo_audit.checks.content.markup import count, fold, headings, texts
 from ai_geo_audit.checks.verdict import Basis, Finding, Status
 
 
 def judge(facts: Mapping[str, object], limits: Mapping[str, Decimal]) -> Finding:
     """Вывод правила 13 над фактами страницы; пороги правило не читает."""
     tags = {
-        "title": _strings(facts.get("titles")),
-        "description": _strings(facts.get("descriptions")),
-        "h1": _h1(facts.get("headings")),
+        "title": texts(facts.get("titles")),
+        "description": texts(facts.get("descriptions")),
+        "h1": [text for level, text in headings(facts) if level == 1],
     }
     reasons = [line for tag, found in tags.items() for line in _tag(tag, found, facts)]
     first = {tag: next((one for one in map(fold, found) if one), "") for tag, found in tags.items()}
@@ -41,18 +41,3 @@ def _tag(tag: str, found: list[str], facts: Mapping[str, object]) -> Iterator[st
     same = count(facts.get(f"same_{tag}"))
     if same:
         yield f"{tag} у других страниц: {number(same)}"
-
-
-def _strings(value: object) -> list[str]:
-    return [one for one in value if isinstance(one, str)] if isinstance(value, list) else []
-
-
-def _h1(value: object) -> list[str]:
-    """Тексты заголовков первого уровня из пар «уровень, текст»."""
-    pairs = value if isinstance(value, list) else []
-    return [
-        pair[1]
-        for pair in pairs
-        if isinstance(pair, list) and len(pair) == 2 and count(pair[0]) == 1
-        if isinstance(pair[1], str)
-    ]

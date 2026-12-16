@@ -133,6 +133,7 @@ CASES = [
                     ("AUDIT_FORECAST_ECONOMY_PAGE_MS", "forecast_economy_page_ms"),
                 )
             ),
+            ("AUDIT_PROFILE_HOSTS", ",".join(params_sample.TWO.profile_hosts), "profile_hosts"),
         )
     ),
     ("PAGESPEED_API_KEY", "psi-case-label-x", config.PsiSettings, "key", None),

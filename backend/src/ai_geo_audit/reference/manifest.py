@@ -23,12 +23,11 @@ class Manifest(BaseModel):
     sha256: str = Field(pattern=r"^([0-9a-f]{64})?$")
 
 
-#: Манифест файла ведущей; до файла хеш пустой. Хеш данных — не секрет: пометка для сканера —
-#: строкой над ним.
+#: Манифест файла ведущей. Хеш данных — не секрет: пометка для сканера — строкой над ним.
 MANIFEST: Final = Manifest(
     format=FORMAT,
     # pragma: allowlist nextline secret
-    sha256="",
+    sha256="d9d1c937b9becc3441cdb893b988cc49795f7736141ea7b17a3ec55909339703",
 )
 
 

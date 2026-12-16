@@ -1,6 +1,6 @@
 """Параметры аудита из окружения: варианты и умолчание лимита страниц, пределы приоритетных
 страниц и конкурентов, предел и умолчание одновременных аудитов, пары прогноза срока по режиму,
-веса уровней важности и доля веса у «Внимания» в оценке.
+веса уровней важности и доля веса у «Внимания» в оценке, площадки профилей бренда.
 
 Значений в коде нет — их задаёт окружение. Ключ хранится строкой как есть, разбор — своей функцией
 на ключ; негодная запись роняет сборку конфига отказом «ключ: причина» без введённого значения
@@ -37,6 +37,9 @@ NOT_WEIGHTS = "не объект JSON «уровень — целое больш
 #: Уровни — из перечисления важности: введённых имён в причине нет.
 NOT_LEVELS = f"нужны веса уровней {', '.join(Importance)} — все и без лишних"
 NOT_SHARE = "не доля вида 0.ddd строго между нулём и единицей"
+#: Метка имени хоста после сведения регистра; дефис по краям — отдельно.
+_LABEL = re.compile(r"[a-z0-9-]{1,63}")
+NOT_HOSTS = "не список разных хостов через запятую без схемы, пути и порта"
 #: Причины связей — с именами обоих ключей, без чисел.
 OUTSIDE_VARIANTS = "не из вариантов `AUDIT_PAGE_LIMITS`"
 ABOVE_MAX = "больше предела `AUDIT_PARALLEL_MAX`"
@@ -105,6 +108,25 @@ def middle_share(raw: str) -> str:
     return text
 
 
+def _host(raw: str) -> str:
+    """Имя хоста из двух и больше меток; регистр сводится только у ASCII: `lower` сделал бы латиницу
+    и из чужих знаков."""
+    text = raw.strip()
+    labels = text.lower().split(".") if text.isascii() else []
+    edged = any(label.startswith("-") or label.endswith("-") for label in labels)
+    if len(labels) < 2 or edged or not all(map(_LABEL.fullmatch, labels)):
+        raise ValueError(NOT_HOSTS)
+    return ".".join(labels)
+
+
+def hosts(raw: str) -> tuple[str, ...]:
+    """Разные имена хостов через запятую в порядке записи; иначе `ValueError` без значения."""
+    found = tuple(_host(part) for part in raw.split(","))
+    if len(set(found)) != len(found):
+        raise ValueError(NOT_HOSTS)
+    return found
+
+
 def _checked(raw: str | None, read: Callable[[str], object]) -> str | None:
     """Запись ключа годна для разбора `read`; не задан — как есть: умолчание полей проверяется
     (`validate_default` у настроек включён), а незаданный — не ошибка сборки."""
@@ -155,6 +177,7 @@ class AuditSettings(Settings):
     forecast_economy_page_ms: str | None = Field(
         None, validation_alias="AUDIT_FORECAST_ECONOMY_PAGE_MS"
     )
+    profile_hosts: str | None = Field(None, validation_alias="AUDIT_PROFILE_HOSTS")
 
     @field_validator("page_limits")
     @classmethod
@@ -184,6 +207,11 @@ class AuditSettings(Settings):
     def _share_valid(cls, value: str | None) -> str | None:
         return _checked(value, middle_share)
 
+    @field_validator("profile_hosts")
+    @classmethod
+    def _hosts_valid(cls, value: str | None) -> str | None:
+        return _checked(value, hosts)
+
     @field_validator("page_limit_default")
     @classmethod
     def _default_in_variants(cls, value: str | None, info: ValidationInfo) -> str | None:
@@ -210,6 +238,7 @@ _READ: dict[str, Callable[[str], object]] = {
     "forecast_urgent_page_ms": number,
     "forecast_economy_base_seconds": number,
     "forecast_economy_page_ms": number,
+    "profile_hosts": hosts,
 }
 #: Пределы протокола службы браузера (`RenderSettings`) — целые как есть.
 RenderField = Literal["first_frame_max_bytes", "frame_max_bytes", "messages_max"]
@@ -234,6 +263,8 @@ def need(settings: AuditSettings, field: NumberField) -> int: ...
 def need(settings: AuditSettings, field: Literal["score_weights"]) -> dict[str, int]: ...
 @overload
 def need(settings: AuditSettings, field: Literal["score_middle_share"]) -> str: ...
+@overload
+def need(settings: AuditSettings, field: Literal["profile_hosts"]) -> tuple[str, ...]: ...
 @overload
 def need(settings: CrawlSettings, field: Literal["economy_pause_seconds"]) -> float: ...
 @overload

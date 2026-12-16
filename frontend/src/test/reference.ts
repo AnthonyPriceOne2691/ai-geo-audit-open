@@ -24,6 +24,7 @@ const WORDS_F = {
     clicks: 'кликов',
     count: 'шт.',
     number: '',
+    months: 'мес.',
   },
 };
 

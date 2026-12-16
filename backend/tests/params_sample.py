@@ -38,6 +38,7 @@ class Sample:
     forecast_urgent_page_ms: int
     forecast_economy_base_seconds: int
     forecast_economy_page_ms: int
+    profile_hosts: tuple[str, ...]
 
     def env(self) -> dict[str, str]:
         """Набор как строки окружения — по имени ключа."""
@@ -56,6 +57,7 @@ class Sample:
             "AUDIT_FORECAST_URGENT_PAGE_MS": str(self.forecast_urgent_page_ms),
             "AUDIT_FORECAST_ECONOMY_BASE_SECONDS": str(self.forecast_economy_base_seconds),
             "AUDIT_FORECAST_ECONOMY_PAGE_MS": str(self.forecast_economy_page_ms),
+            "AUDIT_PROFILE_HOSTS": ",".join(self.profile_hosts),
         }
 
 
@@ -74,6 +76,7 @@ ONE = Sample(
     forecast_urgent_page_ms=13,
     forecast_economy_base_seconds=61,
     forecast_economy_page_ms=211,
+    profile_hosts=("social.example", "video.example"),
 )
 TWO = Sample(
     page_limits=(241, 331, 977),
@@ -90,6 +93,7 @@ TWO = Sample(
     forecast_urgent_page_ms=29,
     forecast_economy_base_seconds=83,
     forecast_economy_page_ms=157,
+    profile_hosts=("video.example", "maps.example"),
 )
 #: Ключи наборов — в порядке полей `Sample`.
 KEYS = tuple(ONE.env())

@@ -36,6 +36,7 @@ interface Details {
   retry?: boolean;
   reasons?: Reason[];
   retryAfter?: number | null;
+  auditId?: number | null;
 }
 
 /** Ошибка клиента: вид, текст для человека и то, что из ответа прочтут экраны дальше. */
@@ -49,6 +50,8 @@ export class ApiError extends Error {
   /** Причины `rejected` по порядку; у прочих отказов — пусто. */
   readonly reasons: Reason[];
   readonly retryAfter: number | null;
+  /** Номер аудита из `audit` отказа `same-audit` — безопасное целое от 1, иначе `null`. */
+  readonly auditId: number | null;
 
   constructor(kind: ApiErrorKind, message: string, details: Details = {}) {
     super(message);
@@ -59,12 +62,17 @@ export class ApiError extends Error {
     this.retry = details.retry ?? null;
     this.reasons = details.reasons ?? [];
     this.retryAfter = details.retryAfter ?? null;
+    this.auditId = details.auditId ?? null;
   }
 }
 
 export interface GetOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
+  /** Ключ запроса `Idempotency-Key` (Ч3.9): тот же ключ и то же тело — тот же итог. */
+  key?: string;
+  /** Код удачи по договору (у создания — 201): другой код 2xx — «ответил не сервис». */
+  expect?: number;
 }
 
 /** Событие сеанса: 403 `signed-out` — «сеанс закончился», `change-password` — «сменить пароль». */
@@ -197,6 +205,13 @@ function retryAfterOf(response: Response): number | null {
   return seconds >= 1 && seconds <= 3600 ? seconds : null;
 }
 
+/** Номер из `audit` отказа: форма берёт только его — для ссылки на карточку (Ч3.11). */
+function auditIdOf(body: Refusal): number | null {
+  const { audit } = body as { audit?: unknown };
+  const id = typeof audit === 'object' && audit !== null ? (audit as { id?: unknown }).id : null;
+  return typeof id === 'number' && Number.isSafeInteger(id) && id >= 1 ? id : null;
+}
+
 /** Отказ: 401 — всегда пароль прокси; 403 — по признаку; общая форма — текст сервера (F22–F25). */
 function refusalError(response: Response, body: unknown): ApiError {
   const { status } = response;
@@ -208,6 +223,7 @@ function refusalError(response: Response, body: unknown): ApiError {
     retry: body.retry,
     reasons: reasonsOf(body),
     retryAfter: body.retry ? retryAfterOf(response) : null,
+    auditId: auditIdOf(body),
   };
   if (status !== 403) return new ApiError('server', body.detail, details);
   const refusal = response.headers.get('x-access-refusal');
@@ -240,10 +256,12 @@ interface Answer {
   body: unknown;
 }
 
-/** Метод, заголовки и тело: без тела — `GET`, с телом — `POST` JSON (A694); пропуск — если есть. */
-function initFor(json: string | undefined, token: string | undefined): RequestInit {
+/** Метод, заголовки и тело: без тела — `GET`, с телом — `POST` JSON (A694); пропуск — если есть,
+ *  ключ запроса — если дан. */
+function initFor(json: string | undefined, token: string | undefined, key?: string): RequestInit {
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (token !== undefined) headers['X-Access-Token'] = token;
+  if (key !== undefined) headers['Idempotency-Key'] = key;
   if (json === undefined) return { method: 'GET', headers };
   headers['Content-Type'] = 'application/json';
   return { method: 'POST', headers, body: json };
@@ -257,7 +275,7 @@ async function exchange(path: string, options: GetOptions, json?: string): Promi
   const token = path === LOGIN_PATH ? undefined : readPass()?.token;
   try {
     const response = await fetch(path, {
-      ...initFor(json, token),
+      ...initFor(json, token, options.key),
       cache: 'no-store',
       credentials: 'same-origin',
       redirect: 'manual',
@@ -287,9 +305,14 @@ function fits<T>(isShape: (body: unknown) => body is T, body: unknown): body is 
   return ok;
 }
 
-/** Тело нужного вида — или «ответил не сервис» (F29). */
-function shaped<T>({ status, body }: Answer, isShape: (body: unknown) => body is T): T {
-  if (body === NOT_JSON || !fits(isShape, body)) {
+/** Тело нужного вида с кодом удачи по договору, если он задан, — или «ответил не сервис» (F29). */
+function shaped<T>(
+  { status, body }: Answer,
+  isShape: (body: unknown) => body is T,
+  expected?: number,
+): T {
+  const fair = expected === undefined || status === expected;
+  if (!fair || body === NOT_JSON || !fits(isShape, body)) {
     throw new ApiError('not-service', words.api.notService, { status });
   }
   return body;
@@ -313,5 +336,5 @@ export async function postJson<T>(
   options: GetOptions = {},
 ): Promise<T> {
   checkPath(path);
-  return shaped(await exchange(path, options, JSON.stringify(body)), isShape);
+  return shaped(await exchange(path, options, JSON.stringify(body)), isShape, options.expect);
 }

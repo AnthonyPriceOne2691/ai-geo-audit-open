@@ -8,7 +8,7 @@ import type { AuditList } from '../api/audits';
 import { ApiError } from '../api/client';
 import { CARDS, L_cur, L_fin } from '../test/audits';
 
-import { cardPollInterval, pollInterval } from './poll';
+import { cardPollInterval, forecastInterval, pollInterval } from './poll';
 
 const withCounts = (running: number, queued: number): AuditList => ({
   ...L_cur,
@@ -116,5 +116,16 @@ describe('Карточка: до данных и после сбоя', () => {
 
   it('у «готов» опроса нет и при сбое со сроком', () => {
     expect(cardPollInterval({ data: CARDS.done, error: busy(20) })).toBe(false);
+  });
+});
+
+describe('A1425, A1426: такт прогноза в форме (Ч3.11г)', () => {
+  it.each([
+    ['ответ есть', null, 60_000],
+    ['занят, срок 90 с', busy(90), 90_000],
+    ['занят без срока', busy(null), 60_000],
+    ['обрыв', new TypeError('Failed to fetch'), 60_000],
+  ] as const)('%s — %s: %s мс', (_, error, ms) => {
+    expect(forecastInterval(error)).toBe(ms);
   });
 });

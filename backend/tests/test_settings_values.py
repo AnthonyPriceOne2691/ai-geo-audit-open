@@ -253,6 +253,17 @@ async def test_score_rule_comes_from_the_process_set_until_a_version_is_written(
     assert await values.current(session, "score_rule") == Versioned(RULE_TWO, 1)
 
 
+async def test_the_same_rule_in_any_key_order_writes_nothing(session: AsyncSession) -> None:
+    """A232, сосед: база переставляет ключи объекта, но то же правило — в прежнем и в обратном
+    порядке ключей, и со старым `expected` — остаётся версией 1 и строкой одной."""
+    weights = dict(reversed(TWO.score_weights.items()))
+    back = {"middle_share": TWO.score_middle_share, "weights": weights}
+    await values.put_setting(session, "score_rule", RULE_TWO)
+    assert await values.put_setting(session, "score_rule", RULE_TWO) == Versioned(RULE_TWO, 1)
+    assert await values.put_setting(session, "score_rule", back, expected=0) == Versioned(back, 1)
+    assert len(await rows(session)) == 1
+
+
 BAD_RULES = {
     "not-an-object": [RULE_ONE],
     "no-share": {"weights": RULE_ONE["weights"]},
@@ -270,7 +281,7 @@ async def test_bad_score_rule_is_refused_before_any_write(
     session: AsyncSession, rule: object
 ) -> None:
     """Без номера: правило оценки не объект из весов и доли «0.ddd» или веса не по уровням важности
-    — `SettingRefused` «Правило оценки — нужен объект…», таблица не тронута."""
+    — `SettingRefused` «Правило оценки — нужны веса…», таблица не тронута."""
     with pytest.raises(values.SettingRefused) as refused:
         await values.put_setting(session, "score_rule", rule)
     assert refused.value.args == (f"Правило оценки — {registry.RULE_NEED}",)

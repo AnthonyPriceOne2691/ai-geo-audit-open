@@ -10,8 +10,6 @@
   "backend/src/ai_geo_audit/facts/collect.py::handle_starttag": "метод разборщика `_Collector` (подкласс `HTMLParser`): его зовёт `HTMLParser.feed` стандартной библиотеки на каждом открывающем теге, на `<x/>` — через `handle_startendtag`; по имени код его не вызывает",
   "backend/src/ai_geo_audit/facts/collect.py::handle_endtag": "метод разборщика `_Collector` (подкласс `HTMLParser`): его зовёт `HTMLParser.feed` стандартной библиотеки на каждом закрывающем теге, на `<x/>` — через `handle_startendtag`; по имени код его не вызывает",
   "backend/src/ai_geo_audit/facts/collect.py::handle_data": "метод разборщика `_Collector` (подкласс `HTMLParser`): его зовёт `HTMLParser.feed` стандартной библиотеки на каждом куске текста; по имени код его не вызывает",
-  "backend/src/ai_geo_audit/facts/robots.py::noindex": "поле `Robots` (неизменяемый dataclass): в словарь фактов идёт целиком через `asdict` в `page._robots`, по имени его не читают",
   "backend/src/ai_geo_audit/facts/robots.py::nosnippet": "поле `Robots` (неизменяемый dataclass): в словарь фактов идёт целиком через `asdict` в `page._robots`, по имени его не читают",
-  "backend/src/ai_geo_audit/facts/robots.py::max_snippet": "поле `Robots` (неизменяемый dataclass): в словарь фактов идёт целиком через `asdict` в `page._robots`, по имени его не читают",
-  "backend/src/ai_geo_audit/facts/page.py::FACTS_VERSION": "версия набора фактов (спека Ч5.2, таблица фактов): её пишут и сверяют запись и проход разбора второй поставки Ч5.2 (`facts/store.py`, `facts/parse_pass.py`) — строка снимается ею"
+  "backend/src/ai_geo_audit/facts/robots.py::max_snippet": "поле `Robots` (неизменяемый dataclass): в словарь фактов идёт целиком через `asdict` в `page._robots`, по имени его не читают"
 }

@@ -33,7 +33,7 @@ from typing import Final
 from urllib.parse import urlsplit
 
 from ai_geo_audit import config
-from ai_geo_audit.crawl.elements import OpenElements, attr_map
+from ai_geo_audit.crawl.elements import OpenElements
 from ai_geo_audit.net.addresses import WEB_SCHEMES
 from ai_geo_audit.net.url_parts import clean_url, join_url, split_url
 
@@ -99,9 +99,7 @@ class _Hrefs(HTMLParser):
         self.menus: list[int] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        found = attr_map(attrs)
-        inert = self.elements.inside("template")
-        depth = self.elements.push(tag)
+        found, inert, depth = self.elements.enter(tag, attrs)
         if depth is not None:
             role = found.get("role", "").strip().lower()
             if not inert and (tag in MENU_TAGS or role == "navigation"):

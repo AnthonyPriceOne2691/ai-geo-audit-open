@@ -29,7 +29,7 @@ from test_checks_rows import ready
 
 from ai_geo_audit.checks import stage
 from ai_geo_audit.checks.rows import CheckRow
-from ai_geo_audit.checks.rules import Rule
+from ai_geo_audit.checks.rules import PageSet, Rule
 from ai_geo_audit.checks.stage import Ending, run_checks
 from ai_geo_audit.checks.verdict import Basis, Finding, Status
 from ai_geo_audit.reference.models import Scope, Unit
@@ -84,7 +84,7 @@ class AreaSupplier:
     areas: Mapping[Scope, tuple[str, ...]] = field(default_factory=lambda: AREAS)
     keys: Collection[str] = ("/a",)
 
-    def pages(self, row: CheckRow) -> Iterator[tuple[str, Facts | None]]:
+    def pages(self, row: CheckRow, pages: PageSet) -> Iterator[tuple[str, Facts | None]]:
         if row.code in self.failing:
             raise self.failing[row.code]
         for page in self.areas[row.scope]:

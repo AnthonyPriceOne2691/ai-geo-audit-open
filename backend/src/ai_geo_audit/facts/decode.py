@@ -4,7 +4,8 @@
 Метку проверяют `codecs.lookup` и список стандарта WHATWG Encoding: незнакомая Python и чужая
 стандарту (`punycode`, `utf-7`, `unicode_escape`, `base64`) — следующий источник. Разбор таких
 кодеков на чужом теле бывает квадратичным или бросает. Байт, что не читается, — U+FFFD
-(`errors="replace"`).
+(`errors="replace"`); NUL снят. Тело читается кусками до предела знаков: текст в памяти бывает
+вчетверо тяжелее тела, а за пределом он разбору не нужен.
 """
 
 from __future__ import annotations
@@ -23,6 +24,8 @@ BOMS: Final = (
 )
 #: `<meta>` с кодировкой ищется в первых байтах тела.
 META_BYTES: Final = 1024
+#: Байт тела в куске.
+PIECE: Final = 64 * 1024
 #: Кодировки стандарта WHATWG Encoding — именами `codecs`, без псевдонимов ниже.
 WHATWG: Final = frozenset(
     {
@@ -89,16 +92,35 @@ class Decoded:
     charset_from: str
 
 
-def decode(body: bytes, headers: list[tuple[str, str]]) -> Decoded:
-    """Текст тела по первому годному источнику кодировки."""
+def decode(body: bytes, headers: list[tuple[str, str]], limit: int) -> Decoded:
+    """Текст тела по первому годному источнику кодировки: весь или с началом длиннее `limit`
+    знаков — до конца куска, на котором предел перейдён."""
     for bom, codec in BOMS:
         if body.startswith(bom):
-            return Decoded(body[len(bom) :].decode(codec, errors="replace"), codec, "bom")
+            return Decoded(_text(body, len(bom), codec, limit), codec, "bom")
     for source, label in _labels(body, headers):
         name = _codec(label)
         if name is not None:
-            return Decoded(body.decode(name, errors="replace"), name, source)
-    return Decoded(body.decode("utf-8", errors="replace"), "utf-8", "default")
+            return Decoded(_text(body, 0, name, limit), name, source)
+    return Decoded(_text(body, 0, "utf-8", limit), "utf-8", "default")
+
+
+def _text(body: bytes, start: int, codec: str, limit: int) -> str:
+    """Текст тела с байта `start` без NUL, кусками, пока знаков не больше `limit`. Декодер по кускам
+    бросает на незакрытой последовательности ISO-2022-JP у стыка — тогда тело читается целиком."""
+    reader = codecs.getincrementaldecoder(codec)("replace")
+    parts: list[str] = []
+    size = 0
+    try:
+        for at in range(start, len(body), PIECE):
+            end = at + PIECE
+            parts.append(reader.decode(body[at:end], final=end >= len(body)).replace("\x00", ""))
+            size += len(parts[-1])
+            if size > limit:
+                break
+    except UnicodeError:
+        return body[start:].decode(codec, errors="replace").replace("\x00", "")
+    return "".join(parts)
 
 
 def _labels(body: bytes, headers: list[tuple[str, str]]) -> Iterator[tuple[str, str]]:

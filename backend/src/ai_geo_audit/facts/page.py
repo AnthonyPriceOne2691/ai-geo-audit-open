@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import asdict
@@ -19,9 +18,9 @@ from typing import Any, Final
 from urllib.parse import urlsplit
 
 from ai_geo_audit.crawl.links import TEXT_MAX, Drop, Flag, _address, _base, page_links
-from ai_geo_audit.facts.collect import SEMANTIC, Raw, collect
+from ai_geo_audit.facts.collect import SEMANTIC, Raw, collect, squeezed
 from ai_geo_audit.facts.decode import decode
-from ai_geo_audit.facts.markup import json_ld
+from ai_geo_audit.facts.markup import json_ld, json_size, microdata
 from ai_geo_audit.facts.robots import directives
 
 #: Версия набора фактов.
@@ -43,12 +42,15 @@ LIMITS: Final = {
     "no_alt_src": (100, "картинки"),
     "hosts": (100, "хосты"),
     "items": (100, "JSON-LD"),
+    "microdata": (100, "Microdata"),
     "meta": (50, "meta"),
     "times": (50, "даты"),
     "authors": (20, "авторы"),
     "scripts": (200, "скрипты"),
     "styles": (200, "стили"),
 }
+#: Знаков видимого текста в куске дайджеста.
+DIGEST_PIECE: Final = 64 * 1024
 #: Что урезается с конца, когда словарь тяжелее предела: ключ, подключ, признак.
 SHRINK: Final = (
     ("links", "internal", "ссылки"),
@@ -74,18 +76,14 @@ def page_facts(
     own: Callable[[str], str | None],
 ) -> dict[str, Any]:
     """Факты страницы из байт тела, адреса последнего запроса и пар заголовков ответа."""
-    decoded = decode(body, headers)
-    text = _SURROGATE.sub("\ufffd", decoded.text.replace("\x00", ""))
     cut: list[str] = []
-    if len(text) > TEXT_MAX:
-        text = text[:TEXT_MAX]
-        cut.append("текст")
+    text, charset, charset_from = _text(body, headers, cut)
     raw = collect(text)
     base = _base(url, raw.base)
-    visible = " ".join(" ".join(raw.text).split())
+    visible = squeezed(raw.text.getvalue())
     facts = {
-        "charset": decoded.charset,
-        "charset_from": decoded.charset_from,
+        "charset": charset,
+        "charset_from": charset_from,
         "lang": raw.lang,
         "titles": _cap("titles", raw.titles, cut),
         "descriptions": _cap("descriptions", [" ".join(d.split()) for d in raw.descriptions], cut),
@@ -97,7 +95,7 @@ def page_facts(
         "headings": _headings(raw.headings, cut),
         "words": sum(1 for _ in _WORD.finditer(visible)),
         "numbers": sum(1 for _ in _NUMBER.finditer(visible)),
-        "text_digest": hashlib.sha256(visible.lower().encode()).hexdigest()[:16],
+        "text_digest": _text_digest(visible),
         "images": {
             "count": raw.images,
             "no_alt": raw.no_alt,
@@ -105,6 +103,7 @@ def page_facts(
         },
         "links": _links(text, url, own, raw.nofollow, cut),
         "json_ld": _json_ld(raw.ld, cut),
+        "microdata": microdata(_cap("microdata", raw.microdata, cut)),
         "meta": dict(_cap("meta", list(raw.meta.items()), cut)),
         "times": _cap("times", raw.times, cut),
         "authors": _addresses("authors", base, raw.authors, cut),
@@ -115,6 +114,24 @@ def page_facts(
         "semantic": {tag: raw.semantic[tag] for tag in SEMANTIC},
     }
     return _fit(_present(_strings(facts)), cut)
+
+
+def _text(body: bytes, headers: list[tuple[str, str]], cut: list[str]) -> tuple[str, str, str]:
+    """Текст разбора до `TEXT_MAX` знаков, кодировка и её источник."""
+    decoded = decode(body, headers, TEXT_MAX)
+    text = _SURROGATE.sub("\ufffd", decoded.text)
+    if len(text) > TEXT_MAX:
+        text = text[:TEXT_MAX]
+        cut.append("текст")
+    return text, decoded.charset, decoded.charset_from
+
+
+def _text_digest(visible: str) -> str:
+    """Дайджест видимого текста без регистра — кусками: `lower` занимает 12 байт на знак."""
+    found = hashlib.sha256()
+    for at in range(0, len(visible), DIGEST_PIECE):
+        found.update(visible[at : at + DIGEST_PIECE].lower().encode())
+    return found.hexdigest()[:16]
 
 
 def _cap(name: str, values: list[Any], cut: list[str]) -> list[Any]:
@@ -225,7 +242,7 @@ def _links(
 
 
 def _json_ld(texts: list[str], cut: list[str]) -> dict[str, Any]:
-    ld = json_ld(texts)
+    ld = json_ld(texts, DICT_MAX)
     items = _cap("items", ld.items, cut)
     if ld.skipped:
         _flag(cut, "JSON-LD")
@@ -233,13 +250,16 @@ def _json_ld(texts: list[str], cut: list[str]) -> dict[str, Any]:
 
 
 def _strings(value: Any) -> Any:
-    """Строки годны для базы: NUL снят, одиночный суррогат — U+FFFD; вглубь списков и словарей."""
+    """Строки годны для базы: NUL снят, одиночный суррогат — U+FFFD; вглубь списков и словарей — на
+    месте: вторая копия фактов вредной страницы заняла бы десятки мебибайт."""
     if isinstance(value, str):
         return _SURROGATE.sub("\ufffd", value.replace("\x00", ""))
     if isinstance(value, list):
-        return [_strings(item) for item in value]
-    if isinstance(value, dict):
-        return {_strings(key): _strings(item) for key, item in value.items()}
+        value[:] = map(_strings, value)
+    elif isinstance(value, dict):
+        pairs = [(_strings(key), _strings(item)) for key, item in value.items()]
+        value.clear()
+        value.update(pairs)
     return value
 
 
@@ -256,22 +276,17 @@ def _present(facts: dict[str, Any]) -> dict[str, Any]:
 def _fit(facts: dict[str, Any], cut: list[str]) -> dict[str, Any]:
     """Словарь в JSON до 1 МиБ: ссылки, затем JSON-LD — с конца; не хватило — самый тяжёлый ключ."""
     for key, name, flag in SHRINK:
-        excess = _size(facts) + SLACK - DICT_MAX
+        excess = json_size(facts) + SLACK - DICT_MAX
         if excess <= 0:
             break
         box = facts.get(key, {}).get(name)
         while box and excess > 0:
-            excess -= _size(box.pop()) + 2
+            excess -= json_size(box.pop()) + 2
             _flag(cut, flag)
-    while facts and _size(facts) + SLACK > DICT_MAX:
-        heaviest = max(facts, key=lambda name: _size(facts[name]))
+    while facts and json_size(facts) + SLACK > DICT_MAX:
+        heaviest = max(facts, key=lambda name: json_size(facts[name]))
         del facts[heaviest]
         _flag(cut, heaviest)
     if cut:
         facts["cut"] = cut
     return _present(facts)
-
-
-def _size(value: Any) -> int:
-    """Байт UTF-8 значения в JSON."""
-    return len(json.dumps(value, ensure_ascii=False).encode())

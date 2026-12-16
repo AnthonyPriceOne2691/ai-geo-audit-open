@@ -24,7 +24,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from ai_geo_audit.checks.basis import describe
 from ai_geo_audit.checks.rows import CheckRow
-from ai_geo_audit.checks.rules import Level, Rule
+from ai_geo_audit.checks.rules import Level, PageSet, Rule
 from ai_geo_audit.checks.site import site_verdict, tally
 from ai_geo_audit.checks.verdict import (
     WORDS,
@@ -54,7 +54,8 @@ Facts = Mapping[str, object]
 
 
 class Supplier(Protocol):
-    """Поставщик фактов: страницы области потоком, факты сайта, приоритетные страницы аудита.
+    """Поставщик фактов: страницы области из набора правила потоком, факты сайта, приоритетные
+    страницы аудита.
 
     Что значит «собрано» и какие страницы «индексируемые» по ТЗ, решает поставщик; его
     исключение не изолируется — поток страниц после него не продолжить (A740). Пути в потоке —
@@ -63,7 +64,7 @@ class Supplier(Protocol):
     предела, до срока задачи.
     """
 
-    def pages(self, row: CheckRow) -> Iterable[tuple[str, Facts | None]]: ...
+    def pages(self, row: CheckRow, pages: PageSet) -> Iterable[tuple[str, Facts | None]]: ...
 
     def site(self) -> Facts | None: ...
 
@@ -102,7 +103,7 @@ def _judged(
         return Verdict(row.code, found, unit=unit)
     if rule.level is Level.SITE:
         return Verdict(row.code, judge(facts.site()), unit=unit)
-    pages = tuple(PageVerdict(page, judge(seen)) for page, seen in facts.pages(row))
+    pages = tuple(PageVerdict(page, judge(seen)) for page, seen in facts.pages(row, rule.pages))
     found, counts = site_verdict(row.scope, row.share_percent, pages, priority=facts.priority())
     return Verdict(row.code, found, unit=unit, tally=counts, pages=pages)
 

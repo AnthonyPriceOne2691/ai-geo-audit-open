@@ -10,6 +10,10 @@ canonical после них — не в голове. Видимый текст 
 `template`, `svg` и `title`: title браузер не рисует. Картинки — вне `<noscript>` (и
 `<template>`): своя проверка двух тегов, не текстовая — `<img>` в `<svg><foreignObject>` браузер
 рисует.
+
+Microdata — стопкой открытых `itemscope` по глубине элемента: имена `itemprop` — внутреннему
+открытому, `itemprop` самого элемента с `itemscope` — внешнему. Имена — словарём: тысячи свойств
+одного элемента не дают квадратичного счёта.
 """
 
 from __future__ import annotations
@@ -18,9 +22,10 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
+from io import StringIO
 from typing import ClassVar, Final
 
-from ai_geo_audit.crawl.elements import OpenElements, attr_map
+from ai_geo_audit.crawl.elements import OpenElements
 from ai_geo_audit.crawl.links import _raw_href
 
 #: Видимый текст — вне этих элементов.
@@ -38,13 +43,22 @@ ROBOTS_NAMES: Final = ("robots", "googlebot")
 #: Вид текста: 0 — title, 1–6 — уровень заголовка.
 TITLE: Final = 0
 LEVELS: Final = {f"h{level}": level for level in range(1, 7)}
+#: Пробельные знаки `str.split` — в пробел.
+SPACES: Final = dict.fromkeys(
+    [
+        *(*range(0x09, 0x0E), *range(0x1C, 0x21), 0x85, 0xA0, 0x1680, *range(0x2000, 0x200B)),
+        *(0x2028, 0x2029, 0x202F, 0x205F, 0x3000),
+    ],
+    " ",
+)
 #: Тип встроенного скрипта JSON-LD.
 LD_TYPE: Final = "application/ld+json"
 
 
 @dataclass(slots=True)
 class Raw:
-    """Сырьё фактов: строки как в разметке, адреса — сырыми `href` и `src`."""
+    """Сырьё фактов: строки как в разметке, адреса — сырыми `href` и `src`; видимый текст — буфером,
+    куски через пробел: строка на каждый узел весила бы больше страницы."""
 
     base: str | None = None
     lang: str | None = None
@@ -56,7 +70,7 @@ class Raw:
     pagination: dict[str, str] = field(default_factory=dict)
     refresh: str | None = None
     headings: list[tuple[int, str]] = field(default_factory=list)
-    text: list[str] = field(default_factory=list)
+    text: StringIO = field(default_factory=StringIO)
     images: int = 0
     no_alt: int = 0
     no_alt_src: list[str] = field(default_factory=list)
@@ -70,15 +84,16 @@ class Raw:
     styles: list[str] = field(default_factory=list)
     inline_script_bytes: int = 0
     semantic: Counter[str] = field(default_factory=Counter)
+    microdata: list[tuple[str, dict[str, None]]] = field(default_factory=list)
 
 
 @dataclass(slots=True)
 class _Text:
-    """Текст открытого title или заголовка: глубина элемента в стопке, вид, куски."""
+    """Текст открытого title или заголовка: глубина элемента в стопке, вид, куски — буфером."""
 
     depth: int
     kind: int
-    chunks: list[str] = field(default_factory=list)
+    text: StringIO = field(default_factory=StringIO)
 
 
 @dataclass(slots=True)
@@ -89,6 +104,23 @@ class _Script:
     ld: bool
     inline: bool
     chunks: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
+class _Scope:
+    """Открытый `itemscope`: глубина элемента и номер элемента Microdata."""
+
+    depth: int
+    index: int
+
+
+def squeezed(text: str) -> str:
+    """Текст, сведённый по пробелам, — как `" ".join(text.split())`, но без строки на каждое слово:
+    у страницы из коротких слов они весят в двадцать раз больше её самой."""
+    text = text.translate(SPACES)
+    while "  " in text:
+        text = text.replace("  ", " ")
+    return text.strip(" ")
 
 
 def collect(text: str) -> Raw:
@@ -109,13 +141,14 @@ class _Collector(HTMLParser):
         self.head = True
         self.text: _Text | None = None
         self.script: _Script | None = None
+        self.scopes: list[_Scope] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        found = attr_map(attrs)
-        inert = self.elements.inside("template")
-        self.elements.push(tag)
+        found, inert, depth = self.elements.enter(tag, attrs)
         if inert:
             return
+        if "itemprop" in found or "itemscope" in found:
+            self._microdata(found, depth)
         if tag not in HEAD_TAGS:
             self.head = False
         if "data-nosnippet" in found:
@@ -136,6 +169,8 @@ class _Collector(HTMLParser):
             self._end_text()
         if self.script is not None and self.script.depth >= depth:
             self._end_script()
+        while self.scopes and self.scopes[-1].depth >= depth:
+            self.scopes.pop()
 
     def handle_data(self, data: str) -> None:
         if self.script is not None:
@@ -146,15 +181,26 @@ class _Collector(HTMLParser):
             return
         hidden = any(map(self.elements.inside, HIDDEN))
         if self.text is not None and (self.text.kind == TITLE or not hidden):
-            self.text.chunks.append(data)
+            self.text.text.write(data)
         if not hidden:
-            self.raw.text.append(data)
+            self.raw.text.write(data)
+            self.raw.text.write(" ")
             self.head = self.head and data.isspace()
 
     def close(self) -> None:
         super().close()
         self._end_text()
         self._end_script()
+
+    def _microdata(self, found: dict[str, str], depth: int | None) -> None:
+        """Имена `itemprop` — внутреннему открытому `itemscope`; `itemscope` — новый элемент."""
+        if self.scopes:
+            props = self.raw.microdata[self.scopes[-1].index][1]
+            props.update(dict.fromkeys(found.get("itemprop", "").split()))
+        if "itemscope" in found:
+            self.raw.microdata.append((found.get("itemtype", ""), {}))
+            if depth is not None:
+                self.scopes.append(_Scope(depth, len(self.raw.microdata) - 1))
 
     def _html(self, tag: str, found: dict[str, str]) -> None:
         if self.raw.lang is None and "lang" in found:
@@ -243,7 +289,7 @@ class _Collector(HTMLParser):
         text, self.text = self.text, None
         if text is None:
             return
-        value = " ".join("".join(text.chunks).split())
+        value = squeezed(text.text.getvalue())
         if text.kind == TITLE:
             self.raw.titles.append(value)
         else:

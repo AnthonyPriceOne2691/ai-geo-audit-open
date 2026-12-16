@@ -1,4 +1,4 @@
-"""Движок проверок (A734 — случаи `91`, A737–A740): `evaluate` над строками Ф5 с реестром Т и
+"""Движок проверок (A734 — случаи `91`, A737–A740, A1155): `evaluate` над строками Ф5 с реестром Т и
 поставщиком П, сверка `reconcile`. «Правило не звалось» — ноль счёта вызовов реестра Т. Сбой
 правила — обёрткой `failing`: факты с ключом `fail` бросают его значение. Тексты — литералами спеки
 (L36). Сверх примеров — строка журнала: без сбоя правила нет, со сбоем правила сайта есть;
@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Iterator
+from dataclasses import replace
 from decimal import Decimal
 
 import pytest
@@ -24,7 +25,7 @@ from sqlalchemy.exc import OperationalError
 from ai_geo_audit.checks.engine import evaluate
 from ai_geo_audit.checks.registry import RULES
 from ai_geo_audit.checks.rows import CheckRow
-from ai_geo_audit.checks.rules import Level, Rule, reconcile
+from ai_geo_audit.checks.rules import Level, PageSet, Rule, reconcile
 from ai_geo_audit.checks.verdict import Basis, Finding, Status, Tally, Verdict
 
 #: Маркер текста исключения правила: его нет ни в выводе, ни в журнале (L57).
@@ -356,9 +357,9 @@ def test_verdict_names_the_code_and_the_unit() -> None:
     asked: list[CheckRow] = []
 
     class Asked(StubSupplier):
-        def pages(self, row: CheckRow) -> Iterator[tuple[str, Facts | None]]:
+        def pages(self, row: CheckRow, pages: PageSet) -> Iterator[tuple[str, Facts | None]]:
             asked.append(row)
-            return super().pages(row)
+            return super().pages(row, pages)
 
     row = check_row("92")
     verdict, _ = run(row, Asked([("/p1", lcp("1"))]))
@@ -422,3 +423,16 @@ def test_any_rule_exception_is_isolated() -> None:
     """Сверх примеров: правило бросает `ZeroDivisionError` — не из «ожидаемых» классов, — «Нет
     данных», `failed`, исключение из `evaluate` не выходит."""
     assert said(site_failed(ZeroDivisionError(MARKER))) == FAILED
+
+
+def test_a1155_engine_passes_page_set() -> None:
+    """A1155: набор страниц правила получает поставщик — без поля `pages` `indexable`, затем
+    `recorded`; у правила сайта страниц не просят."""
+    rules, _ = registry()
+    recorded = replace(rules["93"], pages=PageSet.RECORDED)
+    facts = StubSupplier([("/a", {"ok": True})], site_facts={"robots": "ok"})
+    for row, rule in (("93", rules["93"]), ("93", recorded), ("91", rules["91"])):
+        assert said(evaluate(check_row(row), rules={row: rule}, facts=facts, marks={}))[0] is (
+            Status.OK
+        )
+    assert facts.asked == [PageSet.INDEXABLE, PageSet.RECORDED]

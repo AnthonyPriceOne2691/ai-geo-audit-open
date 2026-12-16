@@ -46,7 +46,9 @@ fi
 # Порчу выбирает только маска её файла (у `пакет/__init__.py` — порчи самого `__init__.py`, ниже),
 # поэтому файл идёт в долю сам по себе и одну порчу две доли не выберут. До 2026-12-10 при маске
 # канона `пакет.*` доле отдавалась группа пакета (находка проверяющей 2026-11-23T12:16Z).
-ts_shard; shard_rc=$?
+# С готовой статистикой доля берёт порчи по весу (A1926), ниже, после частей: файлы — все у каждой.
+by_weight=""; [[ -n "${MUTATION_STATS:-}" && -n "${MUTATION_SHARD:-}" ]] && by_weight=1
+shard_rc=0; [[ -n "$by_weight" ]] || { ts_shard; shard_rc=$?; }
 (( shard_rc == 1 )) && { ts_counts 0 0; exit 0; }
 (( shard_rc == 0 )) || { printf '%s⚠ mutation: доля не выбрана — ts_shard вышел с кодом %s%s\n' \
   "$yellow" "$shard_rc" "$reset"; not_judged; }
@@ -201,15 +203,44 @@ done < <(printf '%s\n' "$changed")
 mut_dir="$REPO_ROOT/$MUT_CWD/mutants"
 [[ "$mut_dir" == */mutants ]] && rm -rf "$mut_dir"
 
+# Адаптация (scripts/lint/adapted.json, A1920–A1925): готовая статистика — из частей джобы
+# `stats-shard` (`MUTATION_STATS` — их каталог): с ней mutmut весь набор не гоняет. Кладётся после
+# сноса `mutants/`, поэтому статистика прошлого прогона сюда не доживает. Части не сошлись — не
+# просудил. Без `MUTATION_STATS` — прежний ход: статистику снимает сам mutmut.
+# С нею mutmut зовёт `scripts/mutation_run.py`: безусловный чистый прогон всех тестов порч у него
+# короткий, зато убившие тесты после порч идут без порчи ещё раз (A1924).
+run_names=("${mut_globs[@]}"); plan=""; mut_run=("$MUTMUT" run)
+if [[ -n "${MUTATION_STATS:-}" ]]; then
+  mut_run=("${MUTMUT%/*}/python" "$REPO_ROOT/scripts/mutation_run.py")
+  ready=(--parts "$MUTATION_STATS" --head "$(git rev-parse HEAD)")
+  python3 "$REPO_ROOT/scripts/mutation_stats.py" merge "${ready[@]}" \
+    --out "$mut_dir/mutmut-stats.json" || not_judged
+fi
+# Адаптация (A1926, A1927): порчи всех изменённых файлов делит по весу сценарий — в ответе размер
+# полного списка и имена порч этой доли; mutmut получает имена, `py_population` — прежние глобы.
+if [[ -n "$by_weight" ]]; then
+  plan="${MUTATION_COUNTS_DIR:-reports/mutation/shards}/plan-${MUTATION_SHARD%/*}-of-${MUTATION_SHARD#*/}.json"
+  picked=$(for f in "${mut_files[@]}"; do printf '%s\n' "${f#"$MUT_CWD"/}"; done \
+    | python3 "$REPO_ROOT/scripts/mutation_stats.py" share "$MUTATION_SHARD" "${ready[@]}" \
+      --stats "$mut_dir/mutmut-stats.json" --plan "$plan") || not_judged
+  run_names=()
+  { IFS= read -r plan_full; while IFS= read -r name; do run_names+=("$name"); done; } <<< "$picked"
+  if (( ${#run_names[@]} == 0 )); then
+    printf '%smutation: доля %s — порч на неё не пришлось%s\n' "$green" "$MUTATION_SHARD" "$reset"
+    ts_counts 0 0
+    exit 0
+  fi
+fi
+
 printf 'mutation: область — %s (глобы: %s), запуск из %s, воркеров %s\n' \
   "$(printf '%s файл(ов)' "$n")" "${mut_globs[*]}" "$MUT_CWD" "${MUTATION_WORKERS:-по числу ядер}"
 
 if [[ -n "$TIMEOUT_BIN" ]]; then
-  ( cd "$REPO_ROOT/$MUT_CWD" && "$TIMEOUT_BIN" "$BUDGET_SEC" "$MUTMUT" run \
-      ${MUTATION_WORKERS:+--max-children "$MUTATION_WORKERS"} "${mut_globs[@]}" ) >"$out" 2>&1
+  ( cd "$REPO_ROOT/$MUT_CWD" && "$TIMEOUT_BIN" "$BUDGET_SEC" "${mut_run[@]}" \
+      ${MUTATION_WORKERS:+--max-children "$MUTATION_WORKERS"} "${run_names[@]}" ) >"$out" 2>&1
 else
-  ( cd "$REPO_ROOT/$MUT_CWD" && "$MUTMUT" run \
-      ${MUTATION_WORKERS:+--max-children "$MUTATION_WORKERS"} "${mut_globs[@]}" ) >"$out" 2>&1
+  ( cd "$REPO_ROOT/$MUT_CWD" && "${mut_run[@]}" \
+      ${MUTATION_WORKERS:+--max-children "$MUTATION_WORKERS"} "${run_names[@]}" ) >"$out" 2>&1
 fi
 rc=$?
 if (( rc == 124 )); then
@@ -220,6 +251,16 @@ if (( rc == 124 )); then
   printf 'Бюджет делят сбор статистики mutmut — ВЕСЬ сьют, от диффа не зависит, — и мутанты\n' >&2
   printf 'диффа. Подними BUDGET_SEC выше времени полного сьюта или дай гейту свою джобу;\n' >&2
   printf 'узкий дифф сокращает только мутантов.\n' >&2
+  not_judged
+fi
+
+# Адаптация (A1923): готовой статистике mutmut верит не до конца — тесты, которых в ней нет,
+# догоняет сам, лишние выбрасывает, а не подошла целиком — снимает заново. Всё это молча и значит
+# одно: части статистики и набор разошлись.
+stats_gap='Found [0-9]+ new tests|Removed [0-9]+ obsolete test names|Running stats'
+if [[ -n "${MUTATION_STATS:-}" ]] && grep -aqE "$stats_gap" "$out"; then
+  printf '%s⚠ mutation: готовая статистика и набор тестов разошлись — гейт не судит:%s\n' "$yellow" "$reset"
+  grep -aoE "$stats_gap" "$out" | sort -u >&2
   not_judged
 fi
 
@@ -241,6 +282,18 @@ db_marks() {
 }
 [[ -s "$db_run/report.txt" ]] && cat "$db_run/report.txt"
 db_marks
+
+# Адаптация (A1924): код `mutation_run.py` кроме нуля — «убита» не доказана: чистый прогон до порч
+# не прошёл, убивший тест без порчи упал, пропущен или не назван. Код самого `mutmut run` вердиктом
+# не служит, как и прежде.
+if [[ -n "${MUTATION_STATS:-}" ]]; then
+  grep -aE '^(mutation_run:|✗ )' "$out" || true
+  if (( rc != 0 )); then
+    printf '%s⚠ mutation: прогон порч кончился кодом %s — гейт не судит:%s\n' "$yellow" "$rc" "$reset"
+    tail -n 15 "$out" >&2
+    not_judged
+  fi
+fi
 
 # Счётчики. Три источника, по убыванию надёжности — потому что формат менялся, и
 # «не распарсилось» обязано отличаться от «мутантов нет» (иначе гейт зелен на

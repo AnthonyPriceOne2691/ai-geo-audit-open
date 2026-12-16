@@ -44,3 +44,5 @@ frontend/coverage/
 /reports/stryker/
 # Доли набора: отчёты, данные покрытия и список файлов (A1890)
 /reports/tests/
+# Порчи: части статистики Python, счёт и план долей (A1920)
+/reports/mutation/

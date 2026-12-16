@@ -278,6 +278,24 @@ def test_a289_python_shard_counts_after_its_recheck_and_skips_the_threshold(
         assert (done.stdout, counts) == ("порог\n", [])
 
 
+def test_a1927_shard_without_named_outcomes_is_not_counted(tmp_path: Path) -> None:
+    """A1927: mutmut не назвал исход порчи доли — гейт не судит и счёта не пишет: сумма сверяет
+    исходы поимённо, а не числом."""
+    fake = tmp_path / "mutmut"
+    fake.write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+    fake.chmod(0o755)
+    plan = tmp_path / "plan-2-of-4.json"
+    plan.write_text(json.dumps({"mine": ["pkg.x_f__mutmut_1"], "outcomes": {}}), encoding="utf-8")
+    head = f'. "{LINT / "mutation_shard.sh"}"; py_recheck() {{ :; }}; plan="{plan}"; MUT_CWD=.\n'
+    head += f'REPO_ROOT="{envguard.ROOT}"; MUTMUT="{fake}"; killed=1; total=1\n'
+    head += f'MUTATION_COUNTS_DIR="{tmp_path}"; MUTATION_SHARD=2/4; set -o pipefail\n'
+    head += 'not_judged() { echo "не судил"; exit 7; }\n'
+    done = bash(head + block('if [[ -n "${MUTATION_SHARD:-}" ]]; then\n  py_recheck'))
+    named = "порча доли без исхода: pkg.x_f__mutmut_1" in done.stderr
+    assert (done.returncode, named) == (7, True), done.stdout + done.stderr
+    assert not list(tmp_path.glob("*.counts"))
+
+
 def test_a289_honest_nothing_in_a_shard_writes_zero_count(tmp_path: Path) -> None:
     """A289: честное «изменённые файлы не дали мутантов» у доли — счёт «0 0» и выход нулём: сумма
     без файла доли не отличила бы «нечего судить» от «доля не отчиталась»."""

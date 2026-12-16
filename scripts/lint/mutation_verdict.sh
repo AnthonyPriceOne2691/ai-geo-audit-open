@@ -57,6 +57,12 @@ py_population() {
   done
   printf 'mutation: судил файлов %s из %s, мутантов %s; без мутантов %s\n' "$files" "${#mut_files[@]}" "$mutants" "$empty"
   py_mutants=$mutants   # адаптация (L284): население — для сверки с итогом
+  # адаптация (A1926): доля по весу судит свою часть, а план обязан знать все порчи файлов
+  if [[ -n "${plan:-}" ]]; then
+    py_mutants=${#run_names[@]}
+    (( mutants == plan_full )) || { printf '%s⚠ mutation: порч у изменённых файлов %s, а в плане долей %s%s\n' \
+      "$yellow" "$mutants" "$plan_full" "$reset"; return 1; }
+  fi
   (( ${#lost[@]} == 0 )) && return 0
   printf '%s⚠ mutation: изменённые файлы не просужены — мутантов, выбранных гейтом, у них нет:\n' "$yellow"
   printf '  %s\n' "${lost[@]}"
@@ -213,6 +219,9 @@ py_recheck() {
 # `shard-k-of-N.counts`, порог судит сумма (`MUTATION_SUM`).
 if [[ -n "${MUTATION_SHARD:-}" ]]; then
   py_recheck
+  # адаптация (A1927): исходы порч доли — поимённо в её план, их сверяет сумма
+  [[ -z "${plan:-}" ]] || ( cd "$REPO_ROOT/$MUT_CWD" && "$MUTMUT" results --all true 2>/dev/null ) \
+    | python3 "$REPO_ROOT/scripts/mutation_stats.py" outcomes --plan "$plan" || not_judged
   ts_counts "$killed" "$total"
   printf 'mutation: доля %s — убито %s из %s; порог судит сумма долей (MUTATION_SUM)\n' \
     "$MUTATION_SHARD" "$killed" "$total"

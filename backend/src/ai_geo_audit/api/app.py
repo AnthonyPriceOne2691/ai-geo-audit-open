@@ -29,8 +29,10 @@ from ai_geo_audit.api import (
     contract,
     forecast,
     health,
+    keys,
     reference,
     sets,
+    settings,
 )
 from ai_geo_audit.api.middleware import EntryLayer
 from ai_geo_audit.config.startup_checks import check_startup
@@ -86,6 +88,8 @@ def create_app(
     app.include_router(forecast.router)
     app.include_router(reference.router)
     app.include_router(sets.router)
+    app.include_router(settings.router)
+    app.include_router(keys.router)
     app.add_middleware(EntryLayer, visitor_for=visitor_for, open_paths=listed)
     return app
 

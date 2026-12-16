@@ -27,6 +27,8 @@ from ai_geo_audit.audits.status import change_status
 from ai_geo_audit.worker import stages, stop
 from ai_geo_audit.worker.stages import Ended, Outcome, Stage, Work
 
+pytestmark = pytest.mark.usefixtures("hang_dump")
+
 Run = Callable[[Work], Awaitable[Ended]]
 
 

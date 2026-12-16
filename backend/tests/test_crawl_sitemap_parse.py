@@ -434,18 +434,18 @@ def outcome(taken: str | None) -> Found:
     return [taken] if taken else [], {}
 
 
-#: Запись ровно в 64 КиБ — предел длины записи поиска: адрес → записи и отсеянных «длиннее 64 КиБ».
+#: Запись ровно в 64 КиБ — предел длины записи поиска: адрес → его отсев. Запись в 64 КиБ проходит
+#: предел поиска и уходит в отсев по границе адреса Ч4.1б, длиннее — «длиннее 64 КиБ».
 LONG = "https://site.example/" + "a" * (64 * 1024 - 21)
-LONG_RECORDS = {"ровно 64 КиБ": (LONG, [LONG], 0), "64 КиБ и байт": (LONG + "a", [], 1)}
+LONG_RECORDS = {"ровно 64 КиБ": (LONG, Drop.TOO_LONG), "64 КиБ и байт": (LONG + "a", Drop.LONG)}
 
 
-@pytest.mark.parametrize(
-    ("inner", "taken", "long"), list(LONG_RECORDS.values()), ids=list(LONG_RECORDS)
-)
-def test_a572_record_longer_than_64_kib_is_dropped(inner: str, taken: list[str], long: int) -> None:
-    """A572: после голого `&` — запись ровно в 64 КиБ и в 64 КиБ и байт — запись в 64 КиБ — запись,
-    длиннее — отсев «длиннее 64 КиБ»."""
-    assert found(inner) == (taken, {Drop.LONG: long} if long else {})
+@pytest.mark.parametrize(("inner", "drop"), list(LONG_RECORDS.values()), ids=list(LONG_RECORDS))
+def test_a572_record_longer_than_64_kib_is_dropped(inner: str, drop: Drop) -> None:
+    """A572: после голого `&` — запись ровно в 64 КиБ и в 64 КиБ и байт — запись в 64 КиБ проходит
+    предел поиска: отсев «2048 знаков и длиннее» (граница адреса, Ч4.1б); длиннее — отсев «длиннее
+    64 КиБ»."""
+    assert found(inner) == ([], {drop: 1})
 
 
 CDATA_MIXED = {

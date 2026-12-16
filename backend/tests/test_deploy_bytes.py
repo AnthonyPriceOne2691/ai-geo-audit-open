@@ -25,8 +25,8 @@ def ctx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
 
 def test_image_lines_keep_crlf_and_other_lines_bytewise(ctx: Any) -> None:
     """Пункт 2 приёмки третьей: файл сервера с концами строк `\r\n` — запись строк образов
-    меняет только строки BACKEND_IMAGE и WEB_IMAGE, их конец строки — прежний; прочие строки —
-    побайтно, голого `\n` нет."""
+    меняет только строки BACKEND_IMAGE, WEB_IMAGE и BROWSER_IMAGE, их конец строки — прежний;
+    прочие — побайтно, голого `\n` нет."""
     crlf = ctx.paths.env_file.read_bytes().replace(b"\n", b"\r\n")
     ctx.paths.env_file.write_bytes(crlf)
     assert up(ctx, *GOOD)[0] == 0
@@ -34,7 +34,7 @@ def test_image_lines_keep_crlf_and_other_lines_bytewise(ctx: Any) -> None:
     old, new = crlf.split(b"\r\n"), after.split(b"\r\n")
     assert len(new) == len(old)
     changed = {line.split(b"=")[0] for line, was in zip(new, old, strict=True) if line != was}
-    assert changed == {b"BACKEND_IMAGE", b"WEB_IMAGE"}
+    assert changed == {b"BACKEND_IMAGE", b"WEB_IMAGE", b"BROWSER_IMAGE"}
     assert b"\n" not in after.replace(b"\r\n", b"")
 
 

@@ -169,6 +169,17 @@
         "kind": "too-many-changes",
         "retry": true
       }
+    },
+    {
+      "id": "too-many-sets",
+      "when": "вошедший, действующих наборов 201 — GET /api/audit-form",
+      "status": 409,
+      "headers": {"content-type": "application/json"},
+      "body": {
+        "detail": "Действующих наборов больше 200 — форма их не покажет: лишние отправляет в архив Руководитель или Админ в разделе наборов",
+        "kind": "too-many-sets",
+        "retry": false
+      }
     }
   ],
   "proxy": [

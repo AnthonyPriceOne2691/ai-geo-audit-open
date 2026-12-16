@@ -2,8 +2,9 @@ name: publish
 
 # Публикация образов: та джоба, что собрала образы и прогнала на них оракул, отправляет в реестр
 # ровно их — Id отправленного равен Id проверенного, пересборки нет; затем репетиция скрипта
-# выката скачивает оба образа по дайджесту из реестра и поднимает на них стек. Метка — SHA
-# коммита, плавающих нет. Правила файла держит тест backend/tests/test_ci_publish.py.
+# выката скачивает образы по дайджесту из реестра и поднимает стек на backend и web: образ browser
+# выкату пока не нужен, он только скачивается. Метка — SHA коммита, плавающих нет. Правила файла
+# держит тест backend/tests/test_ci_publish.py.
 on:
   push:
     branches: [main]
@@ -28,6 +29,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false  # токен не остаётся в .git/config
+      # Профиль — до оракула: он собирает образ browser перед отправкой, без профиля сборки нет.
+      - name: Профиль seccomp службы browser (К6)
+        run: bash deploy/browser/seccomp.sh "$RUNNER_TEMP/seccomp-source.json"
       # Токен прогона — окружением и на вход `--password-stdin`, в аргументах его нет. Вход и
       # себе, и root: репетиция поднимает стек от root, а пакеты до решения владельца закрыты.
       - name: Вход в реестр токеном прогона
@@ -38,8 +42,9 @@ jobs:
             | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           printf '%s' "$REGISTRY_TOKEN" \
             | sudo docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-      # После зелёного итога всех шагов оракул отправляет свои образы под меткой SHA коммита,
-      # пока они живы; дайджесты — строками итога джобы и выходом шага.
+      # После зелёного итога всех шагов оракул собирает образ browser, гоняет на нём тесты Chromium,
+      # сверяет список образов и отправляет все три под меткой SHA коммита, пока они живы; дайджесты
+      # — строками итога джобы и выходом шага.
       - name: Оракул стека и публикация проверенных образов
         id: oracle
         env:
@@ -50,6 +55,7 @@ jobs:
           PUBLISHED_SHA: ${{ github.sha }}
           BACKEND_DIGEST: ${{ steps.oracle.outputs.backend_digest }}
           WEB_DIGEST: ${{ steps.oracle.outputs.web_digest }}
+          BROWSER_DIGEST: ${{ steps.oracle.outputs.browser_digest }}
         run: python3 scripts/registry_rehearsal.py
       - name: Выход из реестра
         if: always()

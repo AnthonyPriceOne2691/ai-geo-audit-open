@@ -2,7 +2,8 @@
 джобе `publish` на push в main, — образы из реестра и на них репетиция скрипта выката путём выката
 на сервер. `env-init` и файл владельца с выдуманными значениями; `up --rehearsal` с обоими
 дайджестами итога публикации — `docker pull` по метке SHA со сверкой дайджестов, канарейка — по
-правилу репетиции, в Telegram запроса нет; `verify`; проверочная строка, копия, снос базы и
+правилу репетиции, в Telegram запроса нет; образ browser выкату пока не нужен — он скачивается по
+дайджесту до первого `up` (Ч4.7а3, A1917); `verify`; проверочная строка, копия, снос базы и
 восстановление по рецепту памятки — строка та же; обрыв посреди `up` — `SIGKILL` процесса выката
 после строки копии — и повтор той же команды: метка устаревшая снята, выкат доведён, метки «идёт
 выкат» нет. Только на машине CI на push в main; от root — `sudo -n`, значения — окружением (A183);
@@ -30,6 +31,7 @@ from stack_oracle_compose import StepError, web_address
 from stack_oracle_deploy import load_core
 from stack_oracle_docker import Docker
 from stack_oracle_observe import READ_ROW, ROW, UP_DONE, database, plant, restore
+from stack_oracle_publish import ROLES as PUBLISHED
 from stack_oracle_publish import place_refusal
 from stack_oracle_up import CLONE, FIRST, NAMES, UP_LIMIT, deploy, files, git, green, ran, teardown
 
@@ -45,12 +47,14 @@ NO_UP = "выката нет"
 POLL, SETTLE = 0.5, 600
 
 
-def published(core: ModuleType, env: Mapping[str, str]) -> tuple[str, tuple[str, str]]:
-    """SHA и дайджесты публикации — из окружения шага: SHA — тот, на котором стоит клон."""
+def published(core: ModuleType, env: Mapping[str, str]) -> tuple[str, tuple[str, ...]]:
+    """SHA и дайджесты публикации, по порядку её образов, — из окружения шага: SHA — тот, на
+    котором стоит клон."""
     sha = env.get("PUBLISHED_SHA", "")
-    digests = (env.get("BACKEND_DIGEST", ""), env.get("WEB_DIGEST", ""))
+    names = [f"{role.upper()}_DIGEST" for role in PUBLISHED]
+    digests = tuple(env.get(name, "") for name in names)
     problems = [] if core.SHA_RE.fullmatch(sha) else ["PUBLISHED_SHA — не 40 знаков hex"]
-    for name, digest in zip(("BACKEND_DIGEST", "WEB_DIGEST"), digests, strict=True):
+    for name, digest in zip(names, digests, strict=True):
         if not core.DIGEST_RE.fullmatch(digest):
             problems.append(f"{name} — не sha256:<64 знака hex>: публикации не было")
     if not problems and git("rev-parse", "HEAD") != sha:
@@ -60,15 +64,24 @@ def published(core: ModuleType, env: Mapping[str, str]) -> tuple[str, tuple[str,
     return sha, digests
 
 
-def references(core: ModuleType, digests: tuple[str, str]) -> dict[str, str]:
-    """Ссылки по дайджесту: путь — ядром выката от `origin` клона, как у `up` на сервере."""
+def references(core: ModuleType, digests: tuple[str, ...]) -> tuple[dict[str, str], str]:
+    """Ссылки по дайджесту: образы выката — по именам строк файла сервера, и образ browser отдельно;
+    путь — ядром выката от `origin` клона, как у `up` на сервере."""
     try:
-        paths = core.image_paths(git("remote", "get-url", "origin"))
+        paths = core.image_paths(git("remote", "get-url", "origin"), PUBLISHED)
     except core.RefusedError as refused:
         raise StepError(f"адрес origin клона: {refused}") from None
-    return {
-        name: f"{path}@{digest}" for name, path, digest in zip(ROLES, paths, digests, strict=True)
-    }
+    *ours, browser = [f"{path}@{digest}" for path, digest in zip(paths, digests, strict=True)]
+    return dict(zip(ROLES, ours, strict=True)), browser
+
+
+def in_registry(run: Run, ref: str) -> None:
+    """A1917: образ browser скачивается из реестра по дайджесту — публикация третьего образа
+    состоялась; не скачался — красное до корней и первого `up`."""
+    try:
+        run.docker("pull", ref, limit="push")
+    except StepError as failure:
+        raise StepError(f"образ browser: {failure}") from None
 
 
 def serve(place: Path) -> tuple[subprocess.Popen[bytes], int]:
@@ -228,12 +241,13 @@ def broken_up(run: Run, args: tuple[str, ...], said: list[str]) -> str:
     return f"процесс снят после копии, метка устаревшая; повтор — метка снята, {UP_DONE}"
 
 
-def rehearse(run: Run, core: ModuleType, sha: str, digests: tuple[str, str]) -> str:
-    """Корни, `env-init`, файл владельца, пять `up` по реестру — с восстановлением и обрывом, поиск
-    значений; уборка — стек, тома, корни, заглушка чужого стека и образы — и на красном."""
-    refs = references(core, digests)
+def rehearse(run: Run, core: ModuleType, sha: str, digests: tuple[str, ...]) -> str:
+    """Образ browser из реестра, корни, `env-init`, файл владельца, пять `up` по реестру — с
+    восстановлением и обрывом, поиск значений; уборка — стек, тома, корни, заглушка чужого стека и
+    образы — и на красном."""
+    refs, browser = references(core, digests)
     labels = [ref.partition("@")[0] + f":{sha}" for ref in refs.values()]
-    run.docker.images.extend([*refs.values(), *labels])  # уборка — и скачанного `up`
+    run.docker.images.extend([*refs.values(), browser, *labels])  # уборка — и скачанного `up`
     args = ("--rehearsal", sha, "--backend-digest", digests[0], "--web-digest", digests[1])
     port, subnet = free_slot(run, "registry")
     start = set(run.docker("volume", "ls", "-q", limit="docker").split())
@@ -241,6 +255,7 @@ def rehearse(run: Run, core: ModuleType, sha: str, digests: tuple[str, str]) -> 
     with tempfile.TemporaryDirectory() as place:
         server, neighbor = serve(Path(place))
         try:
+            in_registry(run, browser)
             must(sudo(HELPER, "roots", env={"NB_DECLARED_PORT": str(neighbor)}), "корни сервера")
             must(sudo(DEPLOY, "env-init"), "env-init")
             values = OWNER | {"WEB_PORT": str(port), "FRONT_SUBNET": subnet}
@@ -267,7 +282,8 @@ def rehearse(run: Run, core: ModuleType, sha: str, digests: tuple[str, str]) -> 
             if left:
                 raise StepError(f"{red}уборка: не снято — {', '.join(left)}")
     return (
-        f"первый up — копии нет, {PULLED}, контейнеры на них, канарейка — пропуск, verify — ок; "
+        f"образ browser — скачан по дайджесту; первый up — копии нет, {PULLED}, контейнеры на них, "
+        "канарейка — пропуск, verify — ок; "
         f"второй — копия, строка «выкат» по дайджестам; восстановление — {restored}; обрыв — "
         f"{broken}; значений в выводе — 0"
     )

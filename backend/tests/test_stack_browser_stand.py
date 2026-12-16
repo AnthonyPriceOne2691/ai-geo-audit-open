@@ -31,7 +31,7 @@ from types import ModuleType
 from typing import Any
 
 import pytest
-from sandbox_flags import SANDBOX_OFF
+from sandbox_flags import turned_off
 
 from ai_geo_audit.ops import stack_browser
 from ai_geo_audit.render import client
@@ -244,6 +244,15 @@ def inspect(key: str) -> dict[str, Any]:
 def found(key: str) -> bool:
     """Контейнер по Id ещё находится — и остановленный."""
     return docker("inspect", "--type", "container", key).returncode == 0
+
+
+def stand_file(path: Path) -> bytes:
+    """Файл каталога стенда: каталог закрыт всем, кроме root, — читаем его правами."""
+    done = subprocess.run(
+        ["sudo", "-n", "cat", str(path)], capture_output=True, timeout=CALL_LIMIT, check=False
+    )
+    assert done.returncode == 0, f"{path}: {done.stderr.decode('utf-8', 'replace')[-200:]}"
+    return done.stdout
 
 
 def run_in(key: str, script: str, *args: str) -> dict[str, Any]:
@@ -472,7 +481,7 @@ def test_a1439_the_sandbox_is_on_under_the_built_profile(
             assert held.stdin is not None
             held.stdin.close()
             held.wait(CALL_LIMIT)
-    assert not [args for _pid, args in processes if any(flag in args for flag in SANDBOX_OFF)]
+    assert not [args for _pid, args in processes if turned_off(args)]
     renderers = [pid for pid, args in processes if "--type=renderer" in args]
     browsers = [pid for pid, args in processes if "chrom" in args and "--type=" not in args]
     assert renderers and len(browsers) == 1
@@ -493,7 +502,7 @@ def test_a1439_the_built_profile_is_attached_to_the_service(
     item = inspect(generation.new[0])
     opts = [o for o in item["HostConfig"].get("SecurityOpt") or [] if o.startswith("seccomp=")]
     assert len(opts) == 1
-    raw = Path(item["Config"]["Labels"][WORKDIR_LABEL], stack_browser.SECCOMP_PATH).read_bytes()
+    raw = stand_file(Path(item["Config"]["Labels"][WORKDIR_LABEL], stack_browser.SECCOMP_PATH))
     assert hashlib.sha256(raw).hexdigest() == seccomp_tool().BUILT_SHA256
     assert json.loads(opts[0].removeprefix("seccomp=")) == json.loads(raw)
     answer = run_in(generation.new[0], ATTACHED)

@@ -17,7 +17,6 @@ import envguard
 import pytest
 import redistools
 import yaml
-from test_oracle_jobs import SOFT_EXIT
 
 ROOT = envguard.ROOT
 QUALITY = ROOT / ".github" / "workflows" / "quality.yml"
@@ -56,13 +55,13 @@ SHARD_RUN = """\
 out=../reports/tests/shards
 mkdir -p "$out"
 python3 ../scripts/tests_shards.py files "$SHARD/5" --args ../reports/tests/files.args
-uv run --no-sync pytest -m "not chromium" --cov --cov-report= \\
+uv run --no-sync pytest -m "not chromium and not stand" --cov --cov-report= \\
   --tests-report="$out/report-$SHARD.json" @../reports/tests/files.args
 mv .coverage "$out/coverage-$SHARD"
 git rev-parse HEAD > "$out/head-$SHARD"
 """
 SUM_RUN = f"""\
-uv run --no-sync pytest -m "not chromium" --collect-only -q \\
+uv run --no-sync pytest -m "not chromium and not stand" --collect-only -q \\
   --tests-report=../reports/tests/full.json
 python3 ../scripts/tests_shards.py sum --full ../reports/tests/full.json \\
   --shards ../reports/tests/shards --count 5 --result "$RESULT" --head "$(git rev-parse HEAD)"
@@ -78,11 +77,24 @@ RUN_KEYS = {"name", "working-directory", "env", "run"}
 
 
 #: Тесты `chromium` (Ч4.7а1): набор их снимает, эти шаги джобы `tests` — единственное их место.
-CHROMIUM_STEPS = [
-    "Профиль seccomp службы browser (К6)",
-    "Образ службы browser и образ тестов chromium",
-    "Тесты chromium (A1434, A1435)",
-]
+#: Тело каждого — целиком: с `--collect-only`, `-k` или «| cat» шаг зелёный, а тесты не шли.
+CHROMIUM_RUNS = {
+    "Профиль seccomp службы browser (К6)": (
+        'bash deploy/browser/seccomp.sh "$RUNNER_TEMP/seccomp-source.json"'
+    ),
+    "Образ службы browser и образ тестов chromium": """\
+docker build -t ai-geo-audit-browser:ci -f deploy/browser/Dockerfile .
+docker build -t ai-geo-audit-browser-test:ci --build-arg BROWSER_IMAGE=ai-geo-audit-browser:ci \\
+  -f backend/tests/browser/Dockerfile .
+""",
+    "Тесты chromium (A1434, A1435)": """\
+docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \\
+  --security-opt seccomp=deploy/browser/seccomp.json --read-only \\
+  --tmpfs /tmp:rw,size=512m --shm-size 512m --pids-limit 512 --init \\
+  ai-geo-audit-browser-test:ci python -m pytest -p no:cacheprovider --noconftest \\
+  -p run_summary -m chromium tests/test_render_service.py
+""",
+}
 
 
 def own_shell(workflow: dict[Any, Any], job: dict[str, Any]) -> bool:
@@ -155,17 +167,19 @@ def suite_sum_problems(workflow: dict[Any, Any]) -> list[str]:
 
 
 def chromium_problems(workflow: dict[Any, Any]) -> list[str]:
-    """Шаги chromium — в `tests`, после суммы долей, по одному и по порядку; ни один не глотает
-    красное. Команду с `-m chromium` держит `test_ci_marks.py`."""
+    """Шаги chromium — в `tests`, после суммы долей, по одному и по порядку; тело каждого — целиком,
+    и ни один не глотает красное. Файлы с меткой `chromium` сверяет `test_ci_marks.py`."""
     job = workflow.get("jobs", {}).get("tests", {})
     names = [str(s.get("name", "")) for s in job.get("steps", [])]
-    order, wanted = [n for n in names if n in (SUM_STEP, *CHROMIUM_STEPS)], CHROMIUM_STEPS
+    order, wanted = [n for n in names if n in (SUM_STEP, *CHROMIUM_RUNS)], [*CHROMIUM_RUNS]
     problems = [f"chromium: нет шага «{name}»" for name in wanted if name not in names]
     if not problems and order != [SUM_STEP, *wanted]:
         problems.append(f"chromium: шаги не после суммы долей — {order}")
     for found in (step(job, name) for name in wanted if name in names):
-        if set(found) != {"name", "run"} or SOFT_EXIT.search(str(found.get("run"))):
+        if set(found) != {"name", "run"}:
             problems.append(f"chromium: шаг «{found['name']}» глотает красное — {sorted(found)}")
+        if found.get("run") != CHROMIUM_RUNS[found["name"]]:
+            problems.append(f"chromium: тело шага «{found['name']}» не целиком")
     return problems
 
 
@@ -578,7 +592,37 @@ COPIES = [
         "chromium-or-true",
         r"-m chromium tests/test_render_service\.py",
         "-m chromium tests/test_render_service.py || true",
-        "chromium: шаг «Тесты chromium (A1434, A1435)» глотает красное",
+        "chromium: тело шага «Тесты chromium (A1434, A1435)» не целиком",
+    ),
+    (
+        "chromium-collect-only",
+        r"-m chromium tests/test_render_service\.py",
+        "-m chromium --collect-only tests/test_render_service.py",
+        "chromium: тело шага «Тесты chromium (A1434, A1435)» не целиком",
+    ),
+    (
+        "chromium-one-test",
+        r"-m chromium tests/test_render_service\.py",
+        "-m chromium -k a1434 tests/test_render_service.py",
+        "chromium: тело шага «Тесты chromium (A1434, A1435)» не целиком",
+    ),
+    (
+        "chromium-pipe",
+        r"-m chromium tests/test_render_service\.py",
+        "-m chromium tests/test_render_service.py | cat",
+        "chromium: тело шага «Тесты chromium (A1434, A1435)» не целиком",
+    ),
+    (
+        "chromium-with-network",
+        r"docker run --rm --network none --cap-drop ALL",
+        "docker run --rm --cap-drop ALL",
+        "chromium: тело шага «Тесты chromium (A1434, A1435)» не целиком",
+    ),
+    (
+        "chromium-image-of-another-base",
+        r" --build-arg BROWSER_IMAGE=ai-geo-audit-browser:ci",
+        "",
+        "chromium: тело шага «Образ службы browser и образ тестов chromium» не целиком",
     ),
     (
         "chromium-may-fail",
@@ -588,13 +632,13 @@ COPIES = [
     ),
     (
         "chromium-in-the-shard",
-        r'pytest -m "not chromium" --cov --cov-report=',
+        r'pytest -m "not chromium and not stand" --cov --cov-report=',
         "pytest --cov --cov-report=",
         "команда доли",
     ),
     (
         "chromium-in-the-full-list",
-        r'pytest -m "not chromium" --collect-only',
+        r'pytest -m "not chromium and not stand" --collect-only',
         "pytest --collect-only",
         "команда суммы",
     ),

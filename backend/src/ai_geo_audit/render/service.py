@@ -33,12 +33,24 @@ from ai_geo_audit.render.config import KEY_ENV, SettingsError, read
 from ai_geo_audit.render.link import Link
 from ai_geo_audit.render.peer import peer_uid
 
-__all__ = ["FOREIGN_PEER", "KEY_ENV", "Browser", "fitted", "main", "peer_uid", "serve"]
+__all__ = [
+    "FOREIGN_PEER",
+    "HEALTH_PROBE",
+    "KEY_ENV",
+    "Browser",
+    "fitted",
+    "main",
+    "peer_uid",
+    "serve",
+]
 
 log = logging.getLogger("ai_geo_audit.render.service")
 
 #: Строки журнала службы: соединение не от worker; вход и сессия.
 FOREIGN_PEER: Final = "соединение не от worker: UID пира не тот, обрыв до первого кадра"
+#: Проба здоровья compose — из контейнера службы, её же UID: обрыв до первого кадра строкой отладки,
+#: не предупреждением — иначе предупреждение шло бы каждые пять секунд (мелочь 2 r4).
+HEALTH_PROBE: Final = "проба здоровья: соединение от UID службы, обрыв до первого кадра"
 ENTRY_BROKEN: Final = "вход оборван"
 SESSION_OPENED: Final = "сессия открыта"
 SESSION_BROKEN: Final = "сессия оборвана"
@@ -79,13 +91,19 @@ def fitted(result: protocol.Result, frame: int) -> protocol.Result:
 
 
 class _Service:
-    """Состояние процесса службы: ключ, UID worker, пределы, запуск браузера; сессия — одна."""
+    """Состояние процесса службы: ключ, UID worker и свой, пределы, запуск браузера; сессия —
+    одна."""
 
     def __init__(
-        self, *, key: bytes, worker_uid: int, limits: protocol.Limits, launch: Launch
+        self,
+        *,
+        key: bytes,
+        uids: tuple[int, int],
+        limits: protocol.Limits,
+        launch: Launch,
     ) -> None:
         self._key = key
-        self._worker_uid = worker_uid
+        self._worker_uid, self._own_uid = uids
         self._limits = limits
         self._launch = launch
         self._spent = False
@@ -113,16 +131,20 @@ class _Service:
             raise _SessionOverError
 
     def _from_worker(self, conn: socket.socket) -> bool:
-        """UID пира — UID worker; иначе строка журнала и обрыв до первого кадра."""
+        """UID пира — UID worker; UID самой службы — проба здоровья: строка отладки; иной —
+        предупреждение. Не worker — обрыв до первого кадра."""
         try:
             uid = peer_uid(conn)
         except OSError as error:
             log.warning(FOREIGN_PEER, extra={"reason": str(error)})
             return False
-        if uid != self._worker_uid:
+        if uid == self._worker_uid:
+            return True
+        if uid == self._own_uid:
+            log.debug(HEALTH_PROBE)
+        else:
             log.warning(FOREIGN_PEER, extra={"peer_uid": uid})
-            return False
-        return True
+        return False
 
     async def _entered(self, link: Link) -> bool:
         """Вход и «сессия»; нарушение до сессии — строка журнала, сессия не потрачена."""
@@ -222,11 +244,14 @@ async def serve(
     worker_uid: int,
     limits: protocol.Limits,
     launch: Launch = chromium,
+    own_uid: int | None = None,
 ) -> None:
-    """Служба на сокете `path` до конца единственной сессии или обрыва; затем сокет снят."""
+    """Служба на сокете `path` до конца единственной сессии или обрыва; затем сокет снят.
+    `own_uid` — UID пробы здоровья, `None` — UID процесса службы."""
     where = os.fspath(path)
     listener = _listening(where)
-    service = _Service(key=key, worker_uid=worker_uid, limits=limits, launch=launch)
+    uids = (worker_uid, os.getuid() if own_uid is None else own_uid)
+    service = _Service(key=key, uids=uids, limits=limits, launch=launch)
     try:
         async with asyncio.TaskGroup() as group:
             group.create_task(service.accept(listener, group))

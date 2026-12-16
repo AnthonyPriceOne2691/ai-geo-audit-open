@@ -25,8 +25,10 @@ from dataclasses import dataclass
 
 import pytest
 from hang_guard import WATCH, no_hang
+from pydantic import ValidationError
 
 from ai_geo_audit import config
+from ai_geo_audit.render import config as render_config
 from ai_geo_audit.render import protocol
 
 #: Пределы теста: тело первого кадра — до 256 байт, прочих — до 4 КиБ, сообщений на отрисовку — 8.
@@ -40,6 +42,12 @@ LIMIT_KEYS = {
     "RENDER_FIRST_FRAME_MAX_BYTES": 384,
     "RENDER_FRAME_MAX_BYTES": 70_001,
     "RENDER_MESSAGES_MAX": 13,
+}
+#: Поле настроек worker по ключу предела.
+LIMIT_FIELDS = {
+    "RENDER_FIRST_FRAME_MAX_BYTES": "first_frame_max_bytes",
+    "RENDER_FRAME_MAX_BYTES": "frame_max_bytes",
+    "RENDER_MESSAGES_MAX": "messages_max",
 }
 
 
@@ -557,3 +565,24 @@ def test_a_frame_is_compact_json_in_utf_8_after_its_length() -> None:
     head, dom, screen = bodies(protocol.encode(whole))
     assert head == b'{"type":"result","outcome":"rendered","reason":null,"marks":[]}'
     assert (dom, screen) == (whole.dom, whole.screen)
+
+
+#: Записи ключа предела: годные и негодные у службы (`render.config`) — знак, `_`, пробелы по краям,
+#: не ASCII-цифры, дробь, степень, ноль.
+WRITTEN = ["1", "384", "0012", "+5", "-1", "0", "5_000", " 5", "5 ", "٥", "５", "5.0", "1e3"]
+
+
+@pytest.mark.parametrize("raw", WRITTEN)
+@pytest.mark.parametrize("key", sorted(LIMIT_KEYS))
+def test_worker_and_service_take_the_same_limit_strings(
+    monkeypatch: pytest.MonkeyPatch, key: str, raw: str
+) -> None:
+    """Мелочь 3 r4: запись ключа предела worker берёт тогда и только тогда, когда её берёт служба:
+    одна строка `.env` не роняет старт службы при живом worker и наоборот; значение — то же."""
+    service_takes = render_config.limit_problem(raw) is None
+    monkeypatch.setenv(key, raw)
+    try:
+        taken = getattr(config.RenderSettings(), LIMIT_FIELDS[key])
+    except ValidationError:
+        taken = None
+    assert (taken is not None, taken) == (service_takes, int(raw) if service_takes else None)

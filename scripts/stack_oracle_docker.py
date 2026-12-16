@@ -15,6 +15,7 @@ from stack_oracle_compose import StepError
 
 #: Пределы команд, секунды: зависший шаг называется своим пределом, а не висит.
 LIMITS = {"docker": 30, "build": 1200, "run": 120, "export": 300, "up": 300, "push": 600}
+LIMITS["chromium"] = 300  # тесты Chromium на образе browser перед публикацией (A1913)
 
 
 @dataclass

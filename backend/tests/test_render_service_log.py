@@ -316,7 +316,8 @@ async def test_a_connection_accepted_after_the_session_is_closed(sock: Path) -> 
     """Соединение, принятое между концом сессии и снятием приёма, закрыто сразу, а не брошено
     открытым: worker видит конец потока, приём кончается."""
     key = secrets.token_bytes(16)
-    state = service._Service(key=key, worker_uid=UID, limits=LIMITS, launch=FakeBrowser().launch)
+    uids = (UID, UID)  # worker и сама служба
+    state = service._Service(key=key, uids=uids, limits=LIMITS, launch=FakeBrowser().launch)
     ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     ours.setblocking(False)
     with theirs:

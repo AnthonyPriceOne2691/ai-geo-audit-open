@@ -1,7 +1,10 @@
 """Публикация из прогона оракула (6в-5; A180, первая и вторая строки) без Docker и сети: после
 зелёного итога шагов, пока образы прогона живы, метки `<путь>:<SHA>` уходят в реестр; Id
 сверяется до и после push, дайджест — из ответа реестра строкой итога джобы и выходом шага.
-Красный шаг, не push в main, не машина CI — push нет. Модули `scripts/` лежат вне пакета."""
+Красный шаг, не push в main, не машина CI — push нет. Образов три (Ч4.7а3): список сверяется
+целиком до первой отправки, сбой реестра повторяется с пределом (A1914–A1916, A1919). Образ
+browser и его тесты — подставные, их судит `test_stack_oracle_browser.py`. Модули `scripts/` лежат
+вне пакета."""
 
 from __future__ import annotations
 
@@ -21,8 +24,13 @@ compose_mod = importlib.import_module("stack_oracle_compose")
 
 SHA = "c" * 40
 ORIGIN = "https://github.com/Owner-X/Repo-Y"
-PATHS = ("ghcr.io/owner-x/repo-y-backend", "ghcr.io/owner-x/repo-y-web")
-DIGESTS = {PATHS[0]: "sha256:" + "1" * 64, PATHS[1]: "sha256:" + "2" * 64}
+ROLES = ("backend", "web", "browser")
+PATHS = tuple(f"ghcr.io/owner-x/repo-y-{role}" for role in ROLES)
+SOURCES = tuple(f"oracle-x-{role}:oracle" for role in ROLES)
+LABELS = tuple(f"{path}:{SHA}" for path in PATHS)
+DIGESTS = {path: "sha256:" + str(n) * 64 for n, path in enumerate(PATHS, 1)}
+#: Хвост красного отправки: что ушло до сбоя; дайджестов в итоге нет (A1916).
+SENT = "; до сбоя отправлено: {}; дайджесты не объявлены"
 INVENTED = "invented-secret-1234567890"
 #: Окружение джобы публикации: машина CI, push в main, SHA события.
 CI = {
@@ -39,12 +47,14 @@ class Registry:
     реестра в `RepoDigests`; вызовы — в запись; маска — выдуманный секрет."""
 
     def __init__(self) -> None:
-        self.ids = {"oracle-x-backend:oracle": "sha256:aaa", "oracle-x-web:oracle": "sha256:bbb"}
+        self.ids = {source: f"sha256:{n}{n}{n}" for n, source in enumerate(SOURCES)}
         self.calls: list[tuple[str, ...]] = []
         self.images: list[str] = []
         self.mask = [INVENTED]
         self.pushed: set[str] = set()
         self.fail_push = ""
+        #: Сбоев push по меткам: столько первых попыток метки откажут, дальше — приняты.
+        self.fails: dict[str, int] = {}
         self.id_after: dict[str, str] = {}
         self.no_digest = False
 
@@ -59,11 +69,16 @@ class Registry:
         if args[0] == "push":
             if self.fail_push:
                 raise compose_mod.StepError(self.fail_push)
+            if self.fails.get(args[1], 0):
+                self.fails[args[1]] -= 1
+                raise compose_mod.StepError("docker push — код 1: unknown blob")
             self.pushed.add(args[1])
             self.ids[args[1]] = self.id_after.get(args[1], self.ids[args[1]])
             return ""
         name, fmt = args[-1], args[3]
         if fmt == "{{.Id}}":
+            if name not in self.ids:
+                raise compose_mod.StepError(f"docker image — код 1: No such image: {name}")
             return self.ids[name] + "\n"
         path = name.rsplit(":", 1)[0]
         found = [f"{path}@{DIGESTS[path]}"] if name in self.pushed and not self.no_digest else []
@@ -83,40 +98,54 @@ def job(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
     monkeypatch.setattr(publish, "load_core", lambda _run: tool)
     said: list[str] = []
     monkeypatch.setattr(publish, "say", said.append)
+    pauses: list[float] = []
+    monkeypatch.setattr(publish, "sleep", pauses.append)
+    monkeypatch.setattr(publish, "checked_browser", lambda _run: SOURCES[2])
     docker = Registry()
     run = SimpleNamespace(docker=docker, image="oracle-x-backend:oracle", name="oracle-x")
-    return SimpleNamespace(run=run, docker=docker, said=said, summary=summary, output=output)
+    files = SimpleNamespace(summary=summary, output=output)
+    return SimpleNamespace(run=run, docker=docker, said=said, pauses=pauses, **vars(files))
 
 
-def test_a180_green_run_pushes_exactly_the_checked_images(job: SimpleNamespace) -> None:
-    """A180: после зелёного итога — у каждого образа прогона Id до, метка `<путь>:<SHA>`, push,
-    Id после равен Id до, дайджест из ответа реестра; сборки нет; метки — в уборку прогона."""
+def pushes(job: SimpleNamespace) -> list[str]:
+    """Метки попыток push по порядку."""
+    return [call[1] for call in job.docker.calls if call[0] == "push"]
+
+
+def changes(job: SimpleNamespace) -> list[tuple[str, ...]]:
+    """Вызовы docker вне чтения Id: у отказа до первой отправки их нет."""
+    return [c for c in job.docker.calls if c[:3] != ("image", "inspect", "--format")]
+
+
+def test_a180_a1915_green_run_pushes_exactly_the_checked_images(job: SimpleNamespace) -> None:
+    """A180, A1915: после зелёного итога Id всех трёх образов прочитаны до первой отправки, затем у
+    каждого — метка `<путь>:<SHA>`, push, Id после равен Id до, дайджест из ответа реестра; сборки
+    нет; метки — в уборку прогона."""
     assert publish.publish(job.run, 0) == 0
-    for source, path in zip(("oracle-x-backend:oracle", "oracle-x-web:oracle"), PATHS, strict=True):
-        label = f"{path}:{SHA}"
-        at = job.docker.calls.index(("image", "inspect", "--format", "{{.Id}}", source))
-        assert job.docker.calls[at + 1 : at + 5] == [
+    ids = [("image", "inspect", "--format", "{{.Id}}", source) for source in SOURCES]
+    sent = [
+        call
+        for source, label in zip(SOURCES, LABELS, strict=True)
+        for call in (
             ("image", "tag", source, label),
             ("push", label),
             ("image", "inspect", "--format", "{{.Id}}", label),
             ("image", "inspect", "--format", "{{json .RepoDigests}}", label),
-        ]
-    assert not [c for c in job.docker.calls if "build" in c]
-    assert job.docker.images == [f"{path}:{SHA}" for path in PATHS]
-
-
-def test_a180_digests_go_to_job_summary_and_step_output(job: SimpleNamespace) -> None:
-    """A180, вторая строка: дайджест каждого образа — строкой итога джобы `<путь>@<дайджест>` и
-    выходом шага для репетиции по реестру; в журнале оракула — те же строки."""
-    publish.publish(job.run, 0)
-    lines = [
-        f"{role}: {path}@{DIGESTS[path]}"
-        for role, path in zip(("backend", "web"), PATHS, strict=True)
+        )
     ]
+    assert job.docker.calls == ids + sent
+    assert (job.docker.images, job.pauses) == (list(LABELS), [])
+
+
+def test_a180_a1915_digests_go_to_job_summary_and_step_output(job: SimpleNamespace) -> None:
+    """A180, вторая строка; A1915: дайджест каждого образа — строкой итога джобы `<путь>@<дайджест>`
+    и выходом шага для репетиции по реестру; в журнале оракула — те же строки."""
+    publish.publish(job.run, 0)
+    lines = [f"{role}: {path}@{DIGESTS[path]}" for role, path in zip(ROLES, PATHS, strict=True)]
     summary = job.summary.read_text(encoding="utf-8")
     assert f"публикация {SHA}" in summary and all(f"`{line}`" in summary for line in lines)
-    assert job.output.read_text(encoding="utf-8") == (
-        f"backend_digest={DIGESTS[PATHS[0]]}\nweb_digest={DIGESTS[PATHS[1]]}\n"
+    assert job.output.read_text(encoding="utf-8") == "".join(
+        f"{role}_digest={DIGESTS[path]}\n" for role, path in zip(ROLES, PATHS, strict=True)
     )
     assert job.said == [f"публикация — ок: {line}" for line in lines]
 
@@ -160,10 +189,9 @@ def test_a180_other_id_after_push_is_red(job: SimpleNamespace) -> None:
     """A180: Id отправленного не равен Id проверенного — красное с меткой, дальше не идём."""
     job.docker.id_after[f"{PATHS[0]}:{SHA}"] = "sha256:other"
     assert publish.publish(job.run, 0) == 1
-    assert job.said == [
-        f"публикация — КРАСНОЕ: {PATHS[0]}:{SHA}: Id после push — не Id проверенного"
-    ]
-    assert ("push", f"{PATHS[1]}:{SHA}") not in job.docker.calls
+    why = f"{LABELS[0]}: Id после push — не Id проверенного"
+    assert job.said == [f"публикация — КРАСНОЕ: {why}{SENT.format('ничего')}"]
+    assert pushes(job) == [LABELS[0]]
 
 
 def test_a180_sha_of_copy_must_be_the_event_sha(
@@ -180,14 +208,104 @@ def test_a180_no_registry_digest_is_red(job: SimpleNamespace) -> None:
     """Дайджеста реестра у метки нет — красное: строки итога без дайджеста не бывает."""
     job.docker.no_digest = True
     assert publish.publish(job.run, 0) == 1
-    assert job.said == [f"публикация — КРАСНОЕ: {PATHS[0]}:{SHA}: дайджеста реестра нет"]
+    why = f"{LABELS[0]}: дайджеста реестра нет"
+    assert job.said == [f"публикация — КРАСНОЕ: {why}{SENT.format('ничего')}"]
 
 
-def test_a180_push_failure_is_red_and_masked(job: SimpleNamespace) -> None:
-    """Отказ push — красное причиной docker под маской выдуманных секретов прогона."""
+def test_a180_a1916_push_failure_is_red_and_masked(job: SimpleNamespace) -> None:
+    """A180, A1916: реестр отказывает всегда — три попытки с паузой, красное причиной docker под
+    маской выдуманных секретов прогона; до второго образа не дошли, дайджестов нет."""
     job.docker.fail_push = f"docker push — код 1: denied {INVENTED}"
     assert publish.publish(job.run, 0) == 1
-    assert job.said == ["публикация — КРАСНОЕ: docker push — код 1: denied ***"]
+    why = f"{LABELS[0]}: docker push — код 1: denied ***; попыток 3"
+    again = f"публикация: {LABELS[0]} — попытка {{}} из 3 не удалась, повтор через 10 с"
+    red = f"публикация — КРАСНОЕ: {why}{SENT.format('ничего')}"
+    assert job.said == [again.format(1), again.format(2), red]
+    assert (pushes(job), job.pauses) == ([LABELS[0]] * 3, [10.0, 10.0])
+    assert not job.summary.exists() and not job.output.exists()
+
+
+def test_a1916_one_failed_push_is_repeated_and_the_run_is_green(job: SimpleNamespace) -> None:
+    """A1916: реестр отказал один раз — повтор той же метки, дальше как обычно, итог зелёный."""
+    job.docker.fails = {LABELS[1]: 1}
+    assert publish.publish(job.run, 0) == 0
+    assert (pushes(job), job.pauses) == ([LABELS[0], LABELS[1], LABELS[1], LABELS[2]], [10.0])
+    assert len(job.output.read_text(encoding="utf-8").splitlines()) == len(ROLES)
+
+
+def test_a1916_red_on_the_last_image_names_the_sent_ones(job: SimpleNamespace) -> None:
+    """A1916: третий образ не ушёл — красное называет ушедшие до него; ни строки итога джобы, ни
+    выхода шага нет ни у одного: выкатить половину нечем."""
+    job.docker.fails = {LABELS[2]: 3}
+    assert publish.publish(job.run, 0) == 1
+    why = f"{LABELS[2]}: docker push — код 1: unknown blob; попыток 3"
+    assert job.said[-1] == f"публикация — КРАСНОЕ: {why}{SENT.format('backend, web')}"
+    assert not job.summary.exists() and not job.output.exists()
+
+
+def test_a1914_role_of_the_deploy_without_an_image_is_red_before_any_push(
+    job: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A1914: выкат ждёт образ, которого в списке публикации нет, — отказ с его именем: ни метки,
+    ни push."""
+    core = SimpleNamespace(IMAGES=(*tool.IMAGES, "EXTRA_IMAGE"), image_paths=tool.image_paths)
+    monkeypatch.setattr(publish, "load_core", lambda _run: core)
+    assert publish.publish(job.run, 0) == 1
+    why = "выкат ждёт образ extra, в списке публикации его нет"
+    assert job.said == [f"публикация — КРАСНОЕ: список образов: {why}; ничего не отправлено"]
+    assert changes(job) == []
+
+
+@pytest.mark.parametrize(
+    "paths",
+    [PATHS[:2], (*PATHS, "ghcr.io/owner-x/repo-y-extra"), (PATHS[0], PATHS[0], PATHS[2])],
+    ids=["меньше", "больше", "повтор"],
+)
+def test_a1914_paths_not_one_per_image_are_red_before_any_push(
+    job: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, paths: tuple[str, ...]
+) -> None:
+    """A1914: путей ядра не по одному на образ — отказ: ни метки, ни push. Прежний код в этом
+    случае отправлял первые образы и падал на лишнем."""
+    core = SimpleNamespace(IMAGES=tool.IMAGES, image_paths=lambda _url, _roles: paths)
+    monkeypatch.setattr(publish, "load_core", lambda _run: core)
+    assert publish.publish(job.run, 0) == 1
+    why = "пути не по одному на образ backend, web, browser"
+    assert job.said == [f"публикация — КРАСНОЕ: список образов: {why}; ничего не отправлено"]
+    assert changes(job) == []
+
+
+@pytest.mark.parametrize("at", range(len(ROLES)), ids=ROLES)
+def test_a1914_image_not_on_the_machine_is_red_before_any_push(
+    job: SimpleNamespace, at: int
+) -> None:
+    """A1914: образа прогона на машине нет — отказ с его именем, и прочие не отправлены."""
+    del job.docker.ids[SOURCES[at]]
+    assert publish.publish(job.run, 0) == 1
+    why = f"образ {ROLES[at]}: docker image — код 1: No such image: {SOURCES[at]}"
+    assert job.said == [f"публикация — КРАСНОЕ: список образов: {why}; ничего не отправлено"]
+    assert changes(job) == []
+
+
+def test_a1913_red_browser_image_means_no_push(
+    job: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A1913: образ browser не собрался или его тесты красные — docker публикации не зовётся."""
+
+    def red(_run: object) -> str:
+        raise compose_mod.StepError("образ browser: тесты Chromium красные")
+
+    monkeypatch.setattr(publish, "checked_browser", red)
+    assert publish.publish(job.run, 0) == 1
+    assert job.said == ["публикация — КРАСНОЕ: образ browser: тесты Chromium красные"]
+    assert job.docker.calls == []
+
+
+def test_a1919_every_image_of_the_deploy_is_in_the_publication_list() -> None:
+    """A1919: список образов выката (`IMAGES` в `deploy.py`) целиком есть в списке публикации —
+    образ выката без публикации красит запрос на слияние, а не джобу на main после него."""
+    needed = [name.removesuffix("_IMAGE").lower() for name in tool.IMAGES]
+    assert [role for role in needed if role not in publish.ROLES] == []
+    assert tool.image_paths(ORIGIN, publish.ROLES) == PATHS
 
 
 def test_a180_bad_origin_is_red_before_push(

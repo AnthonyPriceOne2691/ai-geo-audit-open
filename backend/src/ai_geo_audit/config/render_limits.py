@@ -14,6 +14,7 @@ from pydantic import Field, field_validator
 from pydantic_settings import SettingsConfigDict
 
 from ai_geo_audit.config._base import Settings
+from ai_geo_audit.render.config import limit_problem
 
 
 class RenderSettings(Settings):
@@ -28,10 +29,26 @@ class RenderSettings(Settings):
     #: Сообщений на отрисовку — у каждой стороны; сверх — обрыв сессии.
     messages_max: int | None = Field(None, validation_alias="RENDER_MESSAGES_MAX")
 
+    @field_validator("first_frame_max_bytes", "frame_max_bytes", "messages_max", mode="before")
+    @classmethod
+    def _limit_written(cls, value: object) -> object:
+        return written(value)
+
     @field_validator("first_frame_max_bytes", "frame_max_bytes", "messages_max")
     @classmethod
     def _limit_positive(cls, value: int | None) -> int | None:
         return None if value is None else positive(value)
+
+
+def written(value: object) -> object:
+    """Запись ключа из окружения — правилом службы (`render.config.limit_problem`): только цифры
+    0–9 и больше нуля. pydantic взял бы знак, `_`, дробь и пробелы по краям, а служба на той же
+    строке не стартует (мелочь 3 r4). Не строка — как есть: её судит `positive`."""
+    if isinstance(value, str):
+        if (why := limit_problem(value)) is not None:
+            raise ValueError(why)
+        return int(value)
+    return value
 
 
 def positive(value: int) -> int:

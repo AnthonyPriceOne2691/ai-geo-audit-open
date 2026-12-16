@@ -256,6 +256,7 @@ asyncio_default_fixture_loop_scope = "function"
 addopts = "-q --strict-markers --strict-config -p run_sentinels"   # стражи — §2.7c
 markers = [
     "chromium: настоящий Chromium службы браузера — своим шагом CI против образа службы",
+    "stand: стенд «служба без сети» — шагом джобы stack CI против поднятого стека",
 ]
 xfail_strict = true        # xfail, который вдруг прошёл, = сигнал, а не тишина
 # Узел теста с не-ASCII в `ids` pytest печатает экранированным, и второй `pytest.main` в том же
@@ -292,10 +293,11 @@ follow_imports = "silent"
 # каталога именно поэтому (§3.7). Свой пакет подставь вместо `app`.
 [tool.mutmut]
 source_paths = ["src"]
-# Порчи судит набор без метки `chromium`, как джоба `tests`: тесты с настоящим Chromium идут
-# шагом джобы `tests` в образе службы, а на машине порч Playwright нет — они падали бы словами, и
-# сбор статистики mutmut не прошёл бы. Аргументы mutmut 3.8 добавляет к каждому своему pytest.
-pytest_add_cli_args = ["-m", "not chromium"]
+# Порчи судит набор без меток `chromium` и `stand`, как джоба `tests`: тесты с настоящим Chromium
+# идут шагом джобы `tests` в образе службы, стенд — в джобе `stack` против поднятого стека; на
+# машине порч нет ни Playwright, ни стека — они падали бы словами, и сбор статистики mutmut не
+# прошёл бы. Аргументы mutmut 3.8 добавляет к каждому своему pytest.
+pytest_add_cli_args = ["-m", "not chromium and not stand"]
 
 # --- coverage: покрытие src и миграций, ревизии — подпроцессом alembic ------------
 # Своё, не фрагмент канона (A107, A108): подпроцесс меряет `patch`, ветки под `run_sync`

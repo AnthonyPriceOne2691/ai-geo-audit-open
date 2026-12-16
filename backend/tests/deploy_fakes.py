@@ -604,6 +604,7 @@ def server_values(**over: str) -> dict[str, str]:
         "WEB_ADDRESS": "198.51.100.2",
         "NEIGHBOR_HEALTH_URLS": URLS,
         **params_sample.ONE.env(),
+        "REPORT_STOPLIST_HOST_FILE": "/etc/ai-geo-audit/stoplist.txt",
         "BACKEND_IMAGE": "",
         "WEB_IMAGE": "",
     } | over

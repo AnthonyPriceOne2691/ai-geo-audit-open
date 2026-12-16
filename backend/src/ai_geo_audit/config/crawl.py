@@ -13,7 +13,7 @@ from typing import Self
 import httpx
 from pydantic import Field, ValidationInfo, field_validator, model_validator
 
-from ai_geo_audit.config._base import Settings
+from ai_geo_audit.config._base import RESPONSE_CAP_MAX, SITEMAP_FILES_MAX, Settings
 
 #: Своё имя робота — знаки имени группы robots.txt (RFC 9309, §2.2.1), до 64.
 _BOT_NAME = re.compile(r"[A-Za-z_-]{1,64}")
@@ -147,9 +147,9 @@ class CrawlSettings(Settings):
 
 
 def _cap_checked(value: int) -> int:
-    """Потолок ответа — от 64 КБ до 100 МБ."""
-    if not 65_536 <= value <= 104_857_600:
-        raise ValueError(f"от 65536 до 104857600 байт, а не {value}")
+    """Потолок ответа — от 64 КиБ до 16 МиБ: верх держит память копии worker (Ч4.1б, К5)."""
+    if not 65_536 <= value <= RESPONSE_CAP_MAX:
+        raise ValueError(f"от 65536 до {RESPONSE_CAP_MAX} байт, а не {value}")
     return value
 
 
@@ -257,7 +257,7 @@ def _page_not_below(page: float, deadline: float) -> float:
 
 def _sitemap_count_checked(value: int, field: str | None) -> int:
     """Файлов карты за чтение и адресов страниц — каждое в своих краях (по имени поля)."""
-    low, high = (1, 1024) if field == "sitemap_max_files" else (1_000, 500_000)
+    low, high = (1, SITEMAP_FILES_MAX) if field == "sitemap_max_files" else (1_000, 500_000)
     if not low <= value <= high:
         raise ValueError(f"от {low} до {high}, а не {value}")
     return value

@@ -33,6 +33,8 @@ from ai_geo_audit.storage import engine as storage_engine
 from ai_geo_audit.worker import service
 from ai_geo_audit.worker.jobs import AuditJob
 
+pytestmark = pytest.mark.usefixtures("hang_dump")
+
 LISTENING = "воркер: слушаю очередь audits"
 RING_FAILED = "воркер: звонок на старте не прошёл: ConnectionError"
 #: Годный боевой адрес базы для процесса `worker` (роль `audit_app`, пароль длиннее 12 знаков).

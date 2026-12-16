@@ -215,3 +215,27 @@ async def test_a429_connect_timeout_reaches_anyio(monkeypatch: pytest.MonkeyPatc
     with pytest.raises(httpcore.ConnectTimeout):
         await transport._PublicPeerOnly().connect_tcp("site.example", 443, timeout=0.1)
     assert time.monotonic() - started < 0.4
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "ceiling", "read"),
+    [
+        (301, {"Location": "/new"}, 10**6, 64 * 1024),
+        (301, {"Location": "/new"}, 70_000, 64 * 1024),
+        (301, {"Location": "/new"}, 1000, 1000),
+        (301, {}, 10**6, 200_000),
+        (200, {"Location": "/new"}, 10**6, 200_000),
+    ],
+    ids=["перенаправление", "потолок чуть выше", "потолок ниже", "без Location", "код 200"],
+)
+async def test_a1522_redirect_body_is_64_kib_at_most(
+    dns: FakeDns, site: Site, status: int, headers: dict[str, str], ceiling: int, read: int
+) -> None:
+    """A1522: тело ответа-перенаправления — не больше 64 КиБ и не больше потолка, с отметкой
+    «обрезан»; ответ без `Location` и обычный ответ — под своим потолком целиком."""
+    site.body, site.routes["site.example/m"] = b"x" * 200_000, (status, headers)
+    guard = GuardedTransport(site, max_response_bytes=ceiling)
+    async with httpx.AsyncClient(transport=guard) as client:
+        response = await client.get("https://site.example/m")
+    marks = response.extensions.get("guard_truncated")
+    assert (len(response.content), marks) == (read, read if read < 200_000 else None)

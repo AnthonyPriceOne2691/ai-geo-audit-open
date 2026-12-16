@@ -266,7 +266,7 @@ def compose_config(
     }
     for name, copies in (REPLICAS if replicas is None else replicas).items():
         services[name]["deploy"] = {"replicas": copies}
-    nets = {key: {"name": f"ai-geo-audit_{key}"} for key in ("data", "edge", "front")}
+    nets = {key: {"name": f"ai-geo-audit_{key}"} for key in ("data", "edge", "front", "out")}
     volumes = {"db-data": {"name": "ai-geo-audit_db-data"}}
     config = {"name": "ai-geo-audit", "networks": nets, "services": services, "volumes": volumes}
     return json.dumps(config, indent=2) + "\n"
@@ -303,6 +303,12 @@ RULES_BAD = (
     "итог: сервисов 6, правил 32, нарушений 3\n"
 )
 RULES_REFUSED = "отказ: ввод не JSON\n"
+#: Ответ правил `--prod` на файл, где у api сеть `out` (A536 (2)): настоящий вывод модуля правил на
+#: боевой модели стека с этой поломкой — его сверяет `test_deploy_egress.py`.
+RULES_OUT_AT_API = (
+    "segments: сервис api — обычные сети: out; положено: нет\n"
+    "итог: сервисов 6, правил 32, нарушений 1\n"
+)
 #: Ответы реестра на `docker pull` — раннер, прогон CI закрытого репозитория (джоба stack,
 #: 2026-11-30), временный шаг среза 2: код и первая строка stderr, адрес под маской шага. Нет пакета
 #: — `denied` и на метку, и на дайджест (приватный, по выводу, неотличим — вывод); у пакета нет

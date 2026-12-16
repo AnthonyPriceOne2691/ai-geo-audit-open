@@ -87,6 +87,11 @@ def hint(value: str) -> str | None:
     return value[-HINT_CHARS:] if len(value) >= HINT_FROM else None
 
 
+def current_master_id() -> str:
+    """Номер текущего мастер-ключа — первой строки файла: им шифруются новые записи."""
+    return _ring().ids[0]
+
+
 def seal(name: str, value: str) -> Sealed:
     """Шифр значения текущей строкой файла, с номером мастер-ключа, отпечатком и подсказкой."""
     register_secret(value)

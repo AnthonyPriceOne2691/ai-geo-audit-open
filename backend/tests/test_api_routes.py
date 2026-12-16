@@ -116,11 +116,11 @@ async def test_a52_every_route_of_the_app_is_listed_or_gated(
     """A52: обход по дереву `create_app()` с настоящей проверкой пропуска, в `dev` и в `prod`:
     тестовый пропуск — `issue_pass` учётки Админа тестовой базы, свежий к каждому запросу (выход
     гасит прежние); список открытых — у собранного приложения: находок ноль — ни 401, ни
-    `WWW-Authenticate`, ни 500, у каждой строки списка есть маршрут. В `dev` — 27 маршрутов и 60
-    запросов (к `GET` у схемы и консолей Starlette добавляет `HEAD`), в `prod` — 24 и 48 (проба 9):
-    маршруты входа, формы создания и её прогноза (Ч3.11, Ч3.7), списка и карточки аудитов, здоровья
-    и 14 маршрутов Ч2.3 по два запроса (A1219); часть «путь вне списка без пропуска — 403» идёт на
-    маршрутах входа."""
+    `WWW-Authenticate`, ни 500, у каждой строки списка есть маршрут. В `dev` — 34 маршрута и 74
+    запроса (к `GET` у схемы и консолей Starlette добавляет `HEAD`), в `prod` — 31 и 62 (проба 9):
+    маршруты входа, формы создания и её прогноза (Ч3.11, Ч3.7), списка и карточки аудитов, здоровья,
+    14 маршрутов Ч2.3 (A1219) и семь настроек и ключей Ч1.12б (A1883) — по два запроса; часть «путь
+    вне списка без пропуска — 403» идёт на маршрутах входа."""
     probes.use_database(monkeypatch, dbtools.own_url())
     passtools.use_secret(monkeypatch, passtools.S)
     fresh = await admin_pass(committed, hashes["P"])
@@ -133,8 +133,8 @@ async def test_a52_every_route_of_the_app_is_listed_or_gated(
         f"A52: dev — маршрутов {dev.routes}, запросов {dev.requests}; "
         f"prod — маршрутов {prod.routes}, запросов {prod.requests}"
     )
-    assert (dev.findings, dev.routes, dev.requests) == ([], 27, 60)
-    assert (prod.findings, prod.routes, prod.requests) == ([], 24, 48)
+    assert (dev.findings, dev.routes, dev.requests) == ([], 34, 74)
+    assert (prod.findings, prod.routes, prod.requests) == ([], 31, 62)
 
 
 DEFECTS = [
@@ -223,3 +223,30 @@ def test_a1219_reference_and_sets_routes_are_exactly_the_contract() -> None:
     assert set(found) == READS | WRITES
     assert {key: found[key][0] for key in WRITES} == {key: {"settings"} for key in WRITES}
     assert {key: found[key] for key in READS} == dict.fromkeys(READS, (set(), True))
+
+
+#: Маршруты Ч1.12б — договор спеки: два чтения и пять записей (метод, путь) и право каждого.
+SETTINGS_AND_KEYS = {
+    ("GET", "/api/settings"): {"settings"},
+    ("POST", "/api/settings/audits-parallel"): {"settings"},
+    ("POST", "/api/settings/audit-locales"): {"settings"},
+    ("POST", "/api/settings/score-rule"): {"settings"},
+    ("GET", "/api/keys"): {"keys"},
+    ("POST", "/api/keys/{name}"): {"keys"},
+    ("POST", "/api/keys/{name}/drop"): {"keys"},
+}
+
+
+def test_a1883_settings_and_key_routes_are_exactly_the_contract() -> None:
+    """A1883: из маршрутов `create_app()` под `/api/settings` и `/api/keys` — ровно два чтения и
+    пять записей договора, ни одного сверх; `needs(settings)` — у четырёх, `needs(keys)` — у
+    трёх."""
+    found = {
+        (method, path): {
+            str(c.right) for c in calls(route.dependant) if isinstance(c, access.Needs)
+        }
+        for path, route, methods in flatten(create_app().routes)
+        if path.startswith(("/api/settings", "/api/keys"))
+        for method in methods - {"HEAD"}
+    }
+    assert found == SETTINGS_AND_KEYS

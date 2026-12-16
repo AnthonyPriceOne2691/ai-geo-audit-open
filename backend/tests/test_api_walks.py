@@ -27,11 +27,10 @@ from ai_geo_audit.storage import session_scope
 
 #: Права без маршрута — поимённо, с поставкой, что его маршрут принесёт. Маршрут с правом
 #: снимает здесь свою строку: иначе оракул назовёт исключение лишним. `settings` сняла Ч2.3 —
-#: справочник и наборы по HTTP (A1219).
+#: справочник и наборы по HTTP (A1219), `keys` — Ч1.12б, ключи по HTTP (A1883).
 EXCEPTIONS = {
     "users": "«Учётки по HTTP»",
     "journal": "Часть 12",
-    "keys": "Ч1.12",
     "costs": "Часть 3",
 }
 TABLES = (
@@ -106,8 +105,8 @@ async def bare(visitor: Annotated[access.Visitor, Security(access.signed_in)]) -
     return {"visitor": visitor.name}
 
 
-@walk_probes.get("/keys")
-async def keys(visitor: Annotated[access.Visitor, Security(access.needs(Right.keys))]) -> dict:
+@walk_probes.get("/costs")
+async def costs(visitor: Annotated[access.Visitor, Security(access.needs(Right.costs))]) -> dict:
     return {"visitor": visitor.name}
 
 
@@ -149,25 +148,24 @@ def test_a656_a_route_without_access_and_a_bare_signed_in_are_named() -> None:
 
 
 def test_a657_rights_asked_by_routes_and_exceptions_are_exactly_all_rights() -> None:
-    """A657, A1219: права, которые спрашивают маршруты `create_app()`, и поимённые исключения
-    вместе — ровно все права `Right`; исключения — четыре, у каждого — поставка его маршрута:
-    `users` — «Учётки по HTTP», `journal` — Часть 12, `keys` — Ч1.12, `costs` — Часть 3;
-    `settings` спрашивают маршруты Ч2.3 — его исключения нет."""
+    """A657, A1219, A1883: права, которые спрашивают маршруты `create_app()`, и поимённые
+    исключения вместе — ровно все права `Right`; исключения — три, у каждого — поставка его
+    маршрута: `users` — «Учётки по HTTP», `journal` — Часть 12, `costs` — Часть 3; `settings` и
+    `keys` спрашивают маршруты — их исключений нет."""
     assert oracle(create_app(), EXCEPTIONS) == []
-    assert "settings" in asked(create_app())
+    assert {"settings", "keys"} <= asked(create_app())
     assert EXCEPTIONS == {
         "users": "«Учётки по HTTP»",
         "journal": "Часть 12",
-        "keys": "Ч1.12",
         "costs": "Часть 3",
     }
 
 
 def test_a657_an_exception_whose_right_has_a_route_is_extra() -> None:
-    """A657: приложение тестов с `needs(keys)` при `keys` в исключениях — красный «исключение
+    """A657: приложение тестов с `needs(costs)` при `costs` в исключениях — красный «исключение
     лишнее»."""
-    app = with_probe("/api/probe/walk/keys")
-    assert oracle(app, EXCEPTIONS) == ["исключение лишнее: keys"]
+    app = with_probe("/api/probe/walk/costs")
+    assert oracle(app, EXCEPTIONS) == ["исключение лишнее: costs"]
 
 
 def test_a657_a_right_without_a_route_and_without_an_exception_is_named() -> None:

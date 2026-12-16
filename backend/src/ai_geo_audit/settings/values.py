@@ -112,7 +112,8 @@ async def put_setting(
 ) -> Versioned:
     """Новая версия настройки. То же значение, что сейчас, — без записи и без отказа; иначе
     `expected` не последняя версия — `SettingChanged` до записи, та же версия разом — тот же отказ
-    по имени ограничения. Сравнение — JSON-текстом: `true` в базе не равно 1."""
+    по имени ограничения. Сравнение — JSON-текстом: `true` в базе не равно 1; ключи — по порядку:
+    jsonb хранит объект, переставив их."""
     spec = _spec(name)
     try:
         fitted = spec.fit(value)
@@ -120,7 +121,7 @@ async def put_setting(
         raise SettingRefused(f"{spec.word} — {unfit.need}") from None
     row = await _latest(session, name)
     version, stored = (row.version, row.value) if row else (0, registry.default_of(spec))
-    if json.dumps(fitted) == json.dumps(stored):
+    if json.dumps(fitted, sort_keys=True) == json.dumps(stored, sort_keys=True):
         return Versioned(fitted, version)
     if expected is not None and expected != version:
         raise SettingChanged(_changed(version))

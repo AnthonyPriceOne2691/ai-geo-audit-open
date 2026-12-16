@@ -8,7 +8,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AuditCard } from '../api/audits';
 import { createAudit } from '../api/auditForm';
 import { ApiError, type Reason } from '../api/client';
-import { readPass } from '../api/pass';
+import { loginOf, readPass } from '../api/pass';
 
 import {
   clearDraft,
@@ -130,20 +130,21 @@ export function useLaunch(onCreated: (card: AuditCard) => void) {
   useEffect(() => () => flight.current?.abort(), []);
   const send = useCallback(
     async (sent: Pending) => {
-      const token = readPass()?.token;
+      // Вход, а не токен: продление посреди запроса токен меняет, а ответ — этому же человеку.
+      const login = loginOf(readPass());
       const controller = new AbortController();
       flight.current = controller;
       noteUnsure(sent, null);
       setSending(true);
       try {
         const card = await createAudit(sent.body, sent.key, controller.signal);
-        if (readPass()?.token !== token) return;
+        if (loginOf(readPass()) !== login) return;
         clearDraft();
         client.setQueryData(cardKey(card.id), card);
         setOutcome(IDLE);
         onCreated(card);
       } catch (error) {
-        if (controller.signal.aborted || readPass()?.token !== token) return;
+        if (controller.signal.aborted || loginOf(readPass()) !== login) return;
         if (!(error instanceof ApiError)) throw error;
         const next = outcomeOf(error, Date.now());
         if (next.kind === 'unsure') noteUnsure(sent, next);

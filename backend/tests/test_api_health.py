@@ -373,6 +373,8 @@ CH23_KINDS = ("conflict", "rejected", "too-many-changes")
 FORM_KINDS = ("too-many-sets",)
 #: Образцы видов Ч3.9в1 — ответы маршрута создания: их судят A975 и A979.
 CREATE_KINDS = ("audit-refused", "same-audit")
+#: Образцы видов Ч3.5б — ответы маршрутов действий: их судят A984 и A988.
+ACTION_KINDS = ("pause-off", "in-progress")
 
 
 @pytest.mark.parametrize(
@@ -380,7 +382,7 @@ CREATE_KINDS = ("audit-refused", "same-audit")
     [
         s["id"]
         for s in probes.SAMPLES["samples"]
-        if s["id"] not in LOGIN_KINDS + CH23_KINDS + FORM_KINDS + CREATE_KINDS
+        if s["id"] not in LOGIN_KINDS + CH23_KINDS + FORM_KINDS + CREATE_KINDS + ACTION_KINDS
     ],
 )
 async def test_a43_every_answer_is_its_sample(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:

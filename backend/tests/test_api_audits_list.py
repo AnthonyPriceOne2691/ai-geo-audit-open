@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import authtools
@@ -17,17 +17,34 @@ import httpx
 import pytest
 from api_probes import PASS, build, client, use_database
 from authtools import accounts, hashes  # noqa: F401 -- фикстуры по именам
+from params_sample import ONE
 from passtools import signing  # noqa: F401 -- фикстура по имени: секрет `S`
+from sqlalchemy import DateTime, literal
 from sqlalchemy.ext.asyncio import AsyncEngine
+from test_audit_forecast import expect
 from test_audits_listing import a951  # noqa: F401 -- фикстура по имени: засев A951
 from test_audits_models import AUDIT, BASE, insert_committed
 
 from ai_geo_audit.access.models import User
 from ai_geo_audit.api import access
 from ai_geo_audit.api.app import create_app
-from ai_geo_audit.audits import stage_names
+from ai_geo_audit.audits import stage_names, timeline
+from ai_geo_audit.audits.models import AuditMode
 
 CREATED = datetime(2026, 12, 11, 9, tzinfo=UTC)
+#: Время чтения тестов, где важны даты готовности (Ч3.7): без подмены они идут за часами.
+READ = datetime(2026, 12, 15, 12, tzinfo=UTC)
+
+
+def freeze(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Время чтения — `READ`: дата готовности ждущих одна у всех ответов теста."""
+    monkeypatch.setattr(timeline, "READ_AT", literal(READ, DateTime(timezone=True)))
+
+
+def started_at_read(pages: int) -> tuple[str, int]:
+    """Дата готовности и прогноз экономного аудита в `pages` страниц, начатого в `READ`."""
+    took = expect(ONE, AuditMode.ECONOMY, pages)
+    return (READ + timedelta(seconds=took)).strftime("%Y-%m-%dT%H:%M:%SZ"), took
 
 
 def row(n: int, status: str, **extra: Any) -> tuple[str, dict[str, Any]]:
@@ -49,9 +66,12 @@ async def api(
 
 async def test_a950_the_list_is_for_every_role_and_only_after_the_entry(
     accounts: dict[str, User],  # noqa: F811 -- фикстура
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A950: без пропуска — 403 `signed-out`; с `pn` — 403 `change-password`; с `pu`, `pm`, `pa` —
-    200 и одно и то же тело; у каждого ответа — `Cache-Control: no-store`."""
+    200 и одно и то же тело при одном времени чтения; у каждого ответа — `Cache-Control:
+    no-store`."""
+    freeze(monkeypatch)
     await insert_committed(*BASE, row(1, "queued"), row(2, "running", started_at=CREATED))
     async with client(create_app()) as http:
         out = await http.get("/api/audits")
@@ -183,8 +203,11 @@ async def test_a956_item_fields_before_their_deliveries(
     api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A956: домен — вид для показа; этап `crawl` — без названия, затем с названием из `TITLES`;
-    без этапа — `null`; `pause_reason` `person` только у паузы; `ready_at`, `finished_at` —
-    `null`; `duration` — оба поля `null`; `after_hang` — `false`; время — UTC с `Z`."""
+    без этапа — `null`; `pause_reason` `person` только у паузы; `finished_at` и факт — `null`;
+    `ready_at` и прогноз — от Ч3.7: у аудита без журнала факт в счёт — ноль, у паузы даты нет;
+    `after_hang` — `false`; время — UTC с `Z`."""
+    freeze(monkeypatch)
+    ready_at, took = started_at_read(ONE.page_limit_default)
     await insert_committed(
         *BASE,
         row(1, "running", domain="xn--80aikifvh.example", stage="crawl", started_at=CREATED),
@@ -204,13 +227,14 @@ async def test_a956_item_fields_before_their_deliveries(
         "stage": {"name": "crawl", "title": None},
         "place": None,
         "progress": None,
-        "ready_at": None,
+        "ready_at": ready_at,
         "created_at": "2026-12-11T09:00:00Z",
         "finished_at": None,
-        "duration": {"fact": None, "forecast": None},
+        "duration": {"fact": None, "forecast": took},
         "after_hang": False,
         "pause_reason": None,
         "actions": [],
     }
     assert second[0]["stage"] == {"name": "crawl", "title": "Обход сайта"}
     assert (first[1]["stage"], first[1]["pause_reason"]) == (None, "person")
+    assert (first[1]["ready_at"], first[1]["duration"]["forecast"]) == (None, took)

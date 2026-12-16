@@ -87,6 +87,12 @@ def said(ctx: Any) -> str:
     return ctx.out.getvalue() + "".join(log.read_text(encoding="utf-8") for log in logs)
 
 
+def untimed(ctx: Any) -> str:
+    """Вывод и журналы без меток времени: двузначное значение ключа совпало бы с часом, минутой,
+    секундой или числом, и тест краснел бы по часам."""
+    return re.sub(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ|\d{8}T\d{12}Z", "", said(ctx))
+
+
 def neighbor_file(line: str) -> tuple[int, str]:
     """Ответ разбора файлов compose чужих проектов: записи условного сервера и ещё одна строка
     третьего проекта."""
@@ -641,7 +647,7 @@ def test_a920_check_names_an_owner_key_missing_from_the_server_file(ctx) -> None
     assert code == 1
     assert lines["файл окружения"] == refused("AUDIT_PRIORITY_PAGES_MAX: нет в файле — put-secret")
     assert all(
-        value not in said(ctx) for value in params_sample.ONE.env().values() if len(value) > 1
+        value not in untimed(ctx) for value in params_sample.ONE.env().values() if len(value) > 1
     )
 
 
@@ -657,7 +663,7 @@ def test_a932_check_names_an_empty_and_a_placeholder_audit_key(ctx) -> None:
         "AUDIT_PARALLEL_MAX: пусто",
     ]
     assert all(
-        value not in said(ctx) for value in params_sample.ONE.env().values() if len(value) > 1
+        value not in untimed(ctx) for value in params_sample.ONE.env().values() if len(value) > 1
     )
 
 

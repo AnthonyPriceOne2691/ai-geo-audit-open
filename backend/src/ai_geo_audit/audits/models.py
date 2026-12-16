@@ -114,6 +114,7 @@ class Audit(Base):
         CheckConstraint("language ~ '^[a-z]{2}$'", name="language"),
         CheckConstraint("country ~ '^[A-Z]{2}$'", name="country"),
         CheckConstraint("page_limit >= 1", name="page_limit"),
+        CheckConstraint("forecast_seconds >= 1", name="forecast_seconds"),
         CheckConstraint("cardinality(priority_pages) >= 1", name="priority_pages"),
         CheckConstraint("cardinality(queries) <= 100", name="queries"),
         CheckConstraint("job_id ~ '^ring-[0-9a-f]{32}$'", name="job_id"),
@@ -162,6 +163,8 @@ class Audit(Base):
     started_at: Mapped[datetime | None]
     #: Причина остановки сбоем (Ч3.3б); повтор упавшего её сбрасывает.
     reason: Mapped[str | None]
+    #: Прогноз длительности, с, — по ключам в миг создания (Ч3.7, Р4); у строк до ревизии — NULL.
+    forecast_seconds: Mapped[int | None]
 
 
 class AuditStep(Base):

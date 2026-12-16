@@ -5,11 +5,12 @@
 `extra_forbidden`. Края чисел — до базы: номера — от 1 до 2^63−1, `limit` — от 1 до 100, смещение
 `(page − 1) × limit` — в тех же границах; статус фильтра — только из вида. Повтор одиночного
 параметра — последнее значение, как у FastAPI. Наружу у 422 — только `loc` и `type` (обработчик
-договора). Поля элемента до своих сдач: `ready_at`, `duration.forecast` — `null` (Ч3.7),
-`after_hang` — `false` (Ч3.4), `actions` — только `repeat` (Ч3.9г); у очереди `actions` пуст,
-`user_pause` — `true` (Ч3.5). Карточка — поля элемента и свои: набор с версией, параметры ввода
-как в базе, время взятия и причина словами; `launched_by` — `null` до Ч3.9в2. Номер в адресе — та
-же схема на уровне модуля: от 1 до 2^63−1, иначе 422; номера нет — 404 `not-found`.
+договора). `ready_at` — у идущих и ждущих, `duration.forecast` — у всех (Ч3.7). Поля элемента до
+своих сдач: `after_hang` — `false` (Ч3.4), `actions` — только `repeat` (Ч3.9г); у очереди
+`actions` пуст, `user_pause` — `true` (Ч3.5). Карточка — поля элемента и свои: набор с версией,
+параметры ввода как в базе, время взятия и причина словами; `launched_by` — `null` до Ч3.9в2.
+Номер в адресе — та же схема на уровне модуля: от 1 до 2^63−1, иначе 422; номера нет — 404
+`not-found`.
 """
 
 from __future__ import annotations
@@ -72,7 +73,7 @@ class Stage(BaseModel):
 
 class Duration(BaseModel):
     fact: int | None
-    forecast: None = None
+    forecast: int
 
 
 class ListItem(BaseModel):
@@ -85,7 +86,7 @@ class ListItem(BaseModel):
     stage: Stage | None
     place: int | None
     progress: int | None
-    ready_at: None = None
+    ready_at: Moment | None
     created_at: Moment
     finished_at: Moment | None
     duration: Duration
@@ -154,9 +155,10 @@ def _item(item: Item, view: View) -> ListItem:
         stage=stage,
         place=item.place,
         progress=item.progress,
+        ready_at=item.ready_at,
         created_at=item.created_at,
         finished_at=item.finished_at,
-        duration=Duration(fact=item.fact),
+        duration=Duration(fact=item.fact, forecast=item.forecast),
         pause_reason="person" if item.status is AuditStatus.PAUSED else None,
         actions=["repeat"] if item.repeat else [],
     )

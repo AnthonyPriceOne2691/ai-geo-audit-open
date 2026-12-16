@@ -1,6 +1,6 @@
 """Параметры аудита из окружения: варианты и умолчание лимита страниц, пределы приоритетных
-страниц и конкурентов, предел и умолчание одновременных аудитов, веса уровней важности и доля
-веса у «Внимания» в оценке.
+страниц и конкурентов, предел и умолчание одновременных аудитов, пары прогноза срока по режиму,
+веса уровней важности и доля веса у «Внимания» в оценке.
 
 Значений в коде нет — их задаёт окружение. Ключ хранится строкой как есть, разбор — своей функцией
 на ключ; негодная запись роняет сборку конфига отказом «ключ: причина» без введённого значения
@@ -140,13 +140,34 @@ class AuditSettings(Settings):
     parallel_default: str | None = Field(None, validation_alias="AUDIT_PARALLEL_DEFAULT")
     score_weights: str | None = Field(None, validation_alias="AUDIT_SCORE_WEIGHTS")
     score_middle_share: str | None = Field(None, validation_alias="AUDIT_SCORE_MIDDLE_SHARE")
+    #: Прогноз срока (Ч3.7) — пара на режим: постоянная часть, с, и доля на страницу, мс.
+    forecast_urgent_base_seconds: str | None = Field(
+        None, validation_alias="AUDIT_FORECAST_URGENT_BASE_SECONDS"
+    )
+    forecast_urgent_page_ms: str | None = Field(
+        None, validation_alias="AUDIT_FORECAST_URGENT_PAGE_MS"
+    )
+    forecast_economy_base_seconds: str | None = Field(
+        None, validation_alias="AUDIT_FORECAST_ECONOMY_BASE_SECONDS"
+    )
+    forecast_economy_page_ms: str | None = Field(
+        None, validation_alias="AUDIT_FORECAST_ECONOMY_PAGE_MS"
+    )
 
     @field_validator("page_limits")
     @classmethod
     def _variants_valid(cls, value: str | None) -> str | None:
         return _checked(value, variants)
 
-    @field_validator("priority_pages_max", "competitors_max", "parallel_max")
+    @field_validator(
+        "priority_pages_max",
+        "competitors_max",
+        "parallel_max",
+        "forecast_urgent_base_seconds",
+        "forecast_urgent_page_ms",
+        "forecast_economy_base_seconds",
+        "forecast_economy_page_ms",
+    )
     @classmethod
     def _number_valid(cls, value: str | None) -> str | None:
         return _checked(value, number)
@@ -183,6 +204,10 @@ _READ: dict[str, Callable[[str], object]] = {
     "page_hrefs_max": hrefs_max,
     "score_weights": weights,
     "score_middle_share": middle_share,
+    "forecast_urgent_base_seconds": number,
+    "forecast_urgent_page_ms": number,
+    "forecast_economy_base_seconds": number,
+    "forecast_economy_page_ms": number,
 }
 NumberField = Literal[
     "page_limit_default",
@@ -190,6 +215,10 @@ NumberField = Literal[
     "competitors_max",
     "parallel_max",
     "parallel_default",
+    "forecast_urgent_base_seconds",
+    "forecast_urgent_page_ms",
+    "forecast_economy_base_seconds",
+    "forecast_economy_page_ms",
 ]
 
 

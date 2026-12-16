@@ -12,6 +12,7 @@ import masterkeys
 import params_sample
 import pytest
 import redistools
+from test_config_audit import FORECAST
 
 from ai_geo_audit import config
 from ai_geo_audit.config import startup_checks as sc
@@ -762,3 +763,23 @@ def test_a902_outside_prod_start_needs_no_key(monkeypatch: pytest.MonkeyPatch) -
     params_sample.unset(monkeypatch, *API_KEYS, *WORKER_KEYS)
     for process in typing.get_args(sc.Process):
         assert sc.problems(process, app=config.AppSettings()) == []
+
+
+@pytest.mark.parametrize("key", FORECAST)
+def test_a1732_api_and_worker_need_forecast_keys_at_start(
+    monkeypatch: pytest.MonkeyPatch, master_key: str, key: str
+) -> None:
+    """A1732: бой без одного ключа срока — api (создание, список, карточка, маршрут формы) и
+    worker (срок обхода) отказывают с его именем и причиной «не задан», прочие ключи набора не
+    названы, в отказе нет цифр; reference, migrate и accounts ключей срока не требуют."""
+    params_sample.unset(monkeypatch, key)
+    env = full_env(master_key)
+    for process in ("api", "worker"):
+        found = prod(monkeypatch, process, **env)
+        assert found == [sc.Problem(key, sc.UNSET)], (process, found)
+        with pytest.raises(sc.ConfigError) as refusal:
+            sc.check_startup(process, found)
+        assert re.search(r"[0-9]", str(refusal.value)) is None, refusal.value
+    assert prod(monkeypatch, "reference", **env) == []
+    assert prod(monkeypatch, "accounts", **env) == []
+    assert prod(monkeypatch, "migrate", **env | {"DATABASE_URL": DSN_MIGRATE}) == []

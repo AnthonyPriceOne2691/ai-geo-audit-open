@@ -9,16 +9,30 @@
 аудита, у идущего — до времени чтения; каждый промежуток — не меньше нуля (Р6): время чтения —
 начало читающей транзакции, а её снимок берёт первый запрос, так что вход, зафиксированный между
 ними, виден позже времени чтения. Сумма — целые секунды вниз; нет строки создания или аудит ни разу
-не брали — `NULL`: ноль значит «взят и вышел в ту же секунду».
+не брали — `NULL`: ноль значит «взят и вышел в ту же секунду». `attach_worked` отдаёт ту же сумму
+без округления — её берёт прогноз срока (Ч3.7): дата идущего аудита от двух округлений прыгала бы
+на секунду между чтениями.
 `ordering.py` не меняется; в `listing.py` от Ч3.9б — только общая со списком сборка `item_of`.
 """
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Final
 
-from sqlalchemy import ColumnElement, Integer, Label, Select, case, cast, func, select, true
+from sqlalchemy import (
+    ColumnElement,
+    Integer,
+    Label,
+    Select,
+    case,
+    cast,
+    func,
+    literal,
+    select,
+    true,
+)
+from sqlalchemy.sql.selectable import LateralFromClause
 
 from ai_geo_audit.audits.models import Audit, AuditStatus
 from ai_geo_audit.audits.transitions import AuditTransition
@@ -27,12 +41,11 @@ from ai_geo_audit.audits.transitions import AuditTransition
 READ_AT: ColumnElement[datetime] = func.now()
 #: Статусы окончания: время входа в них — `finished_at`.
 FINAL: Final = (AuditStatus.DONE, AuditStatus.CANCELLED)
+_NOTHING: Final = literal(timedelta(0))
 
 
-def attach(
-    query: Select[Any],
-) -> tuple[Select[Any], Label[datetime], Label[int]]:
-    """Запрос с левым `LATERAL` журнала аудита и колонки `finished_at` и `fact` к нему."""
+def _journal() -> LateralFromClause:
+    """Журнал аудита одной строкой: `finished_at` и `worked` — время «в работе» интервалом."""
     row = AuditTransition
     steps = (
         select(
@@ -47,13 +60,28 @@ def attach(
         .correlate(Audit)
         .subquery("steps")
     )
-    span = func.extract("epoch", func.coalesce(steps.c.until, READ_AT) - steps.c.at)
-    worked = func.sum(func.greatest(span, 0)).filter(steps.c.to_status == AuditStatus.RUNNING)
+    span = func.greatest(func.coalesce(steps.c.until, READ_AT) - steps.c.at, _NOTHING)
+    worked = func.sum(span).filter(steps.c.to_status == AuditStatus.RUNNING)
     created = func.bool_or(steps.c.from_status.is_(None))
-    journal = select(
+    return select(
         func.max(steps.c.at).filter(steps.c.id == steps.c.last_final).label("finished_at"),
-        case((created, cast(func.floor(worked), Integer))).label("fact"),
+        case((created, worked)).label("worked"),
     ).lateral("journal")
+
+
+def attach(
+    query: Select[Any],
+) -> tuple[Select[Any], Label[datetime], Label[int]]:
+    """Запрос с левым `LATERAL` журнала аудита и колонки `finished_at` и `fact` к нему."""
+    journal = _journal()
+    fact = cast(func.floor(func.extract("epoch", journal.c.worked)), Integer)
     # Левая сторона — `audits` явно: колонки, добавленные к запросу позже, иначе спорят за неё.
     joined = query.outerjoin_from(Audit, journal, true())
-    return joined, journal.c.finished_at.label("finished_at"), journal.c.fact.label("fact")
+    return joined, journal.c.finished_at.label("finished_at"), fact.label("fact")
+
+
+def attach_worked(query: Select[Any]) -> tuple[Select[Any], Label[timedelta]]:
+    """Запрос с тем же журналом и колонка `worked` — факт без округления; нет строки создания или
+    аудит ни разу не брали — `NULL`."""
+    journal = _journal()
+    return query.outerjoin_from(Audit, journal, true()), journal.c.worked.label("worked")

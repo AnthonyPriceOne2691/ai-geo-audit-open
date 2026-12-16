@@ -15,6 +15,7 @@ import sys
 import api_probes as probes
 import envguard
 import pytest
+from deploy_fakes import compose_file
 
 from ai_geo_audit.api import limits
 
@@ -60,6 +61,9 @@ REFUSALS = {
 }
 #: Location отказа: сниппет, `no-store`, пустой `types` — тип образца и у пути с расширением.
 SHAPE = {"include": [SNIPPET], "add_header": ["Cache-Control", "no-store", "always"], "types": []}
+#: Временные файлы web — в /tmp, а это память контейнера. Самый большой ответ api — файл отчёта,
+#: 12 МиБ; сразу помещаются два тела запросов и четыре ответа, которые клиенты забирают медленно.
+FILE, BODIES, ANSWERS = 12 << 20, 2, 4
 _TOKEN = re.compile(r"""#[^\n]*|"([^"]*)"|'([^']*)'|([{};])|([^\s{};"'#]+)""")
 Found = list[tuple[str, list[str]]]
 
@@ -168,6 +172,31 @@ def api_problems(conf: Found) -> list[str]:
     return problems
 
 
+def size(text: str) -> int:
+    """Размер nginx и compose в байтах: `m` — МиБ."""
+    return int(text.strip("m")) << 20 * text.endswith("m")
+
+
+def temp_problems(conf: Found, tmpfs: list[str], memory: str) -> list[str]:
+    """Временные файлы web: предел файла одного ответа — не меньше файла отчёта и один на весь
+    сервер; `/tmp` — с размером, в который помещаются два тела и четыре ответа, и не больше половины
+    предела памяти контейнера: забитый `/tmp` обрывает ответ, а не роняет web."""
+    found = pick(conf, "proxy_max_temp_file_size")
+    if [block for block, _ in found] != ["http"]:
+        return [f"proxy_max_temp_file_size — {found}"]
+    answer = size(found[0][1][0])
+    body = max(size(args[0]) for _, args in pick(conf, "client_max_body_size"))
+    room = [size(one.removeprefix("/tmp:size=")) for one in tmpfs if one.startswith("/tmp:size=")]
+    if len(room) != 1 or len(tmpfs) != 1:
+        return [f"/tmp без размера — {tmpfs}"]
+    need = BODIES * body + ANSWERS * answer
+    return [
+        *[f"предел временного файла {answer} меньше файла отчёта"] * (answer < FILE),
+        *[f"/tmp {room[0]} — два тела и четыре ответа занимают {need}"] * (room[0] < need),
+        *[f"/tmp {room[0]} больше половины памяти web"] * (room[0] * 2 > size(memory)),
+    ]
+
+
 def problems(texts: dict[str, str]) -> list[str]:
     conf = directives(texts["nginx.conf"])
     tokens = pick(conf, "server_tokens")
@@ -227,16 +256,51 @@ def test_a79_a83_a84_api_location_and_its_refusals_follow_the_spec() -> None:
     докера с `valid=10s` и переменная в `proxy_pass`; A83:
     `X-Forwarded-For` — как прислан; A84: `client_max_body_size` — `BODY_LIMIT_BYTES` из кода
     Ч1.3б, 1 048 576 байт; у `too-large` один текст — спеки; раздел «прокси» файла договора — три
-    образца спеки по форме раздела сервиса, `nginx.conf` отдаёт их из location по `id`."""
+    образца web спеки по форме раздела сервиса и образец 429 прокси хоста (6б, свой тест),
+    `nginx.conf` отдаёт образцы web из location по `id`."""
     assert api_problems(read("nginx.conf")) == []
     proxy = probes.SAMPLES["proxy"]
     kind = {"content-type": "application/json"}
-    assert {s["id"]: (s["status"], s["headers"], s["body"]) for s in proxy} == {
-        name: (code, kind, body) for name, (code, body) in REFUSALS.items()
-    }
+    assert {s["id"] for s in proxy} == set(REFUSALS) | {"proxy-rate-limited"}
+    assert {
+        s["id"]: (s["status"], s["headers"], s["body"]) for s in proxy if s["id"] in REFUSALS
+    } == {name: (code, kind, body) for name, (code, body) in REFUSALS.items()}
     assert all(sorted(s) == ["body", "headers", "id", "status", "when"] for s in proxy)
     assert limits.BODY_LIMIT_BYTES == 1_048_576
     assert probes.sample("too-large")["body"]["detail"] == TOO_LARGE
+
+
+def test_web_temporary_files_fit_into_a_sized_tmp_within_the_memory_limit() -> None:
+    """Сверх строк A77–A84 (6б): медленные клиенты с большими ответами не занимают память web
+    целиком — предел файла одного ответа в `nginx.conf`, размер `/tmp` в основном файле compose,
+    предел памяти — в боевом наложении."""
+    tmpfs = compose_file("docker-compose.yml")["services"]["web"]["tmpfs"]
+    memory = compose_file("docker-compose.prod.yml")["services"]["web"]["mem_limit"]
+    assert temp_problems(read("nginx.conf"), tmpfs, memory) == []
+
+
+TEMP = [("http", ["proxy_max_temp_file_size", "12m"]), (API, ["client_max_body_size", "1m"])]
+SMALL = [("http", ["proxy_max_temp_file_size", "11m"]), TEMP[1]]
+
+
+@pytest.mark.parametrize(
+    ("conf", "tmpfs", "memory", "why"),
+    [
+        (TEMP[1:], ["/tmp:size=64m"], "128m", "proxy_max_temp_file_size — []"),
+        ([(API, TEMP[0][1]), TEMP[1]], ["/tmp:size=64m"], "128m", "temp_file_size — [('server"),
+        (SMALL, ["/tmp:size=64m"], "128m", "предел временного файла 11534336 меньше файла"),
+        (TEMP, ["/tmp"], "128m", "/tmp без размера — ['/tmp']"),
+        (TEMP, ["/tmp:size=49m"], "128m", "два тела и четыре ответа занимают 52428800"),
+        (TEMP, ["/tmp:size=65m"], "128m", "больше половины памяти web"),
+    ],
+    ids=["нет предела", "предел только в /api/", "файл 11 МиБ", "/tmp", "49 МиБ", "65 МиБ"],
+)
+def test_web_temporary_files_spoiled_limits_are_red_with_the_name(
+    conf: Found, tmpfs: list[str], memory: str, why: str
+) -> None:
+    """Порча каждой из трёх мер — красное с её именем."""
+    found = temp_problems(conf, tmpfs, memory)
+    assert len(found) == 1 and why in found[0], found
 
 
 PUBLIC = 'add_header Cache-Control "public'

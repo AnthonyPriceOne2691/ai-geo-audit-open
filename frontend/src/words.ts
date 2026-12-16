@@ -186,6 +186,16 @@ export const words = {
     minutes: 'мин',
     underMinute: 'меньше минуты',
     open: 'Открыть',
+    // Отборы (Ч3.12г1): подписи «Статус» и «Режим» — те же слова, что у колонок.
+    filters: {
+      set: 'Набор',
+      allModes: 'Все режимы',
+      allSets: 'Все наборы',
+      archived: (name: string) => `${name} — в архиве`,
+      reset: 'Сбросить отборы',
+      empty: 'По этим отборам аудитов нет',
+      wholeQueue: (counts: string) => `По всей очереди: ${counts}`,
+    },
     card: {
       back: 'К аудитам',
       title: (id: number) => `Аудит № ${id}`,

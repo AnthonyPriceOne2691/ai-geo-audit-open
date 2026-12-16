@@ -31,6 +31,7 @@ import {
 import { renderWithProviders } from '../test/render';
 import { answer, json, type Reply, requests } from '../test/server';
 import { KEY, ME_PATH, S2, S3 } from '../test/session';
+import { answerSetList } from '../test/sets';
 
 import { clearDraft, readDraft, remembered } from './draft';
 import { EMPTY_DRAFT } from './form';
@@ -83,6 +84,8 @@ const WITH_31: AuditList = {
 beforeEach(() => {
   startClock(NOW_FORM);
   clearDraft();
+  // Список наборов для отбора экран читает при открытии (Ч3.12г1).
+  answerSetList();
 });
 
 afterEach(() => {

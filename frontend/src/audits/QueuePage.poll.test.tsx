@@ -15,6 +15,7 @@ import { reply, sample } from '../test/contract';
 import { renderWithProviders } from '../test/render';
 import { answer, json, requests } from '../test/server';
 import { KEY, S } from '../test/session';
+import { answerSetList } from '../test/sets';
 import { words } from '../words';
 
 import { QueuePage } from './QueuePage';
@@ -65,6 +66,7 @@ const withCounts = (running: number, queued: number) => ({
 
 beforeEach(() => {
   startClock(NOW);
+  answerSetList();
 });
 
 afterEach(() => {

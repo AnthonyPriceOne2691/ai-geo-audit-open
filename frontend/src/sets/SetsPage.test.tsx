@@ -4,7 +4,7 @@
 // правом и без. Тексты — литералами спеки: порчу слова тест видит. Наборы и каталог выдуманы.
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent, { type UserEvent } from '@testing-library/user-event';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import { App } from '../App';
 import type { Catalog, SetItem, SetPage } from '../api/sets';
@@ -25,6 +25,7 @@ import {
   ONLY_ALL,
   setPath,
 } from '../test/sets';
+import { openAt } from '../test/shell';
 
 import { SetsPage } from './SetsPage';
 
@@ -199,17 +200,18 @@ describe('A1683: кнопки шагов по праву вошедшего', ()
   const ME_USER = { ...ME_A, role: 'user', rights: [] };
   const ME_USER_RIGHT = { ...ME_USER, rights: ['settings'] };
 
-  beforeEach(() => {
-    answer('GET', '/api/health', reply(sample('health-ok')));
+  afterEach(() => {
+    openAt('/');
   });
 
-  /** Приложение со входом `me`: справочник не загружен, наборы — `PAGE_N`. */
+  /** Приложение со входом `me` на странице наборов: справочник не загружен, наборы — `PAGE_N`. */
   async function signedIn(me: object): Promise<UserEvent> {
     const user = userEvent.setup();
     answerSections();
     answerSets(PAGE_N);
     answer('GET', setPath(2), json(200, ALPHA));
     signIn(json(200, me));
+    openAt('/sets');
     render(<App />);
     await rows();
     return user;

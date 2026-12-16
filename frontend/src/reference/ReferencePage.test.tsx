@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent, { type UserEvent } from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { Reference } from '../api/reference';
 import { App } from '../App';
@@ -29,6 +29,7 @@ import {
 import { renderWithProviders } from '../test/render';
 import { answer, json, requests, type Reply } from '../test/server';
 import { ME_A, S, signIn } from '../test/session';
+import { openAt } from '../test/shell';
 import classes from '../theme/table.module.css';
 
 import { ReferencePage } from './ReferencePage';
@@ -192,7 +193,7 @@ describe('A1650, A1651: таблица и карточка', () => {
     expect(await within(card).findByText(CARD_92.norm)).toBeInTheDocument();
     expect(within(card).getByText(CARD_92.error)).toBeInTheDocument();
     expect(within(card).getByText(CARD_92.recommendation)).toBeInTheDocument();
-    expect(within(card).getByRole('heading', { level: 3 }).textContent).toBe('92 · Образец второй');
+    expect(within(card).getByRole('heading', { level: 2 }).textContent).toBe('92 · Образец второй');
     expect(card.querySelector('b')).toBeNull();
     await user.click(within(card).getByRole('button', { name: 'Закрыть' }));
     expect(screen.queryByRole('region', { name: 'Карточка проверки 92' })).toBeNull();
@@ -214,7 +215,7 @@ describe('A1650, A1651: таблица и карточка', () => {
     expect(within(card).queryByText(CARD_92.norm)).toBeNull();
     second.release();
     expect(await within(card).findByText(CARD_93.norm)).toBeInTheDocument();
-    expect(within(card).getByRole('heading', { level: 3 }).textContent).toBe('93 · Образец третий');
+    expect(within(card).getByRole('heading', { level: 2 }).textContent).toBe('93 · Образец третий');
     expect(requests(CARD_93_PATH)).toHaveLength(1);
   });
 });
@@ -465,9 +466,10 @@ describe('A1652, A1653: пустой справочник и право прав
     ['Юзер с личным правом', ME_US, true],
     ['Юзер', ME_U, false],
   ] as const)('A1653 К4: %s — «Изменить» есть: %s; таблица та же', async (_, me, can) => {
-    answer('GET', '/api/health', reply(sample('health-ok')));
+    onTestFinished(() => openAt('/'));
     answerSections(REFERENCE_F);
     signIn(json(200, me));
+    openAt('/reference');
     render(<App />);
     expect(await rows()).toEqual(ROWS_F);
     const edit = within(await region()).queryByRole('button', { name: EDIT });

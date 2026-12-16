@@ -1,20 +1,18 @@
 // F31–F36 и половины F24, F28, F29 о заглушке: блок «Связь с сервером» на общем клиенте кэша —
 // состояние словами в области role="status", повтор только кнопкой, прежний ответ — пока едет новый.
 // Тексты блока — точными строками спеки: поиск подстроки дал бы ложный зелёный (F31). Блок — на
-// заглушке под провайдерами: `App` без пропуска рисует вход (Ч1.10а); F34 — `App` с пропуском.
+// заглушке под провайдерами: за воротами `App` — страницы рамы (Ч1.11), заглушки среди них нет.
 import { type QueryClient, useQueryClient } from '@tanstack/react-query';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { TIMEOUT_MS } from './api/client';
-import { App, AppProviders } from './App';
+import { AppProviders } from './App';
 import { StubPage } from './StubPage';
 import { reply, sample } from './test/contract';
-import { answerSections } from './test/frame';
 import { renderWithProviders } from './test/render';
 import { answer, json, requests } from './test/server';
-import { signIn } from './test/session';
 import { words } from './words';
 
 const ASKING = 'Спрашиваем сервер…';
@@ -22,8 +20,7 @@ const OK = 'Сервер отвечает';
 const RETRY = 'Спросить ещё раз';
 const UNAVAILABLE = sample('unavailable').body.detail ?? '';
 
-// Область состояния — внутри главной области страницы: разделы над заглушкой со своими областями
-// состояния (справочник) — вне её.
+// Область состояния — внутри главной области страницы.
 const status = (): string | null =>
   within(screen.getByRole('main')).getByRole('status').textContent;
 const retry = (): HTMLElement => screen.getByRole('button', { name: RETRY });
@@ -148,13 +145,16 @@ describe('F32, F33, F35, F36: повтор только кнопкой, один
 });
 
 describe('F34: клиент кэша — один на жизнь провайдеров', () => {
-  it('F34: родитель отрисовал App заново — клиент кэша тот же, проверка не уходит снова', async () => {
+  it('F34: родитель отрисовал провайдеры заново — клиент кэша тот же, проверка не уходит снова', async () => {
     answer('GET', '/api/health', reply(sample('health-ok')));
-    answerSections();
-    signIn();
-    const { rerender } = render(<App />);
+    const app = () => (
+      <AppProviders>
+        <StubPage />
+      </AppProviders>
+    );
+    const { rerender } = render(app());
     await waitFor(() => expect(status()).toBe(OK));
-    rerender(<App />);
+    rerender(app());
     await tick();
     expect(status()).toBe(OK);
     expect(requests('/api/health')).toHaveLength(1);

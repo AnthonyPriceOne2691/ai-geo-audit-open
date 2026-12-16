@@ -1,7 +1,7 @@
 // Экран «Наборы проверок» (Ч2.5, A1680–A1694): список, карточка набора и сборка — одно место за
 // раз, без адреса. Каталог сборки — один запрос на раздел; строка исхода шага — над местом. Переход
 // рисует место заново: устаревшие ответы перечитываются, поля — с нуля.
-import { Container, Text, Title } from '@mantine/core';
+import { Container, Text } from '@mantine/core';
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useState } from 'react';
 
@@ -16,7 +16,6 @@ import { SetList } from './SetList';
 import type { Go, View } from './steps';
 
 const SAY = words.sets;
-const TITLE_ID = 'sets-title';
 
 interface Place {
   view: View;
@@ -42,8 +41,8 @@ function Here({
   return <SetList catalog={catalog} canEdit={canEdit} go={go} />;
 }
 
-/** Раздел наборов — область с именем заголовка; `canEdit` — у вошедшего право «Основные
- *  настройки». */
+/** Раздел наборов — область со своим именем: заголовок с ним рисует рама; `canEdit` — у вошедшего
+ *  право «Основные настройки». */
 export function SetsPage({ canEdit }: { canEdit: boolean }) {
   const [place, setPlace] = useState<Place>({ view: { at: 'list' }, line: null, visit: 0 });
   const go: Go = useCallback(
@@ -56,10 +55,7 @@ export function SetsPage({ canEdit }: { canEdit: boolean }) {
   });
   const reading = useReading(catalog);
   return (
-    <Container component="section" pt="xl" aria-labelledby={TITLE_ID}>
-      <Title order={2} id={TITLE_ID}>
-        {SAY.title}
-      </Title>
+    <Container component="section" aria-label={SAY.title}>
       {place.line === null ? null : (
         <Text role="status" mt="sm">
           {place.line}

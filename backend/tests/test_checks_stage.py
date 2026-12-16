@@ -291,9 +291,10 @@ async def test_a_rule_may_await_the_loop_inside_the_engine(monkeypatch: pytest.M
 
 
 async def test_a761_every_page_of_the_row_area_gets_a_row(committed: AsyncEngine) -> None:
-    """A761: страницы `/`, `/a`, `/b`; выборка — `/`, `/a`; приоритетные — `/a`: у `92` и `98` —
-    по три строки страниц, у `92.1` — две, у `93` и `94` — по одной, у прочих — ни одной; статус —
-    у каждой строки, вид — только у не «ОК»."""
+    """A761: страницы `/`, `/a`, `/b`; выборка — `/`, `/a`; приоритетные — `/a`: у `92`, `98` и `96`
+    («правила + модель» с правилом в реестре — A1470) — по три строки страниц, у `92.1` — две, у
+    `93` и `94` — по одной, у прочих — ни одной; статус — у каждой строки, вид — только у не
+    «ОК»."""
     number = await audit_a(committed)
     assert number is not None
     rules, _ = registry()
@@ -307,14 +308,9 @@ async def test_a761_every_page_of_the_row_area_gets_a_row(committed: AsyncEngine
         " GROUP BY r.code"
     )
     pages = {item["code"]: item["pages"] for item in found}
-    assert {code: pages[code] for code in ("92", "98", "92.1", "93", "94")} == {
-        "92": 3,
-        "98": 3,
-        "92.1": 2,
-        "93": 1,
-        "94": 1,
-    }
-    assert all(pages[code] == 0 for code in CODES if code not in ("92", "98", "92.1", "93", "94"))
+    expected = {"92": 3, "96": 3, "98": 3, "92.1": 2, "93": 1, "94": 1}
+    assert {code: pages[code] for code in expected} == expected
+    assert all(pages[code] == 0 for code in CODES if code not in expected)
     assert all(item["pages"] == item["statuses"] for item in found)
     assert sum(item["ok_basis"] + item["bare"] for item in found) == 0
 

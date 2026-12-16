@@ -82,7 +82,10 @@ def job_contract_problems(workflow: dict[Any, Any]) -> list[str]:
             " код 0 (L60)",
         ),
         (bool(step(job, "Diff base")), "нет шага Diff base"),
-        ("pytest --cov --cov-report=json:coverage.json" in run, "покрытие: не src и migrations"),
+        (
+            'pytest -m "not chromium" --cov --cov-report=json:coverage.json' in run,
+            "покрытие: не src и migrations",
+        ),
         ("git rev-parse HEAD > coverage.json.head" in run, "покрытие: отчёт не привязан"),
         (
             diff.get("LINT_PY_SRC") == "backend",

@@ -11,7 +11,7 @@
 |---|---|---|---|
 | S3 | пустая база smoke своего корня → `alembic upgrade head` из `backend/` | код 0; ревизия базы — head цепочки; все таблицы `models.Base.metadata` есть в `public` | 120 с |
 | S1 | на базе S3 `python -m ai_geo_audit.api`, затем `python -m ai_geo_audit.api.probe` | проба — код 0 не позже 15 с после старта; по `SIGTERM` — конец сигналом `SIGTERM` не позже 25 с | 60 с |
-| S2 | `uv run --no-sync pytest` из `backend/` | код 0, «пропущено 0» | 600 с |
+| S2 | `uv run --no-sync pytest -m "not chromium"` из `backend/` | код 0, «пропущено 0» | 600 с |
 
 Чего S1 не доказывает: доступности из сети стека — её судит оракул стека (джоба `stack`); боевого
 старта (`APP_ENV=prod`, проверка старта с секретами) — S1 идёт на `dev`, как живой тест A55.

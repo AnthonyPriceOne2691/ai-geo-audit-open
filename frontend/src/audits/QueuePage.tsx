@@ -7,23 +7,31 @@
 // список не опрашивается. На телефоне строка — ярусами, домен обрезан «…» (`queue.module.css`).
 // «Создать аудит» (Ч3.11б, A1409) над таблицей — форма на месте списка; 201 — карточка из кэша и
 // «Аудит № N создан». Черновик формы стирают сигналы сеанса, пока экран на месте.
+// Отборы (г1, A1897–A1907) — состояние экрана рядом с видом и страницей: показанное и сбой — только
+// выбранных отборов, числа над таблицей — всей очереди.
 import { Button, Card, Container, Group, SegmentedControl, Table, Text } from '@mantine/core';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState, type ReactNode } from 'react';
 
 import {
+  type AuditFilters,
   type AuditItem,
   type AuditList,
   type AuditQueue,
   type AuditStatus,
   type AuditView,
   fetchAuditList,
+  listPath,
+  type ListQuery,
 } from '../api/audits';
+import { getAllSets, SETS_KEY } from '../api/sets';
 import { TableHead } from '../theme/table';
 import { words } from '../words';
 
 import { AuditPage } from './AuditPage';
+import { isFiltered, NO_FILTERS } from './choice';
 import { CreatePage, useDraftReset } from './CreatePage';
+import { Filters } from './Filters';
 import { formatDuration, formatMoment, formatReady } from './format';
 import { pollInterval } from './poll';
 import classes from './queue.module.css';
@@ -58,13 +66,13 @@ const COLUMNS: Readonly<Record<AuditView, readonly string[]>> = {
 };
 
 /** Классы `queue.module.css`: ярусы на телефоне и обрезка домена (A810). */
-const queue = classes as Readonly<Record<'table' | 'lead' | 'action' | 'domain', string>>;
+const css = classes as Readonly<Record<'table' | 'lead' | 'action' | 'domain', string>>;
 
 /** Ячейка на телефоне: номер и сайт — сверху, «Действия» — во всю ширину, прочие — парами. */
 const TIER: Readonly<Partial<Record<string, string>>> = {
-  [columns.id]: queue.lead,
-  [columns.site]: queue.lead,
-  [columns.actions]: queue.action,
+  [columns.id]: css.lead,
+  [columns.site]: css.lead,
+  [columns.actions]: css.action,
 };
 
 /** Статусы строки чисел после «В работе» — в порядке спеки. */
@@ -104,7 +112,7 @@ function Placeholder({ view }: { view: AuditView }) {
 function Site({ item }: { item: AuditItem }) {
   return (
     <>
-      <Text fz="sm" className={queue.domain}>
+      <Text fz="sm" className={css.domain}>
         {item.domain}
       </Text>
       <Text fz="xs" c="dimmed">
@@ -163,12 +171,24 @@ function Row({ view, item, now, onOpen }: RowProps) {
   );
 }
 
+interface RowsProps {
+  view: AuditView;
+  list: AuditList;
+  filtered: boolean;
+  onOpen: OnOpen;
+}
+
+/** Слова пустого списка: пустой итог отборов — не пустая очередь (A1901). */
+function emptyWords(view: AuditView, filtered: boolean): string {
+  if (filtered) return words.audits.filters.empty;
+  return view === 'current' ? words.audits.empty : words.audits.emptyFinished;
+}
+
 /** Строки страницы. Пусто — только при `total` 0: пустая страница при `total` больше нуля —
  *  переход на последнюю, слов пустоты нет. */
-function Rows({ view, list, onOpen }: { view: AuditView; list: AuditList; onOpen: OnOpen }) {
+function Rows({ view, list, filtered, onOpen }: RowsProps) {
   if (list.total === 0) {
-    const empty = view === 'current' ? words.audits.empty : words.audits.emptyFinished;
-    return <Wide span={COLUMNS[view].length}>{empty}</Wide>;
+    return <Wide span={COLUMNS[view].length}>{emptyWords(view, filtered)}</Wide>;
   }
   const now = new Date();
   return list.items.map((item) => (
@@ -176,15 +196,20 @@ function Rows({ view, list, onOpen }: { view: AuditView; list: AuditList; onOpen
   ));
 }
 
-/** Строка чисел над «Текущими»: «В работе k из N», затем сколько аудитов в каждом статусе. */
-function Counts({ queue: { limit, counts } }: { queue: AuditQueue }) {
+/** Строка чисел над «Текущими»: «В работе k из N», затем сколько аудитов в каждом статусе. Числа —
+ *  всей очереди; при отборе это сказано (A1906). */
+function Counts({ queue, filtered }: { queue: AuditQueue; filtered: boolean }) {
+  const { limit, counts } = queue;
   const inWork = words.audits.inWork(counts.running);
   const head = limit === null ? inWork : `${inWork} ${words.audits.ofLimit(limit)}`;
   const rest = COUNTED.map((status) => {
     const word = words.audits.statuses[status].toLowerCase();
     return `${word} ${String(counts[status])}`;
   });
-  return <Text mt="md">{[head, ...rest].join(words.audits.countsSeparator)}</Text>;
+  const line = [head, ...rest].join(words.audits.countsSeparator);
+  if (!filtered) return <Text mt="md">{line}</Text>;
+  const inside = line.charAt(0).toLowerCase() + line.slice(1);
+  return <Text mt="md">{words.audits.filters.wholeQueue(inside)}</Text>;
 }
 
 /** «Назад», «Дальше» и «Показаны a–b из n» под таблицей; одна страница — ничего. */
@@ -226,40 +251,41 @@ function Opened({ id, made, onBack }: { id: number; made: boolean; onBack: () =>
   );
 }
 
-/** Последний удачный ответ вида и время его прихода. */
+/** Последний удачный ответ: его вид, область показанного и время прихода. */
 interface Kept {
   view: AuditView;
+  scope: string;
   list: AuditList;
   at: number;
 }
 
 /**
- * Показанное — последний удачный ответ этого вида: переход страницы показывает его до ответа и при
- * сбое, с его подписью и временем; чужой вид его не даёт. У библиотеки заготовка данных при сбое
- * пропадает — ответ помнит экран.
+ * Показанное — последний удачный ответ области `scope` — вида и отборов: переход страницы
+ * показывает его до ответа и при сбое, с его подписью и временем; другой вид и другой отбор его не
+ * дают. У библиотеки заготовка данных при сбое пропадает — ответ помнит экран. Числа очереди от
+ * отбора не зависят: до ответа нового отбора они — из последнего ответа вида, и ряд не прыгает.
  */
-function useKept(view: AuditView, data: AuditList | undefined, at: number): Kept | null {
-  const [kept, setKept] = useState<Kept | null>(null);
-  if (data && (kept?.list !== data || kept.at !== at)) setKept({ view, list: data, at });
-  return kept?.view === view ? kept : null;
+function useKept(view: AuditView, scope: string, data: AuditList | undefined, at: number) {
+  const [last, setLast] = useState<Kept | null>(null);
+  if (data && (last?.list !== data || last.at !== at)) setLast({ view, scope, list: data, at });
+  return {
+    kept: last?.scope === scope ? last : null,
+    queue: last?.view === view ? last.list.queue : null,
+  };
 }
 
 /**
- * Список вида и страницы: смена вида и страницы отменяет прежний запрос — запрос берёт сигнал;
- * опрос — `pollInterval` от вида, данных и ошибки; пока открыта карточка, запроса нет. Пустая
- * страница при `total` больше нуля — переход на последнюю.
+ * Список по запросу экрана: смена вида, страницы и отбора отменяет прежний запрос — запрос берёт
+ * сигнал; опрос — `pollInterval` от вида, данных и ошибки; пока открыта карточка, запроса нет.
+ * Пустая страница при `total` больше нуля — переход на последнюю.
  */
-function useAuditList(
-  view: AuditView,
-  page: number,
-  onPage: (page: number) => void,
-  enabled: boolean,
-) {
+function useAuditList(asked: ListQuery, onPage: (page: number) => void, enabled: boolean) {
   const query = useQuery({
-    queryKey: ['audits', view, page],
+    queryKey: ['audits', asked],
     enabled,
-    queryFn: ({ signal }) => fetchAuditList({ view, page, limit: LIMIT[view] }, signal),
-    refetchInterval: ({ state }) => pollInterval({ view, data: state.data, error: state.error }),
+    queryFn: ({ signal }) => fetchAuditList(asked, signal),
+    refetchInterval: ({ state }) =>
+      pollInterval({ view: asked.view, data: state.data, error: state.error }),
   });
   const { data } = query;
   useEffect(() => {
@@ -270,16 +296,25 @@ function useAuditList(
   return query;
 }
 
+/** Наборы для отбора — при открытии экрана, целиком и без опроса; читает их экран, а не ряд
+ *  отборов: возврат из карточки списка не перечитывает (A1903). */
+const useAllSets = () =>
+  useQuery({
+    queryKey: [...SETS_KEY, 'all'],
+    queryFn: ({ signal }) => getAllSets({ signal }),
+  });
+
 interface BodyProps {
   view: AuditView;
   shown: AuditList | undefined;
+  filtered: boolean;
   failure: string | null;
   onOpen: OnOpen;
 }
 
 /** Тело таблицы: данные — строки; сбой до данных — текст и повтор; до ответа — заготовка. */
-function Body({ view, shown, failure, onOpen, ...retry }: Retry & BodyProps) {
-  if (shown) return <Rows view={view} list={shown} onOpen={onOpen} />;
+function Body({ view, shown, filtered, failure, onOpen, ...retry }: Retry & BodyProps) {
+  if (shown) return <Rows view={view} list={shown} filtered={filtered} onOpen={onOpen} />;
   if (failure === null) return <Placeholder view={view} />;
   return (
     <Wide span={COLUMNS[view].length}>
@@ -288,49 +323,74 @@ function Body({ view, shown, failure, onOpen, ...retry }: Retry & BodyProps) {
   );
 }
 
-/** Экран «Аудиты». Повтор — только кнопкой, двойное нажатие — один запрос. Открытая карточка —
- *  состояние экрана рядом с видом и страницей: адрес — с б3. */
-export function QueuePage() {
+/** Вид, отборы и страница экрана: смена вида снимает «Статус» — у вида свои статусы, — прочие
+ *  отборы остаются; смена вида и отбора — всегда страница 1. */
+function useAsked() {
   const [view, setView] = useState<AuditView>('current');
+  const [filters, setFilters] = useState(NO_FILTERS);
   const [page, setPage] = useState(1);
+  const onFilters = (next: AuditFilters) => {
+    setFilters(next);
+    setPage(1);
+  };
+  const onView = (next: string) => {
+    setView(VIEWS.find((known) => known === next) ?? 'current');
+    onFilters({ ...filters, status: [] });
+  };
+  const asked: ListQuery = { view, page, limit: LIMIT[view], ...filters };
+  return { view, filters, asked, onView, onFilters, onPage: setPage };
+}
+
+/** Что стоит на месте списка: форма создания, карточка — или `null`, сам список. Черновик формы
+ *  стирают сигналы сеанса, пока экран на месте (A1409). */
+function usePlace() {
   const [opened, setOpened] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState<number | null>(null);
   useDraftReset();
-  const query = useAuditList(view, page, setPage, opened === null && !creating);
-  const { data, dataUpdatedAt } = query;
-  const kept = useKept(view, data, dataUpdatedAt);
-  const { failure, stale, retry } = useReading(query, `${view}:${String(page)}`);
-  const onView = (next: string) => {
-    setView(VIEWS.find((known) => known === next) ?? 'current');
-    setPage(1);
-  };
-  const shown = kept?.list;
   const show = (id: number, made: boolean): void => {
     setCreating(false);
     setCreated(made ? id : null);
     setOpened(id);
   };
+  const back = (): void => {
+    setOpened(null);
+    setCreated(null);
+  };
+  let instead: ReactNode = null;
   if (creating) {
-    return (
+    instead = (
       <CreatePage
         onBack={() => setCreating(false)}
         onCreated={(card) => show(card.id, true)}
         onOpen={(id) => show(id, false)}
       />
     );
+  } else if (opened !== null) {
+    instead = <Opened id={opened} made={created === opened} onBack={back} />;
   }
-  if (opened !== null) {
-    const back = (): void => {
-      setOpened(null);
-      setCreated(null);
-    };
-    return <Opened id={opened} made={created === opened} onBack={back} />;
-  }
+  return { instead, onOpen: setOpened, onCreate: () => setCreating(true) };
+}
+
+/** Экран «Аудиты». Повтор — только кнопкой, двойное нажатие — один запрос. Открытая карточка —
+ *  состояние экрана рядом с видом, отборами и страницей: адрес — с б3. */
+export function QueuePage() {
+  const { view, filters, asked, onView, onFilters, onPage } = useAsked();
+  const { instead, onOpen, onCreate } = usePlace();
+  const query = useAuditList(asked, onPage, instead === null);
+  const sets = useAllSets();
+  const scope = listPath({ ...asked, page: 1 });
+  const { kept, queue } = useKept(view, scope, query.data, query.dataUpdatedAt);
+  const { failure, stale, retry } = useReading(query, listPath(asked));
+  const filtered = isFiltered(filters);
+  // Сбой до данных отбора: опроса у него нет, и прежние числа застыли бы без времени — их нет.
+  const counted = view === 'current' && (kept !== null || failure === null) ? queue : null;
+  const body = { view, shown: kept?.list, filtered, failure, onOpen, ...retry };
+  if (instead !== null) return instead;
   return (
     <Container component="section" pt="md" aria-label={words.audits.title}>
       <Group justify="flex-end" mb="md">
-        <Button onClick={() => setCreating(true)}>{words.create.open}</Button>
+        <Button onClick={onCreate}>{words.create.open}</Button>
       </Group>
       <Card p="lg">
         <SegmentedControl
@@ -338,17 +398,18 @@ export function QueuePage() {
           onChange={onView}
           data={VIEWS.map((value) => ({ value, label: words.audits.views[value] }))}
         />
-        {view === 'current' && shown && <Counts queue={shown.queue} />}
+        {counted && <Counts queue={counted} filtered={filtered} />}
+        <Filters view={view} filters={filters} sets={sets} onFilters={onFilters} />
         {kept && stale !== null && <Stale text={stale} at={kept.at} {...retry} />}
         <Table.ScrollContainer minWidth={0} mt="md">
-          <Table aria-label={words.audits.title} className={queue.table}>
+          <Table aria-label={words.audits.title} className={css.table}>
             <TableHead columns={COLUMNS[view]} />
             <Table.Tbody>
-              <Body view={view} shown={shown} failure={failure} onOpen={setOpened} {...retry} />
+              <Body {...body} />
             </Table.Tbody>
           </Table>
         </Table.ScrollContainer>
-        {shown && <Pages list={shown} onPage={setPage} />}
+        {kept && <Pages list={kept.list} onPage={onPage} />}
       </Card>
     </Container>
   );

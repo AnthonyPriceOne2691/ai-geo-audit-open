@@ -4,8 +4,9 @@
 // номер набора; исход не того вида — отказ формы. Наборы и каталог выдуманы (`test/sets.ts`).
 import { describe, expect, it } from 'vitest';
 
+import { sample } from '../test/contract';
 import { answer, json, requests } from '../test/server';
-import { ALPHA, CATALOG_EMPTY, CATALOG_K, GAMMA, ITEMS_N } from '../test/sets';
+import { ALPHA, CATALOG_EMPTY, CATALOG_K, GAMMA, ITEMS_N, listPath, setItem } from '../test/sets';
 import { words } from '../words';
 
 import { ApiError } from './client';
@@ -15,6 +16,7 @@ import {
   createSet,
   describeSet,
   discardDraft,
+  getAllSets,
   getCatalog,
   getSet,
   getSets,
@@ -22,10 +24,14 @@ import {
   isOutcome,
   isSetCard,
   isSetPage,
+  nextOffset,
   PAGE,
   publishDraft,
+  rowsOf,
   saveDraft,
   type Outcome,
+  type SetItem,
+  type SetPage,
 } from './sets';
 
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
@@ -70,6 +76,53 @@ describe('A1680: вид списка наборов', () => {
       '/api/sets?limit=50&offset=0',
       '/api/sets?limit=50&offset=50',
     ]);
+  });
+});
+
+const [ALL, A, B, G] = ITEMS_N as [SetItem, SetItem, SetItem, SetItem];
+const page = (items: SetItem[], total: number): SetPage => ({ items, total });
+
+describe('A1680: страницы списка подряд', () => {
+  it('A1680: страницы — строки по порядку, съехавший набор — один раз, первым приходом', () => {
+    const moved = { ...B, name: 'Бета позже' };
+    expect(rowsOf([page([ALL, A, B], 5), page([moved, G], 5)])).toEqual([ALL, A, B, G]);
+    expect(rowsOf([])).toEqual([]);
+  });
+
+  it('A1680: следующая страница — сдвиг по пришедшим строкам; всё пришло или пусто — конца', () => {
+    expect(nextOffset([page([ALL, A], 4)])).toBe(2);
+    expect(nextOffset([page([ALL, A], 4), page([B], 4)])).toBe(3);
+    expect(nextOffset([page([ALL, A], 4), page([B, G], 4)])).toBeUndefined();
+    expect(nextOffset([page([ALL, A], 4), page([], 4)])).toBeUndefined();
+    expect(nextOffset([])).toBeUndefined();
+  });
+});
+
+// Отбору «Набор» у «Аудитов» список нужен целиком; экранная сторона — A1904, A1905.
+describe('все наборы одним чтением', () => {
+  const rows = Array.from({ length: 50 }, (_, at) => setItem(100 + at, `Набор ${at}`, 'active'));
+  const last = rows[49] as SetItem;
+
+  it('страницы до `total`; набор на двух страницах — один раз; сигнал — у каждого запроса', async () => {
+    const tail = setItem(200, 'Последний', 'archived');
+    answer('GET', listPath(), json(200, page(rows, 52)));
+    answer('GET', listPath(50), json(200, page([last, tail], 52)));
+    const { signal } = new AbortController();
+    await expect(getAllSets({ signal })).resolves.toEqual([...rows, tail]);
+    expect(requests().map((seen) => seen.path)).toEqual([listPath(), listPath(50)]);
+    expect(requests().every((seen) => seen.init.signal instanceof AbortSignal)).toBe(true);
+  });
+
+  it('список короче `total` — пустая страница его кончает', async () => {
+    answer('GET', listPath(), json(200, page([ALL, A], 3)));
+    answer('GET', listPath(2), json(200, page([], 3)));
+    await expect(getAllSets()).resolves.toEqual([ALL, A]);
+  });
+
+  it('сбой второй страницы — ошибка: части списка нет', async () => {
+    answer('GET', listPath(), json(200, page(rows, 51)));
+    answer('GET', listPath(50), json(503, sample('busy').body));
+    await expect(getAllSets()).rejects.toMatchObject({ message: sample('busy').body.detail });
   });
 });
 

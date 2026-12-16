@@ -1,7 +1,8 @@
 """Живой шаг 6в-4 (A190, третья строка; A550; A549; A195, первая строка; A196; A548) — своим
 модулем, его зовёт `stack_oracle_up.py` (L343): заглушка канарейки на петле для трёх `up` живого
 подъёма, суд строк `verify` по записи канарейки, пересоздание api и суд строк `verify --logs` и
-`--journal` после третьего `up`, суд строки о хранилище journald у каждой сверки шага. Команды
+`--journal` после третьего `up`, суд строки о хранилище journald у каждой сверки шага и ответа
+поиска значений в конце. Команды
 `deploy.py` и их порядок — у шага; красное — `StepError`; в строках шага — имена частей и числа,
 значений нет (A183)."""
 
@@ -10,12 +11,13 @@ from __future__ import annotations
 import json
 import re
 import socket
+import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qs
 
-from stack_oracle_check import root
+from stack_oracle_check import must, root
 from stack_oracle_compose import StepError
 
 if TYPE_CHECKING:
@@ -208,3 +210,11 @@ def stored(said: list[str], checks: int) -> str:
     if wrong:
         raise StepError(f"хранилище journald: {'; '.join(wrong)}")
     return "; ".join(dict.fromkeys(after))
+
+
+def no_values(done: subprocess.CompletedProcess[str]) -> None:
+    """Ответ помощника `leaks` в конце шага (A183, A545): помощник отказал или нашёл — красное;
+    в нём имена, самих значений нет."""
+    must(done, "поиск значений")
+    if (found := done.stdout.strip()) != "0":
+        raise StepError(f"значения в выводе, истории или журнале хода: {found}")

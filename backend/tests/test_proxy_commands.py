@@ -141,6 +141,40 @@ def test_a208_install_builds_from_the_clone_and_the_server_file(stand: Stand) ->
     assert not stand.places.site.exists() and not stand.places.enabled.is_symlink()
 
 
+@pytest.mark.parametrize("then", ["install", "rollback"])
+@pytest.mark.parametrize("first", [True, False], ids=["первая установка", "поверх прежнего"])
+def test_a208_bad_file_of_a_killed_install_is_removed_by_the_next_command(
+    stand: Stand, monkeypatch: pytest.MonkeyPatch, first: bool, then: str
+) -> None:
+    """Процесс снят, пока `nginx -t` судил негодный файл: он остался в общем nginx, и `nginx -T` код
+    не 0. Повтор — `proxy install` или `proxy rollback` — сперва возвращает прежнее, а уже потом
+    читает конфиг машины: «конфиг машины не читается» оставило бы файл лежать."""
+    assert stand.run("proxy", "password") == 0
+    if not first:
+        assert stand.run("proxy", "install") == 0, stand.said
+    old = stand.places.site.read_text(encoding="utf-8") if not first else None
+    template = stand.ctx.paths.service / TEMPLATE
+    good = template.read_text(encoding="utf-8")
+    template.write_text(good + "# новое\n", encoding="utf-8")
+    stand.machine.unreadable, run = "# новое", stand.machine.run
+    base.broken(stand, ("nginx", "-t"), 2, KeyboardInterrupt())
+    install = importlib.import_module("proxy_install")
+    with monkeypatch.context() as cut, pytest.raises(KeyboardInterrupt):
+        cut.setattr(install, "restore", lambda _job: None)
+        stand.run("proxy", "install")
+    monkeypatch.setattr(stand.machine, "run", run)
+    assert stand.machine.run(("nginx", "-T")).code == 1, "файл негоден и лежит в nginx"
+    template.write_text(good + "# исправлено\n", encoding="utf-8")
+    assert stand.run("proxy", then) == 0, stand.said
+    assert "прошлая установка оборвана — прежнее состояние возвращено" in stand.said
+    now = stand.places.site.read_text(encoding="utf-8") if stand.places.site.exists() else None
+    if then == "install":
+        assert now is not None and now.endswith("# исправлено\n")
+    else:
+        assert now == old
+    assert stand.machine.loaded == now
+
+
 @pytest.mark.parametrize(
     ("over", "why"),
     [
@@ -202,7 +236,7 @@ def test_a209_cert_command_passes_the_owner_words(
     allowed = importlib.import_module("proxy_cert").Allowed
     assert [args[4] for args in seen] == [allowed(), allowed("a1", True, True)]
     job, site, conf, snippet, _allowed = seen[0]
-    assert (site, job.gid, job.backup) == (SITE, os.getgid(), stand.ctx.paths.deploy_dir)
+    assert (site, job.gid(), job.backup) == (SITE, os.getgid(), stand.ctx.paths.deploy_dir)
     assert f"server_name {SITE};" in conf
     assert snippet == (ROOT / HEADERS).read_text(encoding="utf-8")
 

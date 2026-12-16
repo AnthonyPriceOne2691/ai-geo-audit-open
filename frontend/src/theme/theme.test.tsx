@@ -14,6 +14,7 @@ import {
   Container,
   DEFAULT_THEME,
   Paper,
+  PasswordInput,
   Radio,
   SegmentedControl,
   Table,
@@ -961,5 +962,33 @@ describe('контраст подписи кнопок', () => {
     ];
     const low = pairs.filter(([text, fill]) => contrast(text ?? '', fill ?? '') < 4.5);
     expect(low).toEqual([]);
+  });
+});
+
+// A1620: кнопка показа пароля (`ActionIcon` поля пароля) — с движением нажатия кнопок темы: волна от
+// точки нажатия (F43); с «меньше движения» в системе — без движения (F44).
+describe('A1620: нажатие кнопки показа пароля', () => {
+  /** Нажать кнопку показа (Mantine скрыл её от чтения с экрана) и сосчитать волны на ней; размер
+   *  кнопки задаёт тест: в jsdom он нулевой. */
+  function wavesOnPress(): number {
+    renderWithProviders(<PasswordInput label="Пароль" />);
+    const [show] = screen.getAllByRole('button', { hidden: true });
+    if (!show) throw new Error('кнопки показа пароля нет');
+    show.getBoundingClientRect = () => new DOMRect(0, 0, 28, 28);
+    show.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 14, clientY: 14 }));
+    return show.querySelectorAll(`.${classes.ripple ?? 'нет класса ripple'}`).length;
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('A1620: нажатие кнопки показа пароля — волна от точки нажатия, как у кнопок темы', () => {
+    expect(wavesOnPress()).toBe(1);
+  });
+
+  it('A1620: с «меньше движения» в системе — нажатие без волны', () => {
+    vi.stubGlobal('matchMedia', reducedMotion);
+    expect(wavesOnPress()).toBe(0);
   });
 });

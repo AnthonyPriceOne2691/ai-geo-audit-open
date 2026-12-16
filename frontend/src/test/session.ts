@@ -1,6 +1,7 @@
-// Образцы и помощники сеанса для тестов без React (Ч1.10а): ключ пропуска, пропуска `S` и `S2`,
-// «кто я» Админа и хранилище в памяти — в среде node `localStorage` нет или он бросает (проба T0 6
-// плана); вход до рендера и ответ ворот сервиса по пропуску запроса.
+// Образцы и помощники сеанса для тестов без React (Ч1.10а, Ч1.10б): ключ пропуска, пропуска `S`,
+// `S2` и `S3`, «кто я» четырёх учёток, пароли и время выдачи `S`; хранилище в памяти — в среде node
+// `localStorage` нет или он бросает (проба T0 6 плана); вход до рендера и ответ ворот сервиса по
+// пропуску запроса.
 import type { Pass } from '../api/pass';
 
 import { reply, sample } from './contract';
@@ -12,12 +13,23 @@ export const KEY = 'ai-geo-audit-pass';
 /** Путь «кто я» договора Ч1.9 — литералом: порчу пути тест видит промахом. */
 export const ME_PATH = '/api/auth/me';
 
+/** Сроки образцов — далеко впереди: тесты без управляемых часов идут по часам стены,
+ *  а срок пропуска клиент сверяет перед каждым запросом (Ч1.10б, A1611) — пропуск им годен. */
 export const S: Pass = {
   token: 't1',
-  expires_at: '2026-12-10T14:00:00Z',
-  session_ends_at: '2026-12-11T01:00:00Z',
+  expires_at: '2099-12-10T14:00:00Z',
+  session_ends_at: '2099-12-11T01:00:00Z',
 };
-export const S2: Pass = { ...S, token: 't2' };
+/** Пропуск другого входа: свой конец входа — так экран отличает новый вход от продления (A1607). */
+export const S2: Pass = { ...S, token: 't2', session_ends_at: '2099-12-11T02:00:00Z' };
+/** Пропуск того же входа после продления: новый токен, конец входа прежний (A1607). */
+export const S3: Pass = { ...S, token: 't3', expires_at: '2099-12-10T14:05:01Z' };
+/** Время сервиса, когда выдан `S`: пропуск на час простоя (A1602–A1612). */
+export const T0 = Date.parse('2099-12-10T13:00:00Z');
+/** Пароли образца: текущий или временный `P` и новый `P2`. Отличимые строки: страж утечки ищет их
+ *  в тексте экрана, в адресе и в `console` (A716). */
+export const P = 'moss-lantern-river-seven';
+export const P2 = 'quiet-harbor-copper-violin-forty';
 export const ME_A = {
   id: 1,
   email: 'a@example.test',
@@ -25,6 +37,22 @@ export const ME_A = {
   rights: ['costs', 'journal', 'keys', 'settings', 'users'],
   must_change_password: false,
 };
+export const ME_M = {
+  id: 2,
+  email: 'm@example.test',
+  role: 'manager',
+  rights: ['costs', 'settings'],
+  must_change_password: false,
+};
+export const ME_U = {
+  id: 3,
+  email: 'u@example.test',
+  role: 'user',
+  rights: [],
+  must_change_password: false,
+};
+/** Учётка с разовым паролем после выдачи: признак «сменить пароль» (A1600, A1613). */
+export const ME_N = { ...ME_U, id: 4, email: 'n@example.test', must_change_password: true };
 
 /** Хранилище в памяти для среды node — методы, что зовёт `pass.ts`; пропуск — сразу в ключе. */
 export function memoryStorage(pass?: Pass): Storage {

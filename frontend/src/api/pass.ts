@@ -42,6 +42,10 @@ export function readPass(): Pass | null {
   }
 }
 
+/** Вход, которому принадлежит пропуск, — его конец: продление меняет токен, а вход тот же (A1607);
+ *  новый вход кончается в своё время. Пропуска нет — `null`. */
+export const loginOf = (pass: Pass | null): string | null => pass?.session_ends_at ?? null;
+
 /** Положить пропуск: в хранилище, а если оно бросает — в память вкладки. */
 export function savePass(pass: Pass): void {
   try {

@@ -47,6 +47,7 @@ import pytest
 from mutmut.configuration import config
 from mutmut.mutation.trampoline import set_mutant_under_test
 from mutmut.runners.harness import BadTestExecutionCommandsException, PytestRunner
+from mutmut.state import state
 from mutmut.utils.file_utils import setup_source_paths
 from mutmut.utils.format_utils import mangled_name_from_mutant_name
 
@@ -338,6 +339,8 @@ def judge(mutant: str, tests: list[str], stats: Stats) -> str:
 
 def run(seen: Path, names: Sequence[str]) -> None:
     stats = Stats(STATS)
+    # Срок сторожа порчи (`hang_guard.mutant_hang`) — по замерам теста в состоянии mutmut.
+    state().duration_by_test.update(stats.duration)
     setup_source_paths()
     os.environ["PY_IGNORE_IMPORTMISMATCH"] = "1"
     os.chdir("mutants")

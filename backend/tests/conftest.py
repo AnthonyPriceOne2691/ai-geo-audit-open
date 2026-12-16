@@ -29,8 +29,9 @@ import mutation_db
 import params_sample
 import pytest
 import redistools
-from hang_guard import (  # noqa: F401 -- сторож модулей воркера подключается по именам
+from hang_guard import (  # noqa: F401 -- сторожа подключаются по именам
     hang_dump,
+    mutant_hang,
     pytest_configure,
 )
 from hypothesis import settings

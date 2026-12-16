@@ -4,7 +4,11 @@
 
 Модулям тестов воркера сигнал не годится: rq на каждой задаче ставит свой обработчик SIGALRM и
 снимает его. Их сторож — `hang_dump`: поток `faulthandler`, стеки всех потоков в настоящий поток
-ошибок и выход процесса с кодом 1 — mutmut считает такую порчу убитой, а не сроком."""
+ошибок и выход процесса с кодом 1 — mutmut считает такую порчу убитой, а не сроком.
+
+Прочим модулям сторож нужен только под порчей: тест может ждать не цикла, а замка, очереди или
+чужого ответа, и заранее такие места не перечислить (CI №83, порча 3 `_on_loop`; №84, порча 17
+`_write`). Его ставит `mutant_hang` каждому тесту."""
 
 from __future__ import annotations
 
@@ -12,7 +16,8 @@ import contextlib
 import faulthandler
 import os
 import signal
-from collections.abc import Iterator
+import sys
+from collections.abc import Iterator, Mapping
 
 import pytest
 
@@ -32,6 +37,10 @@ BODY_WATCH = 90
 #: Порчу, что висит, сторож кончает раньше срока mutmut, 15 × (оценка тестов порчи + 1) с, при
 #: оценке больше 3 с; при меньшей её снимает сам mutmut. Замер — decisions Ч4.1б.
 WORKER_WATCH = 60
+
+#: Во сколько раз тест под порчей вправе идти дольше своего замера в фазе статистики mutmut. Срок
+#: порчи у mutmut — 15 × (сумма замеров её тестов + 1) с — всегда больше.
+MUTANT_TIMES = 5
 
 _BODY_WATCHED: set[object] = set()
 #: Копия настоящего потока ошибок, снятая в `pytest_configure`: перехват pytest тогда снят.
@@ -91,4 +100,28 @@ def hang_dump() -> Iterator[None]:
     """Сторож модулей тестов воркера на весь тест — подготовку, вызов и уборку после себя;
     подключается строкой `pytestmark = pytest.mark.usefixtures("hang_dump")`."""
     with dump_on_hang(WORKER_WATCH):
+        yield
+
+
+def mutant_limit(nodeid: str, environ: Mapping[str, str] = os.environ) -> float | None:
+    """Срок теста под порчей, с: `MUTANT_TIMES` его замеров, но не меньше `WATCH`. Вне порчи и без
+    замера — None, сторожа нет: ложное «убит» хуже срока."""
+    state = sys.modules.get("mutmut.state")
+    if "__mutmut_" not in environ.get("MUTANT_UNDER_TEST", "") or state is None:
+        return None
+    measured = state.state().duration_by_test.get(nodeid)
+    return None if measured is None else max(WATCH, MUTANT_TIMES * measured)
+
+
+@pytest.fixture(autouse=True)
+def mutant_hang(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Под порчей каждый тест — под сторожем без сигнала: порча, с которой он не кончается, убита, а
+    не «без вердикта». Цена: порча, что лишь замедлила тест дольше этого срока, тоже «убита». Прогон
+    убивших тестов после порч (`scripts/mutation_run.py`) доказывает только, что тест исправен. У
+    модулей с `hang_dump` таймер — их."""
+    limit = mutant_limit(request.node.nodeid)
+    if limit is None:
+        yield
+        return
+    with dump_on_hang(limit):
         yield

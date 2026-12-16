@@ -290,6 +290,16 @@ def test_a1806_looping_mutant_meets_the_wall_limit(tmp_path: Path) -> None:
     assert (code, seen) == (0, [("timeout", LOOP)]), out
 
 
+def test_a1806_hanging_mutant_is_killed_by_the_watch_of_its_test(tmp_path: Path) -> None:
+    """A1806: сторож `hang_guard.mutant_hang` берёт срок по замеру теста из той же статистики —
+    зависшая порча кончает процесс раньше срока порчи, самопроверка говорит `killed`."""
+    where = tree(tmp_path, {FN: [("test_add", 0.01)]})
+    conftest = "import hang_guard\nfrom hang_guard import mutant_hang\n\nhang_guard.WATCH = 0.5\n"
+    (where / "mutants" / "tests" / "conftest.py").write_text(conftest, encoding="utf-8")
+    code, seen, _, out = recheck(where, LOOP, PYTHONPATH=str(HERE))
+    assert (code, seen) == (0, [("killed", LOOP)]), out
+
+
 def test_a1806_child_runs_under_the_cpu_limit_of_mutmut(tmp_path: Path) -> None:
     """A1806: у ребёнка предел CPU — `ceil((Σ + c) × m × 2)` с по умолчаниям mutmut (15 и 1)."""
     limit = tmp_path / "limit.txt"

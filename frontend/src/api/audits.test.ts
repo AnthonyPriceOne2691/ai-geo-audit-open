@@ -2,13 +2,23 @@
 // A800: договор списка `GET /api/audits` — образцы и годные случаи — данные; каждая порча — ошибка
 // вида `not-service` со словами клиента; лишнее поле не мешает. Без номера — края сверх спеки
 // (L225, L269), путь запроса из разобранных значений, пустой `current` образцов и отмена сигналом.
+// A817 (Ч3.12б2): договор карточки `GET /api/audits/{id}` — образцы `C(s)` и годные — данные,
+// порчи — `not-service`.
 import { describe, expect, it } from 'vitest';
 
-import { answerQueue, CURRENT_PATH, EMPTY_CURRENT, L_cur, L_fin } from '../test/audits';
+import { answerQueue, CARDS, CURRENT_PATH, EMPTY_CURRENT, L_cur, L_fin } from '../test/audits';
 import { answer, json, requests } from '../test/server';
 import { words } from '../words';
 
-import { type AuditList, fetchAuditList, isAuditList } from './audits';
+import {
+  type AuditCard,
+  type AuditList,
+  cardPath,
+  fetchAuditCard,
+  fetchAuditList,
+  isAuditCard,
+  isAuditList,
+} from './audits';
 
 type Json = Record<string, unknown>;
 type Case = [what: string, path: string, value: unknown];
@@ -30,13 +40,13 @@ function step(object: Json, name: string): Json {
   return next as Json;
 }
 
-/** `L_cur` с одним полем по пути (`queue.limit`, `#21.status`); `undefined` — поля нет. */
-function changed(path: string, value: unknown): Json {
-  const list = structuredClone(L_cur) as unknown as Json;
+/** Образец с одним полем по пути (`queue.limit`, `#21.status`); `undefined` — поля нет. */
+function changed(path: string, value: unknown, base: object = L_cur): Json {
+  const copy = structuredClone(base) as Json;
   const names = path.split('.');
   const last = names.pop() ?? '';
-  names.reduce(step, list)[last] = value;
-  return list;
+  names.reduce(step, copy)[last] = value;
+  return copy;
 }
 
 /** Ответ сервиса на запрос экрана — и чтение списка клиентом. */
@@ -153,5 +163,57 @@ describe('Запрос списка', () => {
     );
     expect(error).toBe(controller.signal.reason);
     expect(requests()).toHaveLength(0);
+  });
+});
+
+const CARD_PATH = '/api/audits/21';
+const STATUSES = Object.keys(CARDS) as (keyof typeof CARDS)[];
+
+/** Ответ сервиса на карточку № 21 — и чтение карточки клиентом. */
+function readCard(body: unknown): Promise<AuditCard> {
+  answer('GET', CARD_PATH, json(200, body));
+  return fetchAuditCard(21, new AbortController().signal);
+}
+
+const CARD_VALID: readonly Case[] = [
+  ['`launched_by` `null`', 'launched_by', null],
+  ['`launched_by` с почтой', 'launched_by', { role: 'admin', email: 'boss@example.test' }],
+  ['`email` `null`', 'launched_by', { role: 'user', email: null }],
+  ['путь страницы в процентной форме', 'priority_pages', ['/%D1%86%D0%B5%D0%BD%D1%8B?from=main']],
+];
+
+const CARD_BROKEN: readonly Case[] = [
+  ['`set` без `version`', 'set.version', undefined],
+  ['`logs_ai_bots` "maybe"', 'logs_ai_bots', 'maybe'],
+  ['`sc_video_indexed` "yes"', 'sc_video_indexed', 'yes'],
+  ['`launched_by` без `role`', 'launched_by.role', undefined],
+  ['`launched_by.role` "owner"', 'launched_by.role', 'owner'],
+  ['`duration.fact` −1', 'duration.fact', -1],
+  ['`finished_at` без `Z`', 'finished_at', '2026-12-10T14:15:00'],
+  ['`priority_pages` не список', 'priority_pages', '/'],
+];
+
+describe('A817: договор карточки', () => {
+  it.each(STATUSES)('A817: образец `C(%s)` — данные', async (status) => {
+    expect(isAuditCard(CARDS[status])).toBe(true);
+    await expect(readCard(CARDS[status])).resolves.toEqual(CARDS[status]);
+  });
+
+  it.each(CARD_VALID)('A817: годный случай — %s', async (_what, path, value) => {
+    const card = changed(path, value, CARDS.running);
+    expect(isAuditCard(card)).toBe(true);
+    await expect(readCard(card)).resolves.toEqual(card);
+  });
+
+  it.each(CARD_BROKEN)('A817: порча — %s', async (_what, path, value) => {
+    const card = changed(path, value, CARDS.running);
+    expect(isAuditCard(card)).toBe(false);
+    await expect(readCard(card)).rejects.toMatchObject(NOT_SERVICE);
+  });
+
+  it('A817: карточка № 21 — `GET /api/audits/21`, путь от `/api/`, запрос один', async () => {
+    expect(cardPath(21)).toBe(CARD_PATH);
+    await readCard(CARDS.running);
+    expect(requests().map((seen) => `${seen.method} ${seen.path}`)).toEqual([`GET ${CARD_PATH}`]);
   });
 });

@@ -19,11 +19,15 @@ import {
 } from '@mantine/core';
 
 import buttonStyles from './button.module.css';
+import surfaceStyles from './surface.module.css';
+import tableStyles from './table.module.css';
 import { cssVar } from './tokens';
 
-// Имена классов есть в файле стилей, а тип модуля стилей у Vite — словарь строк: без приведения
+// Имена классов есть в файлах стилей, а тип модуля стилей у Vite — словарь строк: без приведения
 // каждое имя было бы `string | undefined`.
 const buttonClasses = buttonStyles as Readonly<Record<'root' | 'inner', string>>;
+const surfaceClasses = surfaceStyles as Readonly<Record<'card' | 'indicator' | 'label', string>>;
+const tableClasses = tableStyles as Readonly<Record<'cell', string>>;
 
 // Переменные схемы Mantine → роль токена. Значения — ссылками на tokens.css: цвет схемы
 // подставляет браузер, а в расчёты цвета Mantine OKLCH не попадает — его darken и lighten читают
@@ -227,8 +231,12 @@ export const theme = createTheme({
     }),
     // Card рисуется через Paper: умолчание здесь даёт карточке её 16 px.
     Paper: Paper.extend({ defaultProps: { radius: 'lg' } }),
-    // Фон карточки — `surface` (F11): у Mantine он прямо `white` и `dark-6`, мимо переменных.
-    Card: Card.extend({ styles: { root: { backgroundColor: cssVar('surface') } } }),
+    // Фон карточки — `surface` (F11): у Mantine он прямо `white` и `dark-6`, мимо переменных. Тень —
+    // токеном своей схемы правилом surface.module.css (A816).
+    Card: Card.extend({
+      classNames: { root: surfaceClasses.card },
+      styles: { root: { backgroundColor: cssVar('surface') } },
+    }),
     // Рабочая область одна на все экраны: не шире 1360 px вместе с полями по 28 px.
     Container: Container.extend({
       vars: () => ({ root: { '--container-size': cssVar('workspace') } }),
@@ -246,8 +254,10 @@ export const theme = createTheme({
     // 200 мс, а кривая бегунка — прямо `ease`; при «меньше движения» токен — 0. Выбранное положение
     // — `surface`, выбранная подпись — `ink` (F11): у Mantine белый и `dark-5`, чёрный и белый.
     // Подложка, подписи и разделители — ступенями палитр. Подпись — переменной корня: её пишет
-    // только пропс `color`, а его у переключателя нет.
+    // только пропс `color`, а его у переключателя нет. Тень бегунка и подпись под курсором —
+    // правилами surface.module.css (A816).
     SegmentedControl: SegmentedControl.extend({
+      classNames: { indicator: surfaceClasses.indicator, label: surfaceClasses.label },
       vars: () => ({
         root: {
           '--sc-color': cssVar('surface'),
@@ -265,12 +275,24 @@ export const theme = createTheme({
     // Цвета таблицы (F11): шапка — `sunken`, подписи колонок — `faint`, полоса строки — `sunken`;
     // подсветка строки — `tint` умолчанием `--table-hover-color`: пропс подсветки пишет свою
     // переменную, и она сильнее умолчания. Линии строк — ступенями палитр.
+    // Подписи колонок (A850) — 600 прописными, кегль и разрядка — токенами. Строка в ячейке не
+    // переносится: ширина колонки — по самому длинному содержимому, «62 %» не рвётся у знака. У
+    // ячейки тела — классом table.module.css: на телефоне таблица экрана его снимает.
     Table: Table.extend({
+      classNames: { td: tableClasses.cell },
       vars: () => ({ table: { '--table-striped-color': cssVar('sunken') } }),
       styles: {
         table: { '--table-hover-color': cssVar('tint') },
         thead: { backgroundColor: cssVar('sunken') },
-        th: { textAlign: 'center', color: cssVar('faint') },
+        th: {
+          textAlign: 'center',
+          whiteSpace: 'nowrap',
+          color: cssVar('faint'),
+          fontSize: cssVar('tableHeadSize'),
+          fontWeight: 600,
+          letterSpacing: cssVar('tableHeadTracking'),
+          textTransform: 'uppercase',
+        },
         td: { textAlign: 'center' },
       },
     }),

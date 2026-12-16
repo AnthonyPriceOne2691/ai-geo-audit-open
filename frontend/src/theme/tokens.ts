@@ -13,11 +13,14 @@ export function cssVar(role: string): string {
   return `var(${PREFIX}${role.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)})`;
 }
 
+// Значение в несколько строк — одной строкой: длинные тени форматтер переносит.
+const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
+
 function declarations(body: string): Block {
   const block: Block = {};
   for (const line of body.split(';')) {
     const at = line.indexOf(':');
-    if (at > 0) block[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+    if (at > 0) block[line.slice(0, at).trim()] = oneLine(line.slice(at + 1));
   }
   return block;
 }

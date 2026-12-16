@@ -9,6 +9,8 @@
   ],
   "ignorePatterns": ["/*", "!/frontend", "!/contracts", "/frontend/dist", "/frontend/coverage"],
   "concurrency": 4,
+  "timeoutMS": 30000,
+  "timeoutFactor": 4,
   "tempDirName": ".stryker-tmp",
   "jsonReporter": { "fileName": "reports/stryker/mutation.json" }
 }

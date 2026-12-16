@@ -24,7 +24,7 @@ import {
   defaultVariantColorsResolver,
   mergeMantineTheme,
 } from '@mantine/core';
-import { screen } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import type { CSSProperties, ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -32,6 +32,8 @@ import { contrast, contrastOf, inGamut, over, srgb } from '../test/contrast';
 import { renderWithProviders } from '../test/render';
 
 import classes from './button.module.css';
+import surface from './surface.module.css';
+import tables from './table.module.css';
 import { cssVariablesResolver, neutralStepsResolver, theme, variantColorResolver } from './theme';
 import { SCHEMES, cssVar, parseBlocks, schemeColors, type Scheme } from './tokens';
 
@@ -571,6 +573,121 @@ describe('таблица', () => {
     );
     const cells = [...screen.getAllByRole('columnheader'), ...screen.getAllByRole('cell')];
     expect(cells.map((cell) => cell.style.textAlign)).toEqual(Array(4).fill('center'));
+  });
+
+  it('строка в ячейке не переносится; у ячейки тела — классом: на телефоне таблица экрана его снимает', () => {
+    renderWithProviders(
+      <Table>
+        <Table.Thead>
+          <Table.Tr>
+            <Table.Th>Готово</Table.Th>
+          </Table.Tr>
+        </Table.Thead>
+        <Table.Tbody>
+          <Table.Tr>
+            <Table.Td>62 %</Table.Td>
+          </Table.Tr>
+        </Table.Tbody>
+      </Table>,
+    );
+    expect(screen.getByRole('columnheader').style.whiteSpace).toBe('nowrap');
+    // Стиль элемента сильнее любого правила файла: с ним длинное имя на телефоне не перенеслось бы.
+    const cell = screen.getByRole('cell', { name: '62 %' });
+    expect(cell.style.whiteSpace).toBe('');
+    expect(cell).toHaveClass(tables.cell ?? 'нет cell');
+    const css = parseBlocks(readFileSync(join(dirname(TOKENS), 'table.module.css'), 'utf8'));
+    expect(css.get('.cell')).toEqual({ 'white-space': 'nowrap' });
+    expect(css.get('@media (max-width: 48em) .table td')).toMatchObject({
+      'white-space': 'normal',
+    });
+  });
+
+  // Цвета шапки — ссылки на роли схемы, кегль и разрядка — на токены корня: в светлой и тёмной
+  // схемах шапка одна и та же, меняются только значения ролей (контраст `faint` на `sunken` — F11).
+  it('A850: шапка — подложка sunken, текст faint, 600, прописные; кегль, разрядка — токены', () => {
+    const tokens = [root['--audit-table-head-size'], root['--audit-table-head-tracking']];
+    expect(tokens).toEqual(['12px', '0.04em']);
+    const { container } = renderWithProviders(<Components />);
+    const head = element(container, 'th').style;
+    expect([element(container, 'thead').style.backgroundColor, head.color]).toEqual([
+      cssVar('sunken'),
+      cssVar('faint'),
+    ]);
+    expect([head.fontWeight, head.textTransform, head.fontSize, head.letterSpacing]).toEqual([
+      '600',
+      'uppercase',
+      cssVar('tableHeadSize'),
+      cssVar('tableHeadTracking'),
+    ]);
+  });
+});
+
+// A816: тени карточки и бегунка переключателя, подпись переключателя под курсором — правила
+// surface.module.css. Каскад jsdom не считает: тест читает файл с диска тем же разбором, что
+// токены, и судит, что тема ставит его классы.
+const SURFACE_CSS = readFileSync(join(dirname(TOKENS), 'surface.module.css'), 'utf8');
+const SURFACE = parseBlocks(SURFACE_CSS);
+const LIVE_LABEL = '.label:not([data-disabled], [data-active], [data-read-only])';
+const schemeRoot = (scheme: Scheme): string => `:root[data-mantine-color-scheme='${scheme}']`;
+
+// Тени образца вида по слоям: карточка и выбранное положение переключателя в двух схемах. Кромка
+// бегунка — `line` своей схемы.
+const SAMPLE_SHADOWS: Readonly<Record<string, readonly string[]>> = {
+  'card-light': [
+    '0 0 0 1px rgb(20 50 110 / .06)',
+    '0 1px 1px rgb(20 50 110 / .04)',
+    '0 6px 14px -4px rgb(20 50 110 / .08)',
+    '0 18px 36px -12px rgb(20 50 110 / .10)',
+  ],
+  'card-dark': [
+    '0 0 0 1px oklch(31% 0.018 255)',
+    'inset 0 1px 0 rgb(255 255 255 / .05)',
+    '0 14px 30px -12px rgb(0 0 0 / .5)',
+  ],
+  'segment-light': ['0 0 0 1px oklch(90% 0.010 250)', '0 1px 2px rgb(0 0 0 / .08)'],
+  'segment-dark': ['0 0 0 1px oklch(31% 0.018 255)', '0 1px 2px rgb(0 0 0 / .08)'],
+};
+
+describe('тени и подпись переключателя', () => {
+  it('A816: тень карточки и бегунка — токеном своей схемы, значения — по образцу вида', () => {
+    const shadows = [...SURFACE].flatMap(([head, rule]) =>
+      rule['box-shadow'] === undefined ? [] : [[head, rule['box-shadow']]],
+    );
+    const want = SCHEMES.flatMap((scheme) => [
+      [`${schemeRoot(scheme)} .card`, `var(--audit-shadow-card-${scheme})`],
+      [`${schemeRoot(scheme)} .indicator`, `var(--audit-shadow-segment-${scheme})`],
+    ]);
+    expect(Object.fromEntries(shadows)).toEqual(Object.fromEntries(want));
+    for (const [name, layers] of Object.entries(SAMPLE_SHADOWS)) {
+      expect(byValue(root[`--audit-shadow-${name}`] ?? ''), name).toBe(byValue(layers.join(', ')));
+    }
+  });
+
+  it('A816: подпись под курсором — ink под (hover: hover), при касании — под (hover: none)', () => {
+    expect(SURFACE.get(`@media (hover: hover) ${LIVE_LABEL}:hover`)).toEqual({
+      color: cssVar('ink'),
+    });
+    expect(SURFACE.get(`@media (hover: none) ${LIVE_LABEL}:active`)).toEqual({
+      color: cssVar('ink'),
+    });
+  });
+
+  it('A816: белого и чёрного библиотеки нет — в правилах только переменные токенов', () => {
+    const text = SURFACE_CSS.replace(/\/\*[\s\S]*?\*\//g, '').replace(/var\(--audit-[\w-]+\)/g, '');
+    const colors = /#[\da-f]{3,8}\b|\b(?:rgba?|hsla?|oklch|color-mix)\(|\b(?:white|black)\b|--/gi;
+    expect(text.match(colors)).toBeNull();
+  });
+
+  it('A816: тема ставит классы карточке, бегунку и подписям переключателя', async () => {
+    const { container } = renderWithProviders(<Components />);
+    expect(element(container, '.mantine-Card-root')).toHaveClass(surface.card ?? 'нет card');
+    const indicator = await waitFor(() =>
+      element(container, '.mantine-SegmentedControl-indicator'),
+    );
+    expect(indicator).toHaveClass(surface.indicator ?? 'нет indicator');
+    const labels = [...container.querySelectorAll('.mantine-SegmentedControl-label')];
+    expect(labels).toHaveLength(2);
+    for (const label of labels) expect(label).toHaveClass(surface.label ?? 'нет label');
   });
 });
 

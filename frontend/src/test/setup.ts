@@ -1,7 +1,12 @@
 // Обвязка тестов: матчеры DOM, ожидание экрана, заглушки matchMedia и ResizeObserver, уборка после
 // теста.
 import '@testing-library/jest-dom/vitest';
-import { focusManager, onlineManager } from '@tanstack/react-query';
+import {
+  defaultScheduler,
+  focusManager,
+  notifyManager,
+  onlineManager,
+} from '@tanstack/react-query';
 import { cleanup, configure } from '@testing-library/react';
 import { afterEach, beforeEach } from 'vitest';
 
@@ -58,10 +63,12 @@ afterEach(() => {
     window.localStorage.removeItem(SCHEME_KEY);
     window.localStorage.removeItem(PASS_KEY);
   }
-  // Сеть и фокус у библиотеки кэша — одни на модуль: `offline` одного теста иначе достался бы
-  // следующему (F35).
+  // Сеть, фокус и планировщик оповещений у библиотеки кэша — одни на модуль: `offline` одного
+  // теста иначе достался бы следующему (F35), а оповещения микрозадачей — тестам на настоящих
+  // часах (`test/clock.ts`).
   onlineManager.setOnline(true);
   focusManager.setFocused(undefined);
+  notifyManager.setScheduler(defaultScheduler);
   // Промахи — последними: их красное не срывает уборку выше (F30).
   checkMisses();
 });

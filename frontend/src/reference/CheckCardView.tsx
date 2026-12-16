@@ -14,7 +14,7 @@ const PARTS = ['norm', 'error', 'recommendation'] as const;
 function Texts({ card }: { card: CheckCard }) {
   return (
     <>
-      <Title order={3}>{`${card.code} · ${card.name}`}</Title>
+      <Title order={2} size="h3">{`${card.code} · ${card.name}`}</Title>
       {PARTS.map((part) => (
         <div key={part}>
           <Text mt="sm" fw={600}>

@@ -49,21 +49,26 @@ function useFields() {
   return { edits, texts, put, clear };
 }
 
-/** Правка справочника редакции `expected` — той, что видит человек. */
-export function useEditing(expected: number): Editing {
+/**
+ * Правка справочника; `shown` — редакция на экране. Запись называет редакцию, по которой правка
+ * начата (`base`): приехала посреди правки новая — сервис ответит «уже изменён», и чужая запись
+ * цела. Своя запись, чьё перечитывание ещё едет, уже известна: с неё и начата следующая правка.
+ */
+export function useEditing(shown: number): Editing {
   const client = useQueryClient();
   const fields = useFields();
   const write = useWrite();
   const [step, setStep] = useState<Step>('view');
   const [report, setReport] = useState<Report | null>(null);
   const [saved, setSaved] = useState<number | null>(null);
+  const [base, setBase] = useState(shown);
   const reset = (): void => {
     fields.clear();
     setReport(null);
     setStep('view');
   };
   const reread = (): Promise<void> => client.invalidateQueries({ queryKey: REFERENCE_KEY });
-  const body = changeBody(expected, fields.edits);
+  const body = changeBody(base, fields.edits);
   return {
     step,
     edits: fields.edits,
@@ -73,6 +78,7 @@ export function useEditing(expected: number): Editing {
     refused: write.refused,
     pending: write.pending,
     start: () => {
+      setBase(Math.max(shown, saved ?? 0));
       setSaved(null);
       setStep('edit');
     },

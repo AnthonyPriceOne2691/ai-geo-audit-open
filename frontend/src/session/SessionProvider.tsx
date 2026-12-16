@@ -14,11 +14,12 @@ import {
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { ApiError, getJson, onSession, postEmpty, type SessionEvent } from '../api/client';
+import { useReading } from '../api/failure';
 import { dropPass, loginOf, PASS_KEY, readPass, savePass, type Pass } from '../api/pass';
 import { words } from '../words';
 
 import { ChangePasswordPage } from './ChangePasswordPage';
-import { type Session, SessionContext } from './context';
+import { type Back, type Session, SessionContext } from './context';
 import { useLifetime, type Lifetime } from './lifetime';
 import { LoginPage, type Reason } from './LoginPage';
 import { isMe, type Me } from './me';
@@ -26,13 +27,25 @@ import { isMe, type Me } from './me';
 export const LOGOUT_PATH = '/api/auth/logout';
 
 /** Пропуск есть — вошёл: ждём «кто я» или знаем его, `change` — сервер велел сменить пароль; нет —
- *  вход с причиной. */
-type Entry = { pass: true; change: boolean } | { pass: false; reason: Reason };
+ *  вход с причиной. `back` — откуда пришли на вход (Ч1.11, A1640): у входа через экран входа он
+ *  есть, у пропуска из хранилища и после смены пароля — `null`. */
+type Entry =
+  | { pass: true; change: boolean; back: Back | null }
+  | { pass: false; reason: Reason; back: Back };
 
 /** Вход по хранилищу сейчас. Новый объект — новая отрисовка: после `clear()` наблюдатель «кто я»
  *  строит запрос заново только на ней (проба T0 3). */
-const entryOf = (reason: Reason): Entry =>
-  readPass() ? { pass: true, change: false } : { pass: false, reason };
+const entryOf = (reason: Reason, back: Back): Entry =>
+  readPass() ? { pass: true, change: false, back } : { pass: false, reason, back };
+
+/** Корень приложения — адрес вкладки на экране входа после ухода изнутри (A1644). */
+const ROOT = '/';
+
+/** Первый вход вкладки: пропуск в хранилище — без экрана входа; нет — с этого адреса, никого. */
+const firstEntry = (): Entry =>
+  readPass()
+    ? { pass: true, change: false, back: null }
+    : { pass: false, reason: null, back: { path: window.location.pathname, who: null } };
 
 /** Событие клиента — причина конца входа; «сменить пароль» — не конец. */
 const REASONS: Partial<Record<SessionEvent, Reason>> = {
@@ -74,23 +87,17 @@ function useEvents(
 
 /**
  * Ждём «кто я»: до первого ответа — «Проверяем вход…»; сбой — словами клиента или текстом сервера
- * и «Повторить», повтор — один запрос (A699). Пока едет повтор, на экране прежний ответ, кнопка в
- * загрузке (`UI_RULES.md`, «Отказы на экране»): у запроса без данных библиотека стирает ошибку на
- * каждой новой попытке, и прежний ответ помнит сам экран.
+ * и «Повторить», повтор — один запрос (A699), не раньше срока ответа «занято». Срок и прежний
+ * ответ, пока едет повтор, держит общее чтение экранов `useReading` (`UI_RULES.md`, «Отказы на
+ * экране»).
  */
 function Checking({ me }: { me: UseQueryResult<Me> }) {
-  const [said, setSaid] = useState<string | null>(null);
-  const failure = me.error?.message ?? said;
-  if (failure !== said) setSaid(failure);
+  const { failure, waiting, loading, onRetry } = useReading(me);
   return (
     <Container component="main" py="xl">
       <Text role="status">{failure ?? words.session.checking}</Text>
       {failure === null ? null : (
-        <Button
-          mt="sm"
-          loading={me.isFetching}
-          onClick={() => void me.refetch({ cancelRefetch: false })}
-        >
+        <Button mt="sm" disabled={waiting} loading={loading} onClick={onRetry}>
           {words.session.retry}
         </Button>
       )}
@@ -114,7 +121,7 @@ function Warning({ onGoOn }: { onGoOn: () => void }) {
  *  устройствах»; прочее — «сервер не подтвердил выход», и здесь вышли всё равно (вопрос 1 спеки):
  *  пропуск этого входа снят, кэш пуст. Вход, а не токен: нажатие «Выйти» могло и продлить его, и
  *  продлённый пропуск остался бы в хранилище. Пропуск нового входа цел. */
-function useLeave(client: QueryClient, finish: (reason: Reason) => void) {
+function useLeave(finish: (reason: Reason) => void) {
   const leaving = useRef(false);
   const [busy, setBusy] = useState(false);
   const leave = useCallback(() => {
@@ -133,12 +140,49 @@ function useLeave(client: QueryClient, finish: (reason: Reason) => void) {
         if (now !== null && loginOf(now) === leftLogin) dropPass(now.token);
         leaving.current = false;
         setBusy(false);
-        client.clear();
         finish(reason);
       })
       .catch(() => undefined);
-  }, [client, finish]);
+  }, [finish]);
   return { leaving, busy, leave };
+}
+
+/**
+ * Вход вкладки. Уход на вход — выход (`finish`) или потеря пропуска (`lose`): кэш пуст, строки
+ * после смены пароля нет, а адрес вкладки и учётка запомнены до `clear()`, пока «кто я» в кэше
+ * (Ч1.11, A1640). Путь — в памяти вкладки, в адресе — корень: перезагрузка экрана входа пути
+ * прежней страницы не найдёт и не отдаст его «ничьим» (A1644). «Кто я» не пришёл — чей был вход,
+ * неизвестно, и возврата нет никому. «Сменить пароль» клиента — `change`.
+ */
+function useEntry(client: QueryClient, say: (notice: string | null) => void) {
+  const [entry, setEntry] = useState(firstEntry);
+  const away = useCallback((): Back => {
+    const who = client.getQueryData<Me>(['me'])?.id ?? null;
+    const back = { path: who === null ? ROOT : window.location.pathname, who };
+    window.history.replaceState(null, '', ROOT);
+    client.clear();
+    say(null);
+    return back;
+  }, [client, say]);
+  const finish = useCallback(
+    (reason: Reason) => {
+      const back = away();
+      setEntry({ pass: false, reason, back });
+    },
+    [away],
+  );
+  const lose = useCallback(
+    (reason: Reason) => {
+      const back = away();
+      setEntry((was) => (was.pass ? entryOf(reason, back) : entryOf(was.reason, was.back)));
+    },
+    [away],
+  );
+  const change = useCallback(
+    () => setEntry((was) => (was.pass ? { ...was, change: true } : was)),
+    [],
+  );
+  return { entry, setEntry, finish, lose, change };
 }
 
 /**
@@ -151,35 +195,19 @@ function useLeave(client: QueryClient, finish: (reason: Reason) => void) {
  */
 export function SessionProvider({ children }: { children: ReactNode }) {
   const client = useQueryClient();
-  const [entry, setEntry] = useState(() => entryOf(null));
   const [notice, setNotice] = useState<string | null>(null);
   const [generation, setGeneration] = useState(0);
-  const finish = useCallback((reason: Reason) => {
-    setNotice(null);
-    setEntry({ pass: false, reason });
-  }, []);
-  const lose = useCallback(
-    (reason: Reason) => {
-      client.clear();
-      setNotice(null);
-      setEntry((was) => entryOf(was.pass ? reason : was.reason));
-    },
-    [client],
-  );
+  const { entry, setEntry, finish, lose, change } = useEntry(client, setNotice);
   const life = useLifetime(entry.pass, lose);
-  const out = useLeave(client, finish);
-  const change = useCallback(
-    () => setEntry((was) => (was.pass ? { ...was, change: true } : was)),
-    [],
-  );
+  const out = useLeave(finish);
   const begin = useCallback(
     (pass: Pass, me: Me) => {
       savePass(pass);
       life.note(pass);
       client.setQueryData(['me'], me);
-      setEntry({ pass: true, change: false });
+      setEntry((was) => ({ pass: true, change: false, back: was.pass ? null : was.back }));
     },
-    [client, life],
+    [client, life, setEntry],
   );
   const enter = useCallback(
     (pass: Pass, me: Me) => {
@@ -207,12 +235,23 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     staleTime: Infinity,
     refetchOnWindowFocus: 'always',
   });
+  const reread = useCallback(() => void client.invalidateQueries({ queryKey: ['me'] }), [client]);
+  const back = entry.pass ? entry.back : null;
   const session = useMemo<Session | null>(
     () =>
       me.data === undefined
         ? null
-        : { me: me.data, leaving: out.busy, leave: out.leave, changed, notice },
-    [me.data, out.busy, out.leave, changed, notice],
+        : {
+            me: me.data,
+            leaving: out.busy,
+            leave: out.leave,
+            changed,
+            notice,
+            back,
+            renewals: life.renewals,
+            reread,
+          },
+    [me.data, out.busy, out.leave, changed, notice, back, life.renewals, reread],
   );
   if (!entry.pass) return <LoginPage reason={entry.reason} onEnter={enter} />;
   if (session === null) return <Checking me={me} />;

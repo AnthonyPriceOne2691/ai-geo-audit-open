@@ -31,6 +31,7 @@ import test_deploy_canary as canary
 import test_deploy_check_live as live_check
 import test_deploy_logs as journal
 import test_deploy_verify as sure
+import wall_fakes
 from deploy_fakes import CURL_OK, compose_file, inspected, make_ctx, tool
 from test_deploy_check_live import load_helper
 from test_deploy_history import deployed, refused, seed
@@ -122,18 +123,18 @@ LINE = (
     f"нет, стек на наложении, api и browser здоровы, {VERIFIED}, канарейка — доставлено, verify — "
     "ок, дошли до api 3, снимок соседа с выката — пропало 0, новых 0, канарейка по записи — "
     f"доставлено; второй — Id {4 + COPIES} прежние, Id browser новый — ключ поколения, ревизия "
-    "прежняя и в строке «выкат», копия 600 и PGDMP, "
-    "канарейка — токен не принят, verify — ок; заглушка: "
-    "запросов 2 того вида, снята; третий — смена пароля роли сервиса: verify до up — красное "
-    "окружение у api, db и копий worker, check — пары сходятся, отказ только у меток образов "
-    "репетиции, Id db, api и копий worker новые, Id redis, web и migrate прежние, прежним адресом "
-    f"— 28P01, канарейка — нет связи, verify — ок; verify --logs — {SCANNED}; api пересоздан, "
-    f"verify --journal — {TWO_IDS}; {memo_fakes.PROXY}; четвёртый — разовый migrate: код 255, "
-    "Id api прежний, ревизия ffffffffffff, копий 3, строка «отказ», журнал migrate — строка "
-    "ошибки, verify — красная ревизия, канарейка — запись прежнего выката; хранилище journald: "
-    "постоянное — у всех 10 сверок; восстановление по рецепту памятки — "
-    f"{memo_fakes.RESTORED}; {memo_fakes.OBSERVED}; значений файла сервера, прежней пары и имени "
-    "соседа в выводе, истории и .deploy — 0; стек оставлен стенду службы browser"
+    "прежняя и в строке «выкат», копия 600 и PGDMP, канарейка — токен не принят, verify — ок; "
+    "заглушка: запросов 2 того вида, снята; третий — смена пароля роли сервиса: verify до up — "
+    "красное окружение у api, db и копий worker, check — пары сходятся, отказ только у меток "
+    "образов репетиции, Id db, api и копий worker новые, Id redis, web и migrate прежние, прежним "
+    f"адресом — 28P01, канарейка — нет связи, verify — ок; verify --logs — {SCANNED}; api "
+    f"пересоздан, verify --journal — {TWO_IDS}; {memo_fakes.PROXY}; четвёртый — разовый migrate: "
+    "код 255, Id api прежний, ревизия ffffffffffff, копий 3, строка «отказ», журнал migrate — "
+    "строка ошибки, verify — красная ревизия, канарейка — запись прежнего выката; хранилище "
+    "journald: постоянное — у всех 10 сверок; восстановление по рецепту памятки — "
+    f"{memo_fakes.RESTORED}; {memo_fakes.OBSERVED}; {wall_fakes.HELD}; значений файла сервера, "
+    "прежней пары и имени соседа в выводе, истории и .deploy — 0; стек оставлен стенду службы "
+    "browser"
 )
 #: Окружение трёх `up` — адрес подставной заглушки шага (A550); строки канарейки второго и третьего.
 STUBBED = {canary.STUB_ENV: canary.STUB}
@@ -429,13 +430,12 @@ def live(step: ModuleType | None, monkeypatch: pytest.MonkeyPatch, machine: Mach
     monkeypatch.setattr(step, "root", machine.root)
     monkeypatch.setattr(step, "Stub", machine.stub.made, raising=False)  # до кода 6в-4 — нет
     machine.memo.patch(step, monkeypatch)
+    wall_fakes.patch(monkeypatch, machine.calls, step)
     if (logs := sys.modules.get("stack_oracle_logs")) is not None:
         monkeypatch.setattr(logs, "root", machine.root)
     run = SimpleNamespace(name=NAME, image=f"{NAME}-backend:oracle", docker=machine)
-    run.copy = machine.copy
-    run.facts = {"slot": (PORT, SUBNET)}
-    result: str = step.step_live_up(run, tool)
-    return result
+    run.copy, run.facts = machine.copy, {"slot": (PORT, SUBNET)}
+    return str(step.step_live_up(run, tool))
 
 
 def test_a401_a188_a194_a190_a550_four_rehearsals_and_seven_verifies_in_order(

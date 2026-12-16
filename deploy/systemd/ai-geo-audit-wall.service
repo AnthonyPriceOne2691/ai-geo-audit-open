@@ -1,0 +1,14 @@
+# Правила хоста для сети worker при загрузке машины — до докера: worker без них не стартует ни мига.
+# WantedBy, а не RequiredBy: сбой этого юнита не мешает докеру и чужим стекам машины.
+[Unit]
+Description=AI GEO Audit: host rules for the worker network
+After=local-fs.target ufw.service netfilter-persistent.service
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 -I /srv/ai-geo-audit/deploy/deploy.py wall --boot
+
+[Install]
+WantedBy=multi-user.target docker.service

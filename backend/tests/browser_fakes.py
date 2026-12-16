@@ -296,7 +296,7 @@ class DeployRunner(ResetRunner):
     созданные контейнеры: имя, Id и образ; `alive` — имена и Id ещё не снятых; `loads` — ядро
     берёт профиль после удачного `apparmor_parser`. `systemctl` единицы сброса: `enabled` и
     `active` — включённые и запущенные единицы, `systemctl_answers` — ответ глагола вместо
-    своего."""
+    своего; юниты стены хоста (Ч4.1в) — у модели машины `host`."""
 
     def __init__(self, lines: list[str]) -> None:
         super().__init__(lines)
@@ -322,7 +322,7 @@ class DeployRunner(ResetRunner):
         if argv[:1] == ("apparmor_parser",) or argv == ("cat", PROFILES):
             self.note(argv, env, stdin, timeout)
             return self.parse(argv, stdin) if argv[0] == "apparmor_parser" else self.profiles()
-        if argv[:1] == ("systemctl",):
+        if argv[:1] == ("systemctl",) and not any("ai-geo-audit-wall" in word for word in argv):
             self.note(argv, env, stdin, timeout)
             return self.systemd(argv[1:])
         return super().run(argv, timeout=timeout, env=env, stdin=stdin, stdout=stdout)

@@ -19,6 +19,7 @@ from typing import IO, Any
 
 import dbtools
 import pytest
+import wall_fakes
 from deploy_fakes import tool
 
 sys.path.insert(0, str(dbtools.ROOT / "scripts"))
@@ -209,6 +210,7 @@ def machine(monkeypatch: pytest.MonkeyPatch) -> Machine:
     for module in (reh, up_mod, obs_mod):
         monkeypatch.setattr(module, "sudo", fake.sudo)
         monkeypatch.setattr(module, "root", fake.root)
+    wall_fakes.patch(monkeypatch, fake.calls, reh, up_mod)
     monkeypatch.setattr(reh, "start_up", fake.start_up)
     monkeypatch.setattr(reh, "children", lambda pid: fake.tree.get(pid, []))
     monkeypatch.setattr(reh, "settle", lambda pids: fake.calls.append(("settle", *pids)))
@@ -246,8 +248,10 @@ def test_k4_order_from_roots_to_repeat_and_cleanup(machine: Machine, server: Ser
         ("sudo", check.DEPLOY, "env-init"),
         ("sudo", check.HELPER, "owner"),
         ("sudo", check.DEPLOY, "put-secret"),
+        ("wall", "wall_raised"),
         deploy_up,
         ("sudo", check.DEPLOY, "verify"),
+        ("wall", "wall_holds"),
         deploy_up,
         ("sudo", check.HELPER, "read"),
         ("sudo", check.HELPER, "read"),
@@ -263,6 +267,7 @@ def test_k4_order_from_roots_to_repeat_and_cleanup(machine: Machine, server: Ser
         ("sudo", check.DEPLOY, "verify"),
         ("sudo", check.HELPER, "leaks"),
         ("root", "docker"),
+        ("wall", "wall_dropped"),
         ("sudo", check.HELPER, "clean"),
     ]
     ups = [call[3:] for call in machine.calls if call[:3] == deploy_up]

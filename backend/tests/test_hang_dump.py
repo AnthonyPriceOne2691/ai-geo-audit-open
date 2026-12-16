@@ -36,6 +36,7 @@ def test_hangs() -> None:
 """
 #: Висящий тест обычного модуля под порчей: сторожа он не называет, замер теста есть у mutmut.
 MUTANT_HANGING = """
+import re
 import time
 
 import hang_guard
@@ -46,7 +47,7 @@ state().duration_by_test["test_hangs.py::test_hangs"] = 0.01
 
 
 def wait_forever() -> None:
-    time.sleep(60)
+    BODY
 
 
 def test_hangs() -> None:
@@ -56,18 +57,31 @@ def test_hangs() -> None:
 LIMIT = 30
 
 
+MUTANT = {"MUTANT_UNDER_TEST": "a.x_f__mutmut_1"}
+
+
 @pytest.mark.parametrize(
-    ("text", "extra"),
-    [(HANGING, {}), (MUTANT_HANGING, {"MUTANT_UNDER_TEST": "a.x_f__mutmut_1"})],
-    ids=["worker", "mutant"],
+    ("text", "extra", "timeout"),
+    [
+        (HANGING, {}, "0:00:00.500000"),
+        (MUTANT_HANGING.replace("BODY", "time.sleep(60)"), MUTANT, "0.5 с"),
+        (MUTANT_HANGING.replace("BODY", "while True: pass"), MUTANT, "0.5 с"),
+        (
+            MUTANT_HANGING.replace("BODY", 're.match(r"(a+)+$", "a" * 60 + "b")'),
+            MUTANT,
+            "0:00:02.500000",
+        ),
+    ],
+    ids=["worker", "mutant-waits", "mutant-loops", "mutant-holds-the-gil"],
 )
 def test_a535_hanging_worker_test_dumps_stacks_and_exits_past_the_watch(
-    tmp_path: Path, text: str, extra: dict[str, str]
+    tmp_path: Path, text: str, extra: dict[str, str], timeout: str
 ) -> None:
     """A535 (2): висящий тест под сторожем — стеки в поток ошибок с именем висящей функции, код
     выхода 1, процесс кончился за пределом сторожа, а не по концу ожидания. Вывод pytest
     подпроцесса перехвачен, как обычно: стеки идут мимо перехвата. Под порчей так же кончается
-    висящий тест любого модуля."""
+    висящий тест любого модуля: ждёт или крутит цикл — своим потоком сторожа, не отпускает GIL —
+    запасным."""
     module = tmp_path / "test_hangs.py"
     module.write_text(text, encoding="utf-8")
     env = {"PATH": os.environ.get("PATH", ""), "PYTHONUTF8": "1", "PYTHONPATH": str(TESTS), **extra}
@@ -84,8 +98,8 @@ def test_a535_hanging_worker_test_dumps_stacks_and_exits_past_the_watch(
     )
     took = time.monotonic() - started
     assert done.returncode == 1, done.stdout + done.stderr
-    assert "Timeout (0:00:00.500000)!" in done.stderr, done.stderr
-    assert re.search(r'test_hangs\.py", line \d+ in wait_forever', done.stderr), done.stderr
+    assert f"Timeout ({timeout})!" in done.stderr, done.stderr
+    assert re.search(r'test_hangs\.py", line \d+,? in wait_forever', done.stderr), done.stderr
     assert 0.5 < took < LIMIT / 2
 
 

@@ -38,6 +38,8 @@ from ai_geo_audit.audits.models import Audit, AuditStatus
 from ai_geo_audit.audits.status import change_status
 from ai_geo_audit.audits.steps import LIMIT as TRIES_LIMIT
 from ai_geo_audit.audits.steps import Claim, ClaimState, claim_step, next_attempt
+from ai_geo_audit.reports.stage import run_file
+from ai_geo_audit.reports.state import FILE_STAGE
 from ai_geo_audit.worker import stop
 
 log = logging.getLogger("ai_geo_audit.worker")
@@ -91,6 +93,14 @@ class Stage(NamedTuple):
     run: Callable[[Work], Awaitable[Ended]]
 
 
+async def _file(work: Work) -> Ended:
+    """Этап «файл» Ч5.6в под исполнителем: исход — его, флаг остановки — этого процесса."""
+    ended = await run_file(work, stopping=stop.stop_requested)
+    return Ended(ended.value)
+
+
+#: Готовый этап «файл»: в боевом списке он стоит только после проверок сайта (Ч4.5 и Ч5.2б).
+FILE: Final = Stage(FILE_STAGE, "Файл отчёта", _file)
 #: Боевой список этапов — пуст до Частей 4–7 (В5).
 STAGES: tuple[Stage, ...] = ()
 #: Мягкий срок от захвата этой задачей, с (Р7); число — Ч4.5, до неё срока нет.

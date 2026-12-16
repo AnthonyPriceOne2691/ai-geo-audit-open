@@ -17,6 +17,8 @@ import faulthandler
 import os
 import signal
 import sys
+import threading
+import traceback
 from collections.abc import Iterator, Mapping
 
 import pytest
@@ -41,6 +43,8 @@ WORKER_WATCH = 60
 #: Во сколько раз тест под порчей вправе идти дольше своего замера в фазе статистики mutmut. Срок
 #: порчи у mutmut — 15 × (сумма замеров её тестов + 1) с — всегда больше.
 MUTANT_TIMES = 5
+#: На сколько секунд позже своего потока срабатывает запасной сторож `exit_on_hang`.
+SPARE = 2
 
 _BODY_WATCHED: set[object] = set()
 #: Копия настоящего потока ошибок, снятая в `pytest_configure`: перехват pytest тогда снят.
@@ -113,15 +117,51 @@ def mutant_limit(nodeid: str, environ: Mapping[str, str] = os.environ) -> float 
     return None if measured is None else max(WATCH, MUTANT_TIMES * measured)
 
 
+@contextlib.contextmanager
+def exit_on_hang(seconds: float) -> Iterator[None]:
+    """Сторож порчи: дольше `seconds` — стек теста в копию потока ошибок и выход процесса с кодом 1.
+    Свой поток, а не `faulthandler`: тот читает кадры без GIL, и порча, что крутит цикл, кончалась
+    сигналом 11, «не подтверждена» (CI №108, порча 15 `_batch`). Порча, что GIL не отпускает
+    (перебор в `re`), своего потока не пустит — её кончает `faulthandler` на `SPARE` позже: кадры
+    такой стоят."""
+    stream = _REAL_STDERR[-1] if _REAL_STDERR else 2
+    tested, over = threading.get_ident(), threading.Event()
+
+    def watch() -> None:
+        if over.wait(seconds):
+            return
+        try:
+            # Без строк исходника: чтение файлов под нагрузкой съело бы запас до `faulthandler`.
+            frames = traceback.walk_stack(sys._current_frames().get(tested))
+            stack = [
+                f'  File "{frame.f_code.co_filename}", line {line}, in {frame.f_code.co_name}\n'
+                for frame, line in frames
+            ]
+            said = f"Timeout ({seconds:g} с)!\n{''.join(stack)}"
+            os.write(stream, said.encode("utf-8", "replace"))
+        finally:
+            os._exit(1)
+
+    thread = threading.Thread(target=watch, name="mutant-hang", daemon=True)
+    faulthandler.dump_traceback_later(seconds + SPARE, exit=True, file=stream)
+    thread.start()
+    try:
+        yield
+    finally:
+        over.set()
+        thread.join()
+        faulthandler.cancel_dump_traceback_later()
+
+
 @pytest.fixture(autouse=True)
 def mutant_hang(request: pytest.FixtureRequest) -> Iterator[None]:
-    """Под порчей каждый тест — под сторожем без сигнала: порча, с которой он не кончается, убита, а
-    не «без вердикта». Цена: порча, что лишь замедлила тест дольше этого срока, тоже «убита». Прогон
-    убивших тестов после порч (`scripts/mutation_run.py`) доказывает только, что тест исправен. У
-    модулей с `hang_dump` таймер — их."""
+    """Под порчей каждый тест — под сторожем `exit_on_hang`: порча, с которой он не кончается,
+    убита, а не «без вердикта». Цена: порча, что лишь замедлила тест дольше этого срока, тоже
+    «убита». Прогон убивших тестов после порч (`scripts/mutation_run.py`) доказывает только, что
+    тест исправен. У модулей с `hang_dump` сторож — их."""
     limit = mutant_limit(request.node.nodeid)
-    if limit is None:
+    if limit is None or "hang_dump" in request.fixturenames:
         yield
         return
-    with dump_on_hang(limit):
+    with exit_on_hang(limit):
         yield

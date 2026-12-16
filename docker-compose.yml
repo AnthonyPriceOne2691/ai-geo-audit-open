@@ -180,8 +180,18 @@ services:
       AUDIT_FORECAST_ECONOMY_PAGE_MS: ${AUDIT_FORECAST_ECONOMY_PAGE_MS:-}
       # Площадки профилей бренда — так же.
       AUDIT_PROFILE_HOSTS: ${AUDIT_PROFILE_HOSTS:-}
+      REPORT_STOPLIST_FILE: /run/report/stoplist.txt
     secrets:
       - master_key
+    # Стоп-лист отчётов — файл машины, только для чтения. Путь не задан — пустой файл, файла нет —
+    # папка докера на его месте: файлы отчётов не выходят, worker работает и говорит об этом на старте.
+    volumes:
+      - type: bind
+        source: ${REPORT_STOPLIST_HOST_FILE:-/dev/null}
+        target: /run/report/stoplist.txt
+        read_only: true
+        bind:
+          create_host_path: true
     healthcheck:
       test: ["CMD", "python", "-m", "ai_geo_audit.worker.health"]
       interval: 20s

@@ -86,6 +86,20 @@ def test_a1010_domain_found_in_both_forms(entry: str, text: str) -> None:
     assert parse(f"{entry}\n").found(text) is True
 
 
+#: Метка порядка байтов, нулевая ширина и мягкий перенос — кодами: в тексте файла их не видно.
+UNSEEN = [0xFEFF, 0x200B, 0xAD]
+
+
+@pytest.mark.parametrize("code", UNSEEN)
+def test_an_unseen_character_before_an_entry_changes_nothing(code: int) -> None:
+    """Сверх примеров: невидимый знак перед записью в любой строке списка — домен остаётся доменом
+    в обоих видах, пояснение — пояснением, слово — словом с границей."""
+    unseen = chr(code)
+    found = parse(f"{unseen}# zzq\n{unseen}.zzсайт\n{unseen}\\bzzрф\n")
+    texts = ["www.zzсайт/путь", f"www.{ACE}/путь", "в zzрф", "azzрф", "# zzq"]
+    assert [found.found(text) for text in texts] == [True, True, True, False, False]
+
+
 @pytest.mark.parametrize("entry", [".xn--zz", ".zz..q", ".zzq"])
 def test_a1010_domain_without_other_form_still_its_own(entry: str) -> None:
     """A1010: домен без второго вида судится своим видом."""

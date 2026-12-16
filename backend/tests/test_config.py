@@ -143,6 +143,7 @@ CASES = [
     ("PSI_RETRY_SECONDS", "30", config.PsiSettings, "retry_seconds", 30),
     ("PSI_STAGE_SECONDS_URGENT", "600", config.PsiSettings, "stage_seconds_urgent", 600),
     ("PSI_STAGE_SECONDS_ECONOMY", "7200", config.PsiSettings, "stage_seconds_economy", 7200),
+    ("REPORT_STOPLIST_FILE", "/run/list", config.ReportSettings, "stoplist_file", "/run/list"),
 ]
 
 

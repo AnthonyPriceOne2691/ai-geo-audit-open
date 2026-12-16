@@ -42,6 +42,8 @@ OWNER = {
     "SITE_DOMAIN": "example.test",
     "ALERT_TELEGRAM_BOT_TOKEN": "123456789:live-check-owner-token",
     "ALERT_TELEGRAM_CHAT_ID": "-1001234567891",
+    # Стоп-листа отчётов по этому пути нет: докер заводит на его месте папку, worker работает.
+    "REPORT_STOPLIST_HOST_FILE": "/etc/ai-geo-audit/stoplist.txt",
 } | AUDIT_PARAMS
 SVERIT = "у соседа порт не прочитан: переменная без умолчания — сверить"
 #: Строки хода `deploy.py check`, а не темы: начало, метка замка, счёт и итог.

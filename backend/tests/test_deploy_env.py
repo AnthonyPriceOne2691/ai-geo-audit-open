@@ -54,6 +54,7 @@ OWNER = [
     "AUDIT_FORECAST_URGENT_PAGE_MS",
     "AUDIT_FORECAST_ECONOMY_BASE_SECONDS",
     "AUDIT_FORECAST_ECONOMY_PAGE_MS",
+    "REPORT_STOPLIST_HOST_FILE",
 ]
 DEPLOY = ["BACKEND_IMAGE", "WEB_IMAGE"]
 #: Имена файла сервера, которые читает только скрипт, не compose.

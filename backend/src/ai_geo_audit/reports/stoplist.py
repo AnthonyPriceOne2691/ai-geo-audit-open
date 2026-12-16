@@ -2,8 +2,10 @@
 
 Записи трёх видов: основа — подстрока; слово с границей — `\\b` с краю, знак рядом не буква и не
 цифра; домен — точка в начале, за ним конец имени хоста. Запись и текст приводятся к NFKC и
-casefold, знаки формата из текста убираются. Поиск — `str.find`, без регулярных выражений из
-записей. Текст записи не печатается нигде: ни в отказе, ни в `repr`.
+casefold, знаки формата из текста убираются. Из строки списка они убираются до разбора: с меткой
+порядка байтов или нулевой шириной впереди домен прочёлся бы подстрокой, без вида `xn--`. Поиск —
+`str.find`, без регулярных выражений из записей. Текст записи не печатается нигде: ни в отказе, ни в
+`repr`.
 
 Текст судится и как его прочтёт человек в адресе: процентная форма раскрывается до трёх раз — сайт
 ссылается и дважды кодированным адресом, — `+` читается и как пробел. У домена при разборе берутся
@@ -28,10 +30,14 @@ class StopListError(ValueError):
     """Списка нет или он негоден; текста записи в сообщении нет."""
 
 
+def _seen(text: str) -> str:
+    """Текст без знаков формата: мягкий перенос, нулевая ширина, метка порядка байтов."""
+    return "".join(char for char in text if unicodedata.category(char) != "Cf")
+
+
 def normalize(text: str) -> str:
-    """NFKC, casefold и без знаков формата (мягкий перенос, нулевая ширина)."""
-    folded = unicodedata.normalize("NFKC", text).casefold()
-    return "".join(char for char in folded if unicodedata.category(char) != "Cf")
+    """NFKC, casefold и без знаков формата."""
+    return _seen(unicodedata.normalize("NFKC", text).casefold())
 
 
 def _apart(text: str, index: int) -> bool:
@@ -101,7 +107,7 @@ def parse(text: str) -> StopList:
     """Список из текста: пустые строки и `#` в начале пропускаются; пусто — отказ."""
     entries: list[_Entry] = []
     for number, raw in enumerate(text.splitlines(), 1):
-        line = raw.strip()
+        line = _seen(raw).strip()
         if line and not line.startswith("#"):
             entries.extend(_entries(line, number))
     if not entries:

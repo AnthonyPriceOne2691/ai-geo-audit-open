@@ -18,6 +18,8 @@ from redis import Redis
 from ai_geo_audit.queue.contract import SERIALIZER, audit_queue
 from ai_geo_audit.worker import jobs
 
+pytestmark = pytest.mark.usefixtures("hang_dump")
+
 sys.path.insert(0, str(dbtools.ROOT / "scripts" / "oracle_worker"))
 
 import oracle_jobs

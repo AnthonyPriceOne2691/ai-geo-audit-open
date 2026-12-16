@@ -117,7 +117,8 @@ def hardened(name: str, *nets: str) -> dict[str, Any]:
 
 def valid() -> dict[str, Any]:
     """Верный стек: db, redis, migrate, api, web и worker Ч3.2б; секреты — только
-    `${VAR:?причина}`; права урезаны, сети — data, front и edge (A86, A87)."""
+    `${VAR:?причина}`; права урезаны, сети — data, front, edge и out: worker — в data и out
+    (A86, A87, A530)."""
     stack = plain()
     nets = {"db": ("data",), "redis": ("data",), "migrate": ("data",), "api": ("data", "front")}
     for name, service in stack["services"].items():
@@ -132,6 +133,7 @@ def valid() -> dict[str, Any]:
             "name": "ai-geo-audit_front",
         },
         "edge": {"name": "ai-geo-audit_edge"},
+        "out": {"name": "ai-geo-audit_out"},
     }
     return stack
 
@@ -279,7 +281,7 @@ WORKER = {
     },
     "secrets": [{"source": "master_key", "target": "/run/secrets/master_key"}],
     "healthcheck": {"test": ["CMD", "python", "-m", "ai_geo_audit.worker.health"]},
-    **hardened("worker", "data"),
+    **hardened("worker", "data", "out"),
 }
 PG_NO_HOST = {"test": ["CMD-SHELL", "pg_isready -U a"]}
 PG_SOCKET = {"test": "pg_isready -h /var/run/postgresql"}
@@ -858,7 +860,7 @@ WORKER_SPOILS = [
         put(svc("worker"), "networks", {"default": None}),
         "segments",
         None,
-        "обычная сеть: выход наружу — только у web",
+        "обычные сети: default; положено: out",
     ),
     (
         "6-port",

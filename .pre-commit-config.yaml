@@ -482,6 +482,16 @@ repos:
         language: system
         stages: [pre-push]
         pass_filenames: false
+      # Тест снимка секретов — на выкладке, а не впервые в CI: там красный снимок валит и тесты, и
+      # все доли порч. Сессия pytest через conftest требует живых Postgres и Redis и с ними идёт на
+      # общих умолчаниях, а тесту снимка нужен лишь `tmp_path` — поэтому `--noconftest`.
+      - id: secrets-baseline-test
+        name: secrets baseline test (pre-push)
+        entry: uv run --project backend --no-sync pytest --noconftest backend/tests/test_secrets_baseline.py
+        language: system
+        stages: [pre-push]
+        pass_filenames: false
+        files: ^(\.secrets\.baseline|delivery/active/.*\.md)$
       # Страж корня (адаптация, scripts/lint/adapted.json; A937, A939): выкладываемая ветка и
       # все ссылки папки — ветки, метки, ветки серверов — против корня `origin/main` этой папки;
       # основа — он сам, без лестницы `b()`: её запасной `origin/master` скрыл бы отказ «основы

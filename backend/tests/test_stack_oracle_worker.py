@@ -23,6 +23,8 @@ from redis import Redis
 
 from ai_geo_audit.ops.stop_verdict import verdict
 
+pytestmark = pytest.mark.usefixtures("hang_dump")
+
 sys.path.insert(0, str(dbtools.ROOT / "scripts"))
 worker = importlib.import_module("stack_oracle_worker")
 compose_mod = importlib.import_module("stack_oracle_compose")

@@ -27,6 +27,8 @@ from ai_geo_audit.queue.contract import JOB_TIMEOUT_SECONDS, audit_queue
 from ai_geo_audit.worker import service
 from ai_geo_audit.worker.jobs import AuditJob, JobRefusedError
 
+pytestmark = pytest.mark.usefixtures("hang_dump")
+
 MARKER = "worker_marker.touch"
 #: Папка меток модуля-метки — переменная процесса воркера (`worker_marker.MARKS`); модуль в
 #: процессе тестов не импортируем: его импорт — тоже метка.

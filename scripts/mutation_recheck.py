@@ -15,6 +15,13 @@ venv: `python scripts/mutation_recheck.py <файл исходов> <порча>
 тестов выборки без порчи, как у mutmut: модули загружены и шаблон базы построен чистым кодом, уборка
 поставлена на выход родителя. Страж связи — вторая: под `fail` первой она роняла бы не тест, а
 импорт (`audit = AuditSettings()` конфига). Дети — `fork` и `os._exit`.
+
+Код 1 без упавшего теста: упавшим считается начатый и не конченный — процесс кончился посреди него
+(сторож `hang_dump` тестов воркера выходит мимо pytest). Все тесты кончены, а код 1 — упавшего нет.
+
+Ребёнок — в своей группе процессов: она снимается с его концом, вместе с подпроцессами теста.
+SIGTERM внешнего `timeout` до неё не доходит — группу снимает прогонщик и выходит обычным путём, с
+уборкой баз. Подпроцесс в своей группе или сессии (`start_new_session`, задача rq) остаётся.
 """
 
 from __future__ import annotations
@@ -30,7 +37,8 @@ import tempfile
 import threading
 import time
 import traceback
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import NoReturn
 
@@ -51,8 +59,13 @@ NOT_COLLECTED = 4
 #: Код ребёнка, у которого исключение вышло мимо pytest, — как `-1` у mutmut.
 CRASH = 255
 USAGE = 2
+#: Код по SIGTERM внешнего `timeout`, как у оболочки.
+TERMINATED = 128 + signal.SIGTERM
 POLL_SEC = 0.02
 STATS = Path("mutants") / "mutmut-stats.json"
+#: Пришедшие SIGTERM: сессия pytest в родителе кончает сигнал своим кодом, а тест с
+#: `except BaseException` глотает его вовсе — после сессии смотрят сюда (`unless_terminated`).
+TERMS: list[int] = []
 #: Сроки ребёнка: CPU и стена, секунды.
 Limits = tuple[int, float]
 
@@ -65,34 +78,58 @@ class NotCollectedError(Exception):
     """Тесты выборки не собираются и без порчи: судить порчи нечем."""
 
 
+class TerminatedError(KeyboardInterrupt):
+    """Пришёл SIGTERM. Наследник `KeyboardInterrupt`: сессия pytest в родителе кончается, а не пишет
+    его тесту в падение, и `except Exception` теста его не глотает."""
+
+
 class Report:
     """Плагин pytest: что шло на деле. `ran` — тесты в порядке прогона (порядок доводов pytest может
-    сменить), `passed` — прошедшие (пропущенный — не прошёл), `failed` — первый упавший в любой
-    фазе: setup, call, teardown. Ребёнок отдаёт отчёт родителю файлом JSON."""
+    сменить), `passed` — прошедшие (пропущенный — не прошёл), `failed` — упавший в любой фазе
+    (setup, call, teardown; с `-x` он один), `running` — начатый и не конченный. Ребёнок отдаёт
+    отчёт родителю файлом: событие — строка JSON сразу, процесс может кончиться посреди теста."""
 
-    def __init__(self) -> None:
-        self.failed = ""
+    def __init__(self, said: Path | None = None) -> None:
+        self.said = said
+        self.failed = self.running = ""
         self.ran: list[str] = []
         self.passed: list[str] = []
 
+    def note(self, event: str, test: str) -> None:
+        """Событие теста — в отчёт и, у ребёнка, строкой в файл."""
+        if event == "start":
+            self.ran.append(test)
+            self.running = test
+        elif event == "finish":
+            self.running = ""
+        elif event == "passed":
+            self.passed.append(test)
+        else:
+            self.failed = test
+        if self.said is not None:
+            with self.said.open("a", encoding="utf-8") as out:
+                out.write(json.dumps([event, test]) + "\n")
+
     def pytest_runtest_logstart(self, nodeid: str) -> None:
-        self.ran.append(nodeid)
+        self.note("start", nodeid)
+
+    def pytest_runtest_logfinish(self, nodeid: str) -> None:
+        self.note("finish", nodeid)
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
-        if report.failed and not self.failed:
-            self.failed = report.nodeid
-        if report.when == "call" and report.passed:
-            self.passed.append(report.nodeid)
-
-    def save(self, path: Path) -> None:
-        path.write_text(json.dumps(vars(self)), encoding="utf-8")
+        if report.failed:
+            self.note("failed", report.nodeid)
+        elif report.when == "call" and report.passed:
+            self.note("passed", report.nodeid)
 
     @classmethod
     def load(cls, path: Path) -> Report:
-        """Отчёт ребёнка; файла нет (ребёнок вышел мимо pytest) — пустой."""
+        """Отчёт ребёнка по строкам файла; упавшего нет — упал начатый и не конченный."""
         report = cls()
         if path.is_file():
-            vars(report).update(json.loads(path.read_text(encoding="utf-8")))
+            for line in path.read_text(encoding="utf-8").splitlines():
+                report.note(*json.loads(line))
+        report.failed = report.failed or report.running
         return report
 
 
@@ -133,16 +170,17 @@ def run_pytest(tests: Sequence[str], report: Report) -> int:
 
 
 def child(label: str, tests: Sequence[str], cpu: int, said: Path) -> NoReturn:
-    """Ребёнок: предел CPU, порча (у стража чистоты — пустая), pytest; отчёт — в файл."""
+    """Ребёнок: своя группа, SIGTERM — как до прогонщика, предел CPU, порча (у стража чистоты —
+    пустая), pytest; отчёт — в файл."""
     code = CRASH
     try:
+        os.setpgid(0, 0)
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
         limit = cpu + int(time.process_time())
         resource.setrlimit(resource.RLIMIT_CPU, (limit, limit + 1))
         set_mutant_under_test(label)
-        report = Report()
-        result = run_pytest(tests, report)
-        report.save(said)
-        code = result
+        code = run_pytest(tests, Report(said))
     except BaseException:  # ребёнок не возвращается в код родителя: трасса в вывод, код CRASH
         traceback.print_exc()
     finally:
@@ -152,35 +190,66 @@ def child(label: str, tests: Sequence[str], cpu: int, said: Path) -> NoReturn:
 
 
 def wait(pid: int, wall: float) -> int | None:
-    """Код ребёнка; None — вышел срок стены, ребёнок снят. Без потоков: опрос `waitpid`."""
+    """Код ребёнка; None — вышел срок стены. Без потоков: опрос `waitpid`."""
     deadline = time.monotonic() + wall
     while True:
         done, status = os.waitpid(pid, os.WNOHANG)
         if done:
             return os.waitstatus_to_exitcode(status)
         if time.monotonic() >= deadline:
-            os.kill(pid, signal.SIGKILL)
-            os.waitpid(pid, 0)
             return None
         time.sleep(POLL_SEC)
+
+
+def on_term(signum: int, _frame: object) -> None:
+    """Второй SIGTERM — не в счёт: GNU `timeout` шлёт его и прогонщику, и своей группе, а он прервал
+    бы снятие порчи и уборку."""
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    TERMS.append(signum)
+    raise TerminatedError("SIGTERM")
+
+
+def unless_terminated() -> None:
+    """После сессии pytest в родителе: пришёл в ней SIGTERM — прогон кончается здесь."""
+    if TERMS:
+        raise TerminatedError("SIGTERM")
+
+
+@contextmanager
+def group_of(pid: int) -> Iterator[None]:
+    """Группа ребёнка `pid` — на время блока: на выходе, и по исключению, снята целиком. Заводят её
+    оба, кто успеет первым. SIGTERM до блока придержан: пришёл бы между `fork` и блоком — ребёнок
+    остался бы жить."""
+    try:
+        with suppress(ProcessLookupError, PermissionError):
+            os.setpgid(pid, pid)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+        yield
+    finally:
+        with suppress(ProcessLookupError, PermissionError):  # в группе никого — или только зомби
+            os.killpg(pid, signal.SIGKILL)
+        with suppress(ChildProcessError):  # ребёнка уже подобрал `wait`
+            os.waitpid(pid, 0)
 
 
 def forked(label: str, tests: Sequence[str], limits: Limits) -> tuple[int | None, Report]:
     """Прогон в ребёнке: код pytest (None — срок, -24 — предел CPU) и отчёт. Отчёт — файлом, а не
     трубой: список тестов бывает больше её буфера, а читают его после выхода ребёнка. Снятый
-    ребёнок мог не дописать файл — отчёт читается только при кодах 0 и 1."""
+    ребёнок мог не дописать строку — отчёт читается только при кодах 0 и 1."""
     if threading.active_count() > 1:
         names = ", ".join(thread.name for thread in threading.enumerate())
         raise NotProvenError(f"до fork в родителе потоков {threading.active_count()}: {names}")
     cpu, wall = limits
     with tempfile.TemporaryDirectory() as folder:
-        said = Path(folder) / "report.json"
+        said = Path(folder) / "report.jsonl"
         sys.stdout.flush()
         sys.stderr.flush()
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
         pid = os.fork()
         if pid == 0:
             child(label, tests, cpu, said)
-        code = wait(pid, wall)
+        with group_of(pid):
+            code = wait(pid, wall)
         judged = code in {pytest.ExitCode.OK, pytest.ExitCode.TESTS_FAILED}
         return code, Report.load(said) if judged else Report()
 
@@ -195,6 +264,7 @@ def load_clean(sample: Sequence[tuple[str, list[str]]]) -> None:
         raise NotProvenError(f"ни у одной из {len(sample)} порч выборки нет тестов в статистике")
     set_mutant_under_test("list_all_tests")
     code = execute(["-x", "-q", "--collect-only", *files])
+    unless_terminated()
     if code != pytest.ExitCode.OK:
         raise NotCollectedError(f"сбор тестов без порчи не прошёл: код pytest {code}")
 
@@ -207,6 +277,7 @@ def link_guard(sample: Sequence[tuple[str, list[str]]], stats: Stats) -> None:
     set_mutant_under_test("fail")
     report = Report()
     code = run_pytest(fastest, report)
+    unless_terminated()
     if code != pytest.ExitCode.TESTS_FAILED or not report.failed:
         raise NotProvenError(
             f"страж связи: при `fail` из {len(fastest)} тестов не упал ни один (код pytest {code})"
@@ -291,6 +362,7 @@ def main(argv: Sequence[str]) -> int:
     if sys.path and Path(sys.path[0]).resolve() == here:
         del sys.path[0]  # каталог скриптов тестам не виден, как у mutmut
     config()  # `[tool.mutmut]` каталога прогона — до смены каталога
+    signal.signal(signal.SIGTERM, on_term)
     try:
         run(Path(argv[0]).absolute(), argv[1:])
     except NotProvenError as exc:
@@ -299,6 +371,9 @@ def main(argv: Sequence[str]) -> int:
     except NotCollectedError as exc:
         print(f"mutation_recheck: {exc}", file=sys.stderr)
         return NOT_COLLECTED
+    except TerminatedError as exc:
+        print(f"mutation_recheck: снят — {exc}", file=sys.stderr)
+        return TERMINATED
     return 0
 
 

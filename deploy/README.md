@@ -586,3 +586,47 @@ rm ~/worker-exits.txt
 ```
 
 Ждём код 0 у каждой копии и столько же записей «воркер: остановлен», сколько было копий.
+
+Пик памяти копий — после первого аудита на сервере: счёт ядра с подъёма копии, следующий `up` его
+обнуляет. Лимит копии — 256 МиБ, ждём не больше 224:
+
+```sh
+docker ps -q --filter label=com.docker.compose.project=ai-geo-audit \
+  --filter label=com.docker.compose.service=worker \
+  | while read -r id; do docker exec "$id" cat /sys/fs/cgroup/memory.peak < /dev/null; done \
+  | awk '{ printf "пик копии worker: %.0f МиБ%s\n", $1 / 1048576,
+      ($1 > 224 * 1048576 ? " — выше 224" : "") }'
+```
+
+По строке на копию. Выше 224 — записать число и размер карт сайта этого аудита и сказать ведущей:
+до лимита меньше 32 МиБ, а у лимита ядро снимает процесс копии.
+
+## Сети стека и выход worker
+
+Сети проекта — `ai-geo-audit_data` и `ai-geo-audit_front` без выхода наружу, `ai-geo-audit_edge`
+у web и `ai-geo-audit_out` у копий worker: выход наружу — только у web и worker. Почему так, что
+стережёт выход worker и какие у него секреты — README корня, «Стек compose и оракул». Сеть `out`
+заводит `up`, копии worker пересоздаются уже в ней.
+
+Маршрут наружу после `up`: у worker есть, у api нет. Соединение UDP пакета не шлёт и судит только
+маршрут ядра; ждём «worker: маршрут наружу есть» и «api: ENETUNREACH» — сразу, без ожидания:
+
+```sh
+for name in worker api; do
+  printf '%s: ' "$name"
+  docker exec "ai-geo-audit-$name-1" python -c 'import errno, socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+try:
+    s.connect(("192.0.2.86", 80))
+    print("маршрут наружу есть")
+except OSError as error:
+    print(errno.errorcode.get(error.errno or 0, error))'
+done
+```
+
+Ответ сайта — живой шаг ведущей после `up`: из копии worker — чтение robots.txt известного сайта,
+исход «прочитан» или «недоступен».
+
+Откат на ревизию без сети `out` может её оставить (без пробы): без контейнеров она ничего не
+открывает. Снять — после зелёной `verify`: `docker network rm ai-geo-audit_out`. Сеть, к которой
+подключена копия worker, докер не снимает: значит, откат до worker не дошёл — разбор по `verify`.

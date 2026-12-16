@@ -27,7 +27,7 @@ from ai_geo_audit.refusal import invalid_settings
 
 MODULE = "ai_geo_audit.ops.config_check"
 #: Роли процессов литералами: адрес базы с чужой ролью в бою не даёт старта (A174); у `reference`
-#: (справочник Ч2.1) и `accounts` (команда учёток Ч1.8а) — роль api.
+#: (справочник Ч2.1), у `worker` (A534) и `accounts` (команда учёток Ч1.8а) — роль api.
 ROLE = {
     "api": "audit_app",
     "worker": "audit_app",
@@ -198,6 +198,16 @@ def test_a189_value_refused_at_config_import_is_named_without_value(
     assert done.stderr == f"{head}\n  {POOL_HIGH}\n  {NOT_INT}\n"
     assert done.stdout == ""
     clean(done.stderr, "abc", "777")
+
+
+def test_a534_ceiling_above_bound_refused(master_key: str) -> None:
+    """A534: старт worker с потолком ответа на байт выше 16 МиБ — настоящей командой подпроцессом:
+    код 1, отказ с именем ключа и границей, вывод пуст."""
+    env = battle(master_key, "worker", CRAWL_MAX_RESPONSE_BYTES="16777217")
+    done = run(["-m", MODULE, "worker"], env)
+    head = "Процесс «worker» не стартует, негодные настройки:"
+    reason = "CRAWL_MAX_RESPONSE_BYTES — от 65536 до 16777216 байт, а не 16777217"
+    assert (done.returncode, done.stderr, done.stdout) == (1, f"{head}\n  {reason}\n", "")
 
 
 @pytest.mark.parametrize("weights", WRONG_LEVELS.values(), ids=WRONG_LEVELS.keys())

@@ -31,6 +31,8 @@ from ai_geo_audit.audits.steps import Claim, ClaimState
 from ai_geo_audit.worker import stages
 from ai_geo_audit.worker.stages import Ended, Outcome, Work
 
+pytestmark = pytest.mark.usefixtures("hang_dump")
+
 password_hash = passtools.password_hash
 __all__ = ["clean_stop"]
 

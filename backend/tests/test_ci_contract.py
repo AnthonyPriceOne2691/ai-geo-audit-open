@@ -950,3 +950,40 @@ def test_a185_live_check_runs_as_an_oracle_step_of_the_stack_job() -> None:
         if step.__name__ == "step_live_check"
     ]
     assert found == [("A185 A183", False)]
+
+
+#: A535 (1): тест снимка секретов идёт на выкладке, одним файлом, без conftest сессии.
+BASELINE_HOOK = "secrets-baseline-test"
+BASELINE_TEST = "backend/tests/test_secrets_baseline.py"
+
+
+def test_a535_secrets_baseline_test_runs_on_push_without_the_session_conftest() -> None:
+    """A535 (1): хук стадии pre-push без имён файлов гоняет pytest одного файла теста снимка с
+    `--noconftest`: conftest сессии без живых Postgres и Redis отказывает, а с ними идёт на общих
+    умолчаниях. Красный тест — красный хук: выкладка встаёт."""
+    found = hook(load(HOOKS), BASELINE_HOOK)
+    words = shlex.split(str(found.get("entry", "")))
+    assert (found.get("stages"), found.get("pass_filenames")) == (["pre-push"], False)
+    assert ("pytest" in words, "--noconftest" in words) == (True, True)
+    assert [word for word in words if word.endswith(".py")] == [BASELINE_TEST]
+
+
+@pytest.mark.parametrize(
+    ("path", "runs"),
+    [
+        (".secrets.baseline", True),
+        ("delivery/active/spec.md", True),
+        ("delivery/active/STATUS.md", True),
+        ("delivery/active/plan.txt", False),
+        ("delivery/archive/2026-12-10-ch3-03b-job/spec.md", False),
+        ("backend/.secrets.baseline", False),
+        (".secrets.baseline.bak", False),
+        ("README.md", False),
+    ],
+)
+def test_a535_secrets_hook_wakes_on_the_baseline_and_active_delivery_docs(
+    path: str, runs: bool
+) -> None:
+    """A535 (1): дифф трогает снимок или документы активной поставки — тест снимка идёт; дифф без
+    них — не идёт. Маску судит `caught_by`, как pre-commit."""
+    assert caught_by(hook(load(HOOKS), BASELINE_HOOK), path) is runs

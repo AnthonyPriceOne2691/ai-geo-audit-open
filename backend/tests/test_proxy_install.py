@@ -23,7 +23,9 @@ CERT_LINE = "    ssl_certificate /etc/letsencrypt/live/ai-geo-audit.example.test
 #: Свой файл с общим именем своей приставки: после установки он в выводе `nginx -T`, но не чужой.
 CONF = (
     "limit_req_zone $binary_remote_addr zone=ai_geo_audit_site:10m rate=10r/s;\n"
-    "server {\n    server_name ai-geo-audit.example.test;\n" + CERT_LINE + "}\n"
+    "server {\n    listen 80;\n    listen 443 ssl;\n    server_name ai-geo-audit.example.test;\n"
+    + CERT_LINE
+    + "}\n"
 )
 SNIPPET = 'add_header X-Robots-Tag "noindex, nofollow" always;\n'
 #: Чужие файлы nginx машины: сервер по умолчанию на обоих портах и два сайта с именами.
@@ -38,6 +40,7 @@ PAUSE = "пауза"
 #: Ответ машины на чужое имя: сертификат сервера по умолчанию и коды обоих портов.
 STRANGER = ("серт машины", 444, 444)
 OK_TEST = "nginx: the configuration file /etc/nginx/nginx.conf syntax is ok\n"
+RELOAD = ("systemctl", "reload", "nginx")
 
 
 def proxy() -> ModuleType:
@@ -153,7 +156,7 @@ class Setup:
             stranger=self.stranger,
             say=self.said.append,
             uid=os.getuid(),
-            gid=os.getgid(),
+            gid=os.getgid,
             settle=lambda: self.sites.settle(self.machine.loaded),
         )
 
@@ -259,7 +262,7 @@ def test_a205_a208_machine_refusals_come_before_any_write(
 def test_a205_our_ipv6_port_needs_its_own_default_server(setup: Setup) -> None:
     """A205: наш файл слушает и IPv6, а сервер по умолчанию машины — только IPv4: на IPv6 мы стали
     бы им — отказ до записи. Сервер по умолчанию есть и там — ставим."""
-    conf = CONF.replace("server {\n", "server {\n    listen 443 ssl;\n    listen [::]:443 ssl;\n")
+    conf = CONF.replace("    listen 443 ssl;\n", "    listen 443 ssl;\n    listen [::]:443 ssl;\n")
     with pytest.raises(Refused, match=r"нет сервера по умолчанию: \[::\]:443 — наш блок"):
         setup.install(conf)
     assert not setup.places.site.exists()
@@ -396,6 +399,78 @@ def test_a208_failed_config_test_restores_the_old_file_without_reload(
     assert not (setup.backup / "proxy-pending").exists(), "отказ до перезагрузки — ход закончен"
 
 
+MIXED = "nginx: [warn] protocol options redefined for 0.0.0.0:443 in {file}:3\n"
+CONFLICT = 'nginx: [warn] conflicting server name "a" on 0.0.0.0:443\n'
+HTTP2 = "listen 443 ssl http2;"
+
+
+@pytest.mark.parametrize("file", ["{enabled}", "/etc/nginx/sites-enabled/a.other.test"])
+def test_a208_http2_of_other_sites_is_said_and_does_not_stop_the_install(
+    setup: Setup, file: str
+) -> None:
+    """A208, вторая строка: у чужих сайтов в `listen` есть `http2`, у нашего нет — nginx
+    предупреждает «protocol options redefined» о том файле, что стоит дальше, хоть о нашем (проба
+    2026-12-15T14:37Z, nginx 1.27.5). Это не отказ: строка в выводе, без пути и имён."""
+    setup.machine.foreign["other"] = OTHER.replace("listen 443 ssl;", HTTP2)
+    err = MIXED.format(file=file).replace("{enabled}", str(setup.places.enabled))
+    setup.machine.tests = [Ran(0, "", OK_TEST), Ran(0, "", err + OK_TEST)]
+    setup.install()
+    said = [line for line in setup.said if "protocol options redefined" in line]
+    assert said == [
+        "nginx предупредил: protocol options redefined — у чужих сайтов в listen есть http2, у "
+        "нашего нет; установке это не мешает"
+    ]
+    assert setup.said[-1] == "прокси установлен; чужих сайтов: 2, коды те же"
+
+
+@pytest.mark.parametrize(
+    ("listen", "socket", "more"),
+    [
+        (HTTP2, "0.0.0.0:443", CONFLICT),
+        ("listen 443 ssl;", "0.0.0.0:443", ""),
+        ("listen 443 ssl;\n    http2 on;", "0.0.0.0:443", ""),
+        ("listen 443 ssl;\n    listen 8443 ssl http2;", "0.0.0.0:443", ""),
+        (HTTP2, "0.0.0.0:8443", ""),
+        ("listen 443 ssl http2 proxy_protocol;", "0.0.0.0:443", ""),
+        (f"{HTTP2}\n    listen *:443 http2;", "0.0.0.0:443", ""),
+        (f"{HTTP2}\n    listen 443 ssl quic;", "0.0.0.0:443", ""),
+    ],
+    ids=[
+        "рядом другое предупреждение",
+        "http2 у чужих сайтов нет",
+        "http2 — директивой, а не в listen",
+        "http2 — на другом порту",
+        "предупреждение — о другом порте",
+        "proxy_protocol не как у нас",
+        "ssl не как у нас",
+        "quic не как у нас",
+    ],
+)
+def test_a208_only_http2_of_our_port_is_forgiven(
+    setup: Setup, listen: str, socket: str, more: str
+) -> None:
+    """A208, вторая строка: «protocol options redefined» прощается, только когда у чужих сайтов на
+    том же порту в `listen` есть `http2`, а `ssl`, `proxy_protocol` и `quic` — как у нас. Иначе, или
+    рядом новое предупреждение о другом, — отказ, как прежде."""
+    setup.machine.foreign["other"] = OTHER.replace("listen 443 ssl;", listen)
+    err = MIXED.format(file="x").replace("0.0.0.0:443", socket) + more
+    setup.machine.tests = [Ran(0, "", OK_TEST), Ran(0, "", err)]
+    with pytest.raises(Refused, match="проверка конфига не прошла — ничего не перезагружено"):
+        setup.install()
+    assert not setup.places.site.exists()
+    assert not [line for line in setup.said if "protocol options redefined" in line]
+
+
+def test_a208_old_warning_with_time_and_pid_is_not_a_new_one(setup: Setup) -> None:
+    """Журнал ошибок nginx — сам поток ошибок: у прежнего предупреждения каждый раз новые время и
+    номер процесса. Оно было и до записи — не отказ, и строки о `http2` в выводе нет."""
+    old = '2026/12/15 14:37:{s} [warn] {s}#{s}: the "listen ... http2" directive is deprecated\n'
+    setup.machine.tests = [Ran(0, "", old.format(s=s)) for s in (32, 33)]
+    setup.install()
+    assert not [line for line in setup.said if "предупредил" in line]
+    assert setup.said[-1] == "прокси установлен; чужих сайтов: 2, коды те же"
+
+
 def test_a208_failed_reload_restores_the_old_file(setup: Setup) -> None:
     """A208, третья строка: `nginx -t` прошёл, перезагрузка упала — прежний файл на место,
     `nginx -t`, новой перезагрузки нет; отказ «перезагрузка не прошла — прежний файл на месте»."""
@@ -433,6 +508,34 @@ def test_a208_rollback_that_did_not_help_is_said_aloud(setup: Setup) -> None:
     with pytest.raises(Refused, match=why):
         setup.install()
     assert not [line for line in setup.said if "коды те же" in line]
+    assert not setup.places.enabled.is_symlink() and not setup.places.site.exists()
+
+
+@pytest.mark.parametrize(
+    ("at", "number", "error", "why"),
+    [
+        (("nginx", "-t"), 3, None, "после отката nginx -t не прошёл — перезагрузки нет"),
+        (RELOAD, 2, Refused("не уложилась в 60 с"), "не уложилась в 60 с"),
+    ],
+    ids=["nginx -t", "перезагрузка"],
+)
+def test_a208_rollback_that_did_not_load_keeps_the_first_reason(
+    setup: Setup, at: tuple[str, ...], number: int, error: BaseException | None, why: str
+) -> None:
+    """A208, четвёртая строка: чужие сайты сдвинулись, а откат до nginx не дошёл. Отказ говорит и
+    то, и другое — иначе человек не знает, что они отвечают иначе, а наш блок ещё работает."""
+    setup.sites.shift = {NAMES[0]: 502}
+    if error:
+        broken(setup, at, number, error)
+    else:
+        setup.machine.tests = [Ran(), Ran(), Ran(1, "", "nginx: [emerg] x\n")]
+    full = (
+        f"^чужие сайты ответили иначе: 1 из 2; откат не загружен: {why}; наш блок ещё может "
+        "отвечать, повтор — `proxy rollback`$"
+    )
+    with pytest.raises(Refused, match=full):
+        setup.install()
+    assert (setup.backup / "proxy-pending").exists()
     assert not setup.places.enabled.is_symlink() and not setup.places.site.exists()
 
 
@@ -483,9 +586,6 @@ def test_a208_foreign_file_at_our_link_is_refused(setup: Setup) -> None:
     with pytest.raises(Refused, match="на месте ссылки прокси — не наша ссылка"):
         setup.install()
     assert setup.places.enabled.read_text(encoding="utf-8") == "чужое\n"
-
-
-RELOAD = ("systemctl", "reload", "nginx")
 
 
 def broken(setup: Setup, at: tuple[str, ...], number: int, error: BaseException) -> None:
@@ -612,6 +712,26 @@ def test_a208_cut_mark_stays_until_a_reload(
     setup.install()
     assert setup.machine.calls.count(RELOAD) == 1
     assert setup.said[-1] == "файл прокси без изменений — перезагрузки нет"
+
+
+def test_a208_cut_return_never_leaves_a_link_to_nothing(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Возврат прежнего при первой установке снимает сперва ссылку, потом файл: обрыв между ними не
+    оставляет в общем nginx ссылку в никуда — с ней он не поднялся бы ни у кого."""
+    setup.install()
+    real = proxy().drop
+
+    def cut(path: Path) -> None:
+        real(path)
+        if path == setup.places.site:
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as kill, pytest.raises(KeyboardInterrupt):
+        kill.setattr(proxy(), "drop", cut)
+        proxy().rollback(setup.job())
+    assert not setup.places.site.exists() and not setup.places.enabled.is_symlink()
+    assert (setup.backup / "proxy-pending").exists()
 
 
 def test_a208_cut_rollback_is_finished_by_the_next_install(

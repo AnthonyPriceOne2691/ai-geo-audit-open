@@ -23,7 +23,7 @@ from typing import Any, Protocol
 from proxy_http import Answer, Shake, Target, ask, handshake, idle, silence
 from proxy_site import USER, Places, Runner, password_problems
 
-OK, RED, SKIP = "ок", "красное", "не проверено"
+OK, RED, SKIP, WARN = "ок", "красное", "не проверено", "предупреждение"
 #: Без пароля — 401 везде, проверка здоровья тоже.
 NO_PASSWORD = (("GET", "/"), ("GET", "/x/y"), ("GET", "/api/health"), ("GET", "/api/nope"))
 SPOOF = "198.51.100.7"
@@ -51,13 +51,24 @@ REQUEST_ID_RE = re.compile(r"[0-9a-f]{32}")
 ASSET_RE = re.compile(rb'(?:src|href)="(/assets/[^"?#]+)"')
 PAGE_MARKS = (b'lang="ru"', b"<title>AI GEO Audit</title>")
 NO_PLAIN = "пробы с паролем пропущены: пароля на сервере нет"
+#: Чем api отвечает без пропуска: ворота входа закрывают и путь, которого нет, раньше маршрута.
+GATE = ("x-access-refusal", "signed-out")
+#: Путь запроса с незаконченными заголовками: другие пробы его не спрашивают.
+UNFINISHED = "/api/unfinished"
+#: Незаконченные заголовки держат соединение дольше окна: срок — чужого сервера по умолчанию.
+HELD = (
+    "незаконченные заголовки держат соединение {:.0f} с и дольше, ждали до {:.0f}; до web и api "
+    "запрос не дошёл — срок задаёт сервер по умолчанию на порту TLS"
+)
+#: Сколько ждём закрытия сверх окна, с.
+GRACE = 3.0
 #: Шесть видов ответов прокси и их коды.
 KINDS = {
     "без пароля": 401,
     "страница": 200,
     "файл сборки": 200,
     "здоровье": 200,
-    "нет пути api": 404,
+    "api без пропуска": 403,
     "отказ 429": 429,
 }
 
@@ -74,10 +85,14 @@ class Row:
 
 @dataclass(frozen=True)
 class Pace:
-    """Сроки проб: окно закрытия медленного запроса, предел молчания после ответа, пачка
-    частоты и пауза после неё. Тесты сжимают время."""
+    """Сроки проб: окно закрытия медленного тела, окно незаконченных заголовков, предел молчания
+    после ответа, пачка частоты и пауза после неё. Тесты сжимают время.
+
+    Срок первых заголовков соединения — не наш: nginx заводит его до имени сайта, от сервера по
+    умолчанию на порту, а он на общей машине чужой. Своего срока у того нет — 60 с nginx."""
 
     closed: tuple[float, float] = (10.0, 13.0)
+    headers: tuple[float, float] = (1.0, 63.0)
     idle: float = 16.0
     burst: int = 120
     threads: int = 20
@@ -143,17 +158,26 @@ def proxy_lines(journals: Journals) -> list[ProxyLine]:
     return found
 
 
-def api_lines(journals: Journals) -> dict[str, str]:
-    """Номер запроса → адрес клиента по строкам доступа api."""
-    found = {}
+def api_entries(journals: Journals) -> list[dict[str, Any]]:
+    """Строки журнала api, что разобрались объектом."""
+    found = []
     for line in journals.api():
         try:
             entry = json.loads(line)
         except ValueError:
             continue
-        if isinstance(entry, dict) and entry.get("request_id") and "client" in entry:
-            found[str(entry["request_id"])] = str(entry["client"])
+        if isinstance(entry, dict):
+            found.append(entry)
     return found
+
+
+def api_lines(journals: Journals) -> dict[str, str]:
+    """Номер запроса → адрес клиента по строкам доступа api."""
+    return {
+        str(entry["request_id"]): str(entry["client"])
+        for entry in api_entries(journals)
+        if entry.get("request_id") and "client" in entry
+    }
 
 
 def reached_api(journals: Journals, path: str, statuses: Iterable[str]) -> int:
@@ -170,6 +194,13 @@ def reached_web(journals: Journals, paths: Iterable[str], addrs: set[str]) -> in
     wanted = set(paths)
     rows = (line.split() for line in journals.web())
     return sum(len(row) == 6 and row[2] in wanted and row[5] in addrs for row in rows)
+
+
+def reached_at_all(journals: Journals, path: str) -> int:
+    """Сколько строк web и api — с этим путём, от кого бы ни пришли."""
+    web = [row[2] for row in map(str.split, journals.web()) if len(row) == 6]
+    api = [entry.get("path") for entry in api_entries(journals)]
+    return web.count(path) + api.count(path)
 
 
 def site_password(places: Places) -> str | None:
@@ -366,8 +397,10 @@ def headers(probe: Probe, answers: Mapping[str, Answer | None]) -> Row:
     asset = ASSET_RE.search(page.body) if page else None
     found = dict(answers)
     found["файл сборки"] = probe.ask("GET", asset[1].decode(), probe.auth()) if asset else None
-    found["нет пути api"] = probe.ask("GET", "/api/nope", probe.auth())
+    gate = found["api без пропуска"] = probe.ask("GET", "/api/nope", probe.auth())
     problems = [f"{name}: ответа нет" for name, answer in found.items() if answer is None]
+    if gate.status == KINDS["api без пропуска"] and gate.one(GATE[0]) != GATE[1]:
+        problems.append(f"api без пропуска: {gate.status}, но не «{GATE[1]}» сервиса")
     for name, answer in found.items():
         if answer is not None and answer.status != KINDS[name]:
             problems.append(f"{name}: {answer.status} вместо {KINDS[name]}")
@@ -380,34 +413,50 @@ def headers(probe: Probe, answers: Mapping[str, Answer | None]) -> Row:
 
 
 def slow(probe: Probe) -> Row:
-    """Медленный клиент закрыт в окне срока, ответ — только 408, до api не дошёл; молчащее
-    соединение после ответа закрыто не позже предела."""
-    low, high = probe.pace.closed
+    """Медленный клиент закрыт в окне срока — у заголовков оно своё, — ответ — только 408, до api
+    не дошёл; молчащее соединение после ответа закрыто не позже предела. Заголовки держат дольше
+    окна, а до web и api не дошли — «предупреждение»: этот срок — чужого сервера, не наш."""
     site = probe.target.site.encode()
     auth = ": ".join(probe.auth()).encode()
     starts = {
-        "заголовки не закончены": b"GET /api/health HTTP/1.1\r\nHost: " + site + b"\r\nX-A: 1\r\n",
-        "тело не дошло": b"POST /api/x HTTP/1.1\r\nHost: "
-        + site
-        + b"\r\n"
-        + auth
-        + b"\r\nContent-Length: 100\r\n\r\n"
-        + b"0" * 10,
+        "заголовки не закончены": (
+            b"GET " + UNFINISHED.encode() + b" HTTP/1.1\r\nHost: " + site + b"\r\nX-A: 1\r\n",
+            probe.pace.headers,
+        ),
+        "тело не дошло": (
+            b"POST /api/x HTTP/1.1\r\nHost: "
+            + site
+            + b"\r\n"
+            + auth
+            + b"\r\nContent-Length: 100\r\n\r\n"
+            + b"0" * 10,
+            probe.pace.closed,
+        ),
     }
-    problems = []
-    for name, start in starts.items():
-        took, data = silence(probe.target, start, high + 3)
-        if not low <= took <= high:
+    problems: list[str] = []
+    spent: dict[str, float] = {}
+    for name, (start, (low, high)) in starts.items():
+        took, data = silence(probe.target, start, high + GRACE)
+        spent[name] = took
+        late = name == "заголовки не закончены" and took > high
+        if not low <= took <= high and not late:
             problems.append(f"{name}: закрыто через {took:.0f} с")
         if data and not data.startswith(b"HTTP/1.1 408"):
             problems.append(f"{name}: ответ не 408")
     if reached := reached_api(probe.journals, "/api/x", {"408"}):
         problems.append(f"медленный запрос дошёл до api: {reached}")
+    if reached := reached_at_all(probe.journals, UNFINISHED):
+        problems.append(f"незаконченный запрос дошёл до web или api: {reached}")
     if (
-        took := idle(probe.target, "/api/health", probe.auth(), probe.pace.idle + 3)
+        took := idle(probe.target, "/api/health", probe.auth(), probe.pace.idle + GRACE)
     ) > probe.pace.idle:
         problems.append(f"молчащее соединение открыто дольше {probe.pace.idle:.0f} с")
-    return row(problems, "медленный клиент закрыт в срок, до api не дошёл")
+    held, limit = spent["заголовки не закончены"], probe.pace.headers[1]
+    if held > limit and not problems:
+        return Row(WARN, HELD.format(held, limit))
+    return row(
+        problems, f"медленный клиент закрыт в срок, до api не дошёл; заголовки — через {held:.0f} с"
+    )
 
 
 def verify(probe: Probe) -> list[Row]:

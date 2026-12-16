@@ -17,6 +17,7 @@ from pathlib import Path
 
 from sqlalchemy import BigInteger, DateTime, Float, Integer, MetaData, String, Text, text
 from sqlalchemy import Enum as SqlEnum
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.orm import DeclarativeBase
 
@@ -54,6 +55,11 @@ class Base(DeclarativeBase):
 
     metadata = MetaData(naming_convention=NAMING)
     type_annotation_map = TYPES
+
+
+def constraint_of(error: IntegrityError) -> str | None:
+    """Имя нарушенного ограничения из ответа базы, не из текста ошибки."""
+    return getattr(getattr(error.orig, "__cause__", None), "constraint_name", None)
 
 
 def enum_column(enum_cls: type[Enum], *, name: str) -> SqlEnum:

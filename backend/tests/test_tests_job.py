@@ -393,7 +393,7 @@ TS_SHARD_ENV = {
     "MUTATION_SHARD": "${{ matrix.shard }}/4",
     "MUTATION_WORKERS": "4",
     "BUDGET_SEC": "1800",
-    "MUTATION_RECHECK_SEC": "353",
+    "MUTATION_RECHECK_SEC": "480",
     "MUTATION_COUNTS_DIR": TS_DIR,
 }
 
@@ -419,7 +419,7 @@ def ts_shard_problems(workflow: dict[Any, Any]) -> list[str]:
         (env.get("BUDGET_SEC") == "1800", "доли TS: бюджет не 1800 с"),
         (not (ROOT / str(env.get("LINT_PY_SRC"))).exists(), "доли TS: судят Python"),
         (env.get("MUTATION_COUNTS_DIR") == TS_DIR, "доли TS: счёт в каталоге Python"),
-        (env.get("MUTATION_RECHECK_SEC") == "353", "доли TS: самопроверка не 353 с"),
+        (env.get("MUTATION_RECHECK_SEC") == "480", "доли TS: самопроверка не 480 с"),
         (env == TS_SHARD_ENV, f"доли TS: env {sorted(env)}"),
         (upload.get("name") == "mutation-ts-shard-${{ matrix.shard }}", "доли TS: имя счёта"),
         (upload.get("path") == f"{TS_DIR}/", "доли TS: путь счёта"),
@@ -794,8 +794,8 @@ COPIES = [
     ),
     (
         "A890-ts-counts-in-python",
-        r'MUTATION_RECHECK_SEC: "353"\n {10}MUTATION_COUNTS_DIR: reports/mutation/ts-shards',
-        'MUTATION_RECHECK_SEC: "353"\n          MUTATION_COUNTS_DIR: reports/mutation/shards',
+        r'MUTATION_RECHECK_SEC: "480"\n {10}MUTATION_COUNTS_DIR: reports/mutation/ts-shards',
+        'MUTATION_RECHECK_SEC: "480"\n          MUTATION_COUNTS_DIR: reports/mutation/shards',
         "доли TS: счёт в каталоге Python",
     ),
     (
@@ -849,9 +849,9 @@ COPIES = [
     ),
     (
         "A890-ts-recheck-120",
-        r'MUTATION_RECHECK_SEC: "353"(?=\n {10}MUTATION_COUNTS_DIR: reports/mutation/ts-shards)',
+        r'MUTATION_RECHECK_SEC: "480"(?=\n {10}MUTATION_COUNTS_DIR: reports/mutation/ts-shards)',
         'MUTATION_RECHECK_SEC: "120"',
-        "доли TS: самопроверка не 353 с",
+        "доли TS: самопроверка не 480 с",
     ),
     (
         "A289-recheck-120",

@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Iterator
 
 import params_sample
@@ -222,6 +223,26 @@ def test_base_of_2048_characters_is_kept_and_a_longer_one_is_not() -> None:
     assert page_links(f'<base href="{base}">' + a("x"), PAGE) == kept
     page = PageLinks((f"{SITE}/dir/x",), (), {}, ())
     assert page_links(f'<base href="{longer}">' + a("x"), PAGE) == page
+
+
+def test_a2055_a_link_with_a_long_host_is_dropped_before_it_is_folded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A2055: имя сайта в ссылке — буква и 100 000 знаков диакритики: ссылка — в отсев «негодная»,
+    соседние целы; такая же основа — адрес страницы. К NFKC длинное имя не сводил никто: оно стоит
+    квадрат длины."""
+    lengths: list[int] = []
+
+    def noted(form: str, text: str) -> str:
+        lengths.append(len(text))
+        return text
+
+    monkeypatch.setattr(unicodedata, "normalize", noted)
+    long = "https://a" + (chr(0x0301) + chr(0x0323)) * 50_000 + ".example/"
+    html = f'<base href="{long}">' + a("x") + a(long) + a("y")
+    expected = PageLinks((f"{SITE}/dir/x", f"{SITE}/dir/y"), (), {BAD: 1}, ())
+    assert page_links(html, PAGE) == expected
+    assert [length for length in lengths if length > 2048] == []
 
 
 def test_backslashes_before_the_query_are_slashes() -> None:

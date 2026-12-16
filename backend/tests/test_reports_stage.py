@@ -52,7 +52,7 @@ from ai_geo_audit.reports.stage import run_file
 from ai_geo_audit.reports.state import FileState, State, file_state
 from ai_geo_audit.reports.stoplist import parse
 from ai_geo_audit.storage.engine import build_engine
-from ai_geo_audit.worker import stages, stop
+from ai_geo_audit.worker import stage_list, stages, stop
 from ai_geo_audit.worker.stages import Ended, Outcome
 
 STEP = ("xls:ru", "done")
@@ -172,21 +172,18 @@ def out_of_order(names: list[str]) -> bool:
 def test_a1017_the_file_stage_never_stands_without_checks_before_it() -> None:
     """A1017: в боевом списке «файла» нет без проверок сайта перед ним; сама сверка ловит список
     из одного «файла» и «файл» раньше проверок."""
-    assert not out_of_order([item.name for item in stages.STAGES])
+    assert not out_of_order([item.name for item in stage_list.STAGES])
     assert [out_of_order(names) for names in (["file"], ["file", "checks"])] == [True, True]
     assert not out_of_order(["crawl", "checks", "file"])
 
 
-async def test_a1017_the_executor_runs_the_ready_stage_to_the_end(
-    committed: AsyncEngine, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_a1017_the_executor_runs_the_ready_stage_to_the_end(committed: AsyncEngine) -> None:
     """A1017: готовый этап исполнителя — имя «file», название «Файл отчёта»; им аудит идёт к
     «готов», состояние файла — `ready`."""
     number = await at_file_stage(committed)
-    monkeypatch.setattr(stages, "STAGES", (stages.FILE,))
-    assert (stages.FILE.name, stages.FILE.title) == ("file", "Файл отчёта")
+    assert (stage_list.FILE.name, stage_list.FILE.title) == ("file", "Файл отчёта")
     work = stages.Work(committed, number, JOB_A)
-    assert await stages.execute(work, time.monotonic()) is Outcome.DONE
+    assert await stages.execute(work, time.monotonic(), (stage_list.FILE,)) is Outcome.DONE
     async with AsyncSession(committed) as session:
         assert await file_state(session, number) == FileState(State.READY, None, 1, name_of(1))
 
@@ -195,7 +192,7 @@ async def test_the_ready_stage_asks_the_process_flag(committed: AsyncEngine) -> 
     """Сверх примеров: этап исполнителя видит флаг остановки своего процесса."""
     number = await at_file_stage(committed)
     stop._requested.set()
-    assert await stages.FILE.run(stages.Work(committed, number, JOB_A)) is Ended.STOPPED
+    assert await stage_list.FILE.run(stages.Work(committed, number, JOB_A)) is Ended.STOPPED
     assert (await files(), await file_steps()) == ([], [])
 
 
@@ -359,9 +356,8 @@ async def test_a1020_a_stoplist_entry_withholds_the_file_and_alerts_once(
     сайта и записи; повтор этапа второй не ставит, причина — и строкой ERROR журнала."""
     number = await at_file_stage(committed)
     await execute(PLANT, PLANTED)
-    monkeypatch.setattr(stages, "STAGES", (stages.FILE,))
     work = stages.Work(committed, number, JOB_A)
-    assert await stages.execute(work, time.monotonic()) is Outcome.DONE
+    assert await stages.execute(work, time.monotonic(), (stage_list.FILE,)) is Outcome.DONE
     [found] = await files()
     assert (found["state"], found["reason"], found["name"]) == ("withheld", FOUND, name_of(1))
     assert (found["body"], found["size"], found["sha256"]) == (None, None, None)
@@ -483,9 +479,8 @@ async def test_a1019_a_check_without_a_result_stops_the_audit(
     with pytest.raises(SourceRefusedError, match="проверок без итога — 1 из 13"):
         await staged(committed, number)
     await execute("UPDATE audits SET returns = $1", returns.LIMIT)
-    monkeypatch.setattr(stages, "STAGES", (stages.FILE,))
     work = stages.Work(committed, number, JOB_A)
-    assert await stages.execute(work, time.monotonic()) is Outcome.FAILED
+    assert await stages.execute(work, time.monotonic(), (stage_list.FILE,)) is Outcome.FAILED
     [audit] = await fetch("SELECT status, reason FROM audits")
     assert tuple(audit) == ("failed", "этап file: сбой SourceRefusedError")
     heads = [lines[0] for lines in outbox()]

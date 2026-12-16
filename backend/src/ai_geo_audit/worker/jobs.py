@@ -37,7 +37,7 @@ from ai_geo_audit.audits.status import change_status
 from ai_geo_audit.queue.contract import JOB_NAMES
 from ai_geo_audit.queue.ring import ring
 from ai_geo_audit.storage.engine import build_engine, task_engine
-from ai_geo_audit.worker import stages
+from ai_geo_audit.worker import stage_list, stages
 
 log = logging.getLogger("ai_geo_audit.worker")
 
@@ -118,7 +118,7 @@ def run_audit(*args: object, **kwargs: object) -> None:
 async def _audit(job_id: str, taken: list[int]) -> bool:
     """Захват, исполнитель и решение о звонке — в цикле задачи, движок свой (Р3). Номер взятого
     аудита — в `taken`: его берёт исход потолка вне цикла (Р6)."""
-    listed = stages.STAGES
+    listed = stage_list.STAGES
     first = listed[0].name if listed else None
     async with task_engine() as engine:
         try:
@@ -129,7 +129,7 @@ async def _audit(job_id: str, taken: list[int]) -> bool:
                 return False
             taken.append(claimed.number)
             work = stages.Work(engine, claimed.number, job_id)
-            outcome = await stages.execute(work, time.monotonic())
+            outcome = await stages.execute(work, time.monotonic(), listed)
             return outcome is stages.Outcome.QUEUED or await _waiting(engine)
         except JobTimeoutException:
             raise

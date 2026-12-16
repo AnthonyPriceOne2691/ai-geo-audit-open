@@ -83,6 +83,8 @@ CASES = [
     ("CRAWL_BOT_NAME", "Audit_Bot-x", config.CrawlSettings, "bot_name", "Audit_Bot-x"),
     ("CRAWL_BOT_INFO_URL", "https://bot.example/", config.CrawlSettings, "bot_info_url", None),
     ("CRAWL_ROBOTS_ATTEMPTS", "4", config.CrawlSettings, "robots_attempts", 4),
+    ("CRAWL_PAGE_ATTEMPTS", "2", config.CrawlSettings, "page_attempts", 2),
+    ("CRAWL_COPY_BUDGET_MIB", "512", config.CrawlSettings, "copy_budget_mib", 512),
     ("CRAWL_ROBOTS_RETRY_SECONDS", "0.5", config.CrawlSettings, "robots_retry_seconds", 0.5),
     ("CRAWL_URGENT_PAUSE_SECONDS", "0.3", config.CrawlSettings, "urgent_pause_seconds", 0.3),
     ("CRAWL_ECONOMY_PAUSE_SECONDS", "3", config.CrawlSettings, "economy_pause_seconds", 3),

@@ -36,6 +36,7 @@ KNOWN = {
     "src/ai_geo_audit/audits/status.py",
     "src/ai_geo_audit/reference/store.py",
     "src/ai_geo_audit/sets/service.py",
+    "src/ai_geo_audit/settings/changes.py",
 }
 Scope = ast.Module | ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -149,6 +150,13 @@ def test_audit_claim_key_is_1005_in_the_registry_and_keys_differ() -> None:
     keys = list(locks.REGISTRY.values())
     assert (locks.REGISTRY.get("audit_claim"), len(set(keys))) == (1005, len(keys))
     assert locks.AUDIT_CLAIM == 1005
+
+
+def test_the_settings_lock_is_in_the_registry_under_its_name() -> None:
+    """Ключ замка правок настроек и ключей (спека Ч1.12б, «Устройство»): `SETTINGS` — в реестре под
+    `settings`, свой, ни с одним замком не общий."""
+    assert locks.REGISTRY.get("settings") == locks.SETTINGS
+    assert list(locks.REGISTRY.values()).count(locks.SETTINGS) == 1
 
 
 GRAB = "src/grab.py"

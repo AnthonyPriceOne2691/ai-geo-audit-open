@@ -5,6 +5,7 @@
 import { focusManager, type QueryClient, useQueryClient } from '@tanstack/react-query';
 import { act, render, screen } from '@testing-library/react';
 import userEvent, { type UserEvent } from '@testing-library/user-event';
+import type { ReactNode } from 'react';
 import { vi } from 'vitest';
 
 import type { Pass } from '../api/pass';
@@ -90,9 +91,9 @@ export const withData = (client: QueryClient | undefined) =>
     .map((query) => query.queryKey) ?? null;
 
 /** Приложение, как у `App`, и проба клиента кэша рядом с воротами: `App` клиента не отдаёт, а под
- *  воротами на странице смены разового пароля приложения нет — и пробы бы не было. Блок «кто я»
- *  стоит в шапке заглушки (спека Ч1.10б, «Граница»). */
-export function renderApp(): () => QueryClient | undefined {
+ *  воротами на странице смены разового пароля приложения нет — и пробы бы не было. Под воротами —
+ *  `ui`: заглушка с блоком «кто я» в шапке (спека Ч1.10б, «Граница») или рама Ч1.11. */
+export function renderApp(ui: ReactNode = <StubPage />): () => QueryClient | undefined {
   let client: QueryClient | undefined;
   function Probe() {
     client = useQueryClient();
@@ -100,9 +101,7 @@ export function renderApp(): () => QueryClient | undefined {
   }
   render(
     <AppProviders>
-      <SessionProvider>
-        <StubPage />
-      </SessionProvider>
+      <SessionProvider>{ui}</SessionProvider>
       <Probe />
     </AppProviders>,
   );

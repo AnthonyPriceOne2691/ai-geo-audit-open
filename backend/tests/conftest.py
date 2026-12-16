@@ -16,6 +16,7 @@ import envguard  # isort: skip
 CLEANED = envguard.clean()
 
 import asyncio
+import functools
 import logging
 import os
 import tempfile
@@ -48,6 +49,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from ai_geo_audit.config import master_key
 from ai_geo_audit.logs import setup as log_setup
 from ai_geo_audit.storage import build_engine, dispose_engine
+from ai_geo_audit.storage import engine as storage_engine
 
 
 def reproducible(environ: Mapping[str, str] = os.environ) -> dict[str, object]:
@@ -153,17 +155,27 @@ def master_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> masterkeys.M
 
 @pytest.fixture(autouse=True)
 async def reset_process_engine() -> AsyncIterator[None]:
-    """Движок процесса — состояние модуля: после каждого теста он закрыт и забыт."""
+    """Движок процесса — состояние модуля: после теста, который его взял, он закрыт и забыт.
+    Прочим тестам закрывать нечего, и код сервиса они не зовут (`test_hot_fixtures.py`)."""
     yield
-    await dispose_engine()
+    if storage_engine._process:
+        await dispose_engine()
+
+
+@functools.cache
+def _engine_of(url: str) -> AsyncEngine:
+    """Движок тестовой базы `url` — один на процесс, см. `engine`."""
+    return build_engine("test", url=url)
 
 
 @pytest.fixture
-async def engine() -> AsyncIterator[AsyncEngine]:
-    """Движок тестовой базы без пула: соединение на сессию, утечка видна сразу."""
-    engine = build_engine("test", url=dbtools.own_url())
-    yield engine
-    await engine.dispose()
+def engine() -> AsyncEngine:
+    """Движок тестовой базы без пула: соединение на сессию, утечка видна сразу. Собран один раз на
+    процесс: сборка в каждом тесте делала бы `build_engine` горячей — её порчу mutmut судил бы всеми
+    тестами с базой. Тесту — копия: обработчики запросов и соединений у неё свои, соседу не видны;
+    события пула и диалекта, и `handle_error` тоже, — общие. Саму сборку судит `test_storage.py`:
+    там движок у каждого теста новый."""
+    return _engine_of(dbtools.own_url()).execution_options()
 
 
 @pytest.fixture

@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import logging
 import traceback
+from collections.abc import AsyncIterator
 
 import asyncpg
 import dbtools
@@ -16,6 +17,7 @@ from hypothesis import strategies as st
 from sqlalchemy import event, func, insert, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.pool import NullPool
 
 from ai_geo_audit import config, storage
 from ai_geo_audit.logs import setup as logs
@@ -33,6 +35,16 @@ def add(key: str) -> object:
 def on_test_db(monkeypatch: pytest.MonkeyPatch) -> None:
     """Движки процесса и задачи идут в тестовую базу, а не в базу разработки."""
     monkeypatch.setattr(config, "storage", config.StorageSettings(database_url=dbtools.own_url()))
+
+
+@pytest.fixture
+async def engine() -> AsyncIterator[AsyncEngine]:
+    """Здесь судится и сам движок — пояс, подпись, вырезанные значения, — поэтому он новый у каждого
+    теста: общий (`conftest.engine`) собран первым тестом с базой, и порчу `build_engine` увидел бы
+    только он."""
+    engine = storage.build_engine("test", url=dbtools.own_url())
+    yield engine
+    await engine.dispose()
 
 
 async def test_a9_committed_row_is_seen_by_another_connection(committed: AsyncEngine) -> None:
@@ -257,6 +269,27 @@ async def test_a11_process_engine_is_one_and_named() -> None:
     assert first is second
     async with first.connect() as conn:
         assert (await conn.execute(text(WHO))).scalar_one() == "ai-geo-audit:api"
+
+
+def test_an_engine_pools_only_when_asked_and_keeps_no_overflow() -> None:
+    """Без номера: `build_engine` без размера — без пула, с размером — ровно он, без запаса."""
+    plain = storage.build_engine("test", url=dbtools.own_url())
+    sized = storage.build_engine("test", url=dbtools.own_url(), pool_size=1)
+    assert isinstance(plain.pool, NullPool)
+    assert (sized.pool.size(), sized.pool._max_overflow) == (1, 0)  # type: ignore[attr-defined]
+
+
+@pytest.mark.usefixtures("on_test_db")
+async def test_disposed_process_engine_is_closed_and_forgotten() -> None:
+    """Без номера: `dispose_engine` закрывает соединения движка процесса и забывает его — следующий
+    вызов строит новый; закрывать нечего — не ошибка."""
+    first = storage.get_engine("api")
+    async with first.connect() as conn:
+        assert (await conn.execute(text(WHO))).scalar_one() == "ai-geo-audit:api"
+    await storage.dispose_engine()
+    assert await _left("ai-geo-audit:api") == 0
+    await storage.dispose_engine()
+    assert storage.get_engine("api") is not first
 
 
 @pytest.mark.usefixtures("on_test_db")

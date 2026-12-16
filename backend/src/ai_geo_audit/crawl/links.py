@@ -12,11 +12,11 @@
 (`&param=2` остаётся текстом). Пределы — разных текстов `href` без якоря — ключ
 `CRAWL_PAGE_HREFS_MAX`, ссылок — его половина, текста — первые 2 МиБ; дальше — признаки.
 
-Вложенность чужой разметки — без рекурсии и без дерева: открытые элементы — стопка имён и глубины
-по имени, меню — стопка глубин по возрастанию. Конец элемента закрывает последний открытый с этим
-именем и всё, что открыто внутри него, меню тоже: `</header>` закрывает оставленный открытым
-`<nav>`, `</div>` — `<nav>`, открытый внутри. Конец без открытого — мимо, и конец элемента,
-закрытого с предком, тоже.
+Вложенность чужой разметки — без рекурсии и без дерева: открытые элементы — `OpenElements`
+(`crawl/elements.py`, общие с фактами страницы), меню — стопка глубин по возрастанию. Конец
+элемента закрывает последний открытый с этим именем и всё, что открыто внутри него, меню тоже:
+`</header>` закрывает оставленный открытым `<nav>`, `</div>` — `<nav>`, открытый внутри. Конец
+без открытого — мимо, и конец элемента, закрытого с предком, тоже.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ from typing import Final
 from urllib.parse import urlsplit
 
 from ai_geo_audit import config
+from ai_geo_audit.crawl.elements import OpenElements, attr_map
 from ai_geo_audit.net.addresses import WEB_SCHEMES
 from ai_geo_audit.net.url_parts import clean_url, join_url, split_url
 
@@ -48,13 +49,6 @@ EDGES: Final = "".join(map(chr, range(0x21)))
 HOST_FORBIDDEN: Final = frozenset(EDGES + "\x7f#%/<>?@[\\]^|")
 #: Меню по имени; ещё — любой элемент с `role="navigation"`.
 MENU_TAGS: Final = frozenset({"nav", "header"})
-#: Элементы без конца — в открытые не встают: `<img role="navigation">` меню не открывает.
-VOID_TAGS: Final = frozenset(
-    {
-        *("area", "base", "br", "col", "embed", "hr", "img"),
-        *("input", "link", "meta", "source", "track", "wbr"),
-    }
-)
 #: Начало тега и атрибут в сыром тексте тега — как их режет `html.parser`.
 _TAG: Final = re.compile(r"<[a-zA-Z][^\t\n\r\f />]*(?:[\t\n\r\f ]|/(?!>))*")
 _ATTR: Final = re.compile(
@@ -101,19 +95,14 @@ class _Hrefs(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.base: str | None = None
         self.hrefs: list[tuple[str, bool]] = []
-        self.stack: list[str] = []
-        self.open: dict[str, list[int]] = {}
+        self.elements = OpenElements()
         self.menus: list[int] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        found: dict[str, str] = {}
-        for name, value in attrs:
-            found.setdefault(name, value or "")
-        inert = bool(self.open.get("template"))
-        if tag not in VOID_TAGS:
-            depth = len(self.stack)
-            self.stack.append(tag)
-            self.open.setdefault(tag, []).append(depth)
+        found = attr_map(attrs)
+        inert = self.elements.inside("template")
+        depth = self.elements.push(tag)
+        if depth is not None:
             role = found.get("role", "").strip().lower()
             if not inert and (tag in MENU_TAGS or role == "navigation"):
                 self.menus.append(depth)
@@ -129,14 +118,9 @@ class _Hrefs(HTMLParser):
             self.base = href
 
     def handle_endtag(self, tag: str) -> None:
-        depths = self.open.get(tag)
-        if not depths:
-            return
-        depth = depths[-1]
-        for name in self.stack[depth:]:
-            self.open[name].pop()
-        del self.stack[depth:]
-        del self.menus[bisect_left(self.menus, depth) :]
+        depth = self.elements.close(tag)
+        if depth is not None:
+            del self.menus[bisect_left(self.menus, depth) :]
 
 
 def page_links(html: str, url: str) -> PageLinks:

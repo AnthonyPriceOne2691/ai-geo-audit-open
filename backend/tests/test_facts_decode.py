@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import codecs
+import random
 
 import pytest
 from facts_sample import facts
 
+from ai_geo_audit.facts import decode as decode_mod
 from ai_geo_audit.facts.decode import WHATWG
 
 TITLE = "<title>Привет</title>"
@@ -96,3 +98,25 @@ def test_latin1_label_reads_euro() -> None:
     """`iso-8859-1` — как windows-1252: байт `0x80` — знак евро, а не управляющий знак."""
     f = facts(b"<title>\x80 5</title>", [("Content-Type", f"{HTML}; charset=iso-8859-1")])
     assert (f["charset"], f["titles"]) == ("cp1252", ["€ 5"])
+
+
+@pytest.mark.parametrize("codec", sorted(WHATWG))
+def test_pieces_read_as_whole(codec: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Сверх примеров: тело кусками читается, как целиком, — знак на стыке кусков, битые байты и
+    обрыв в конце; NUL снят. Предел — начало того же текста длиннее предела, не больше куска."""
+    body = random.Random(codec).randbytes(3000) + "Главная é 漢字\x00".encode()
+    headers = [("Content-Type", f"text/html; charset={codec}")]
+    whole = body.decode(codec, errors="replace").replace("\x00", "")
+    monkeypatch.setattr(decode_mod, "PIECE", 7)
+    assert decode_mod.decode(body, headers, len(whole)).text == whole
+    start = decode_mod.decode(body, headers, 100).text
+    assert whole.startswith(start) and 100 < len(start) <= 100 + 2 * 7
+
+
+def test_open_escape_before_the_seam_reads_as_whole() -> None:
+    """Сверх примеров: ISO-2022-JP, кусок кончается незакрытым `ESC $` и девятью обычными байтами —
+    декодер по кускам здесь бросает, хотя целиком то же тело читается. Текст — как у целого."""
+    body = b"a" * (decode_mod.PIECE - 11) + b"\x1b$" + b"a" * 9 + b"b" * 100
+    headers = [("Content-Type", "text/html; charset=iso-2022-jp")]
+    found = decode_mod.decode(body, headers, 2 * decode_mod.PIECE)
+    assert (found.text, found.charset) == (body.decode("iso2022_jp", "replace"), "iso2022_jp")

@@ -47,13 +47,17 @@ root_packages =
 # Отчёты `reports` (Ч5.6) — книга XLSX и её проверка — под `api | worker`, над `checks`: маршрут
 # файла и этап книги их берут; данные книги б читает из итогов проверок, книга а — только себя и
 # стандартную библиотеку.
+# Факты страниц `facts` (Ч5.2) — независимый сосед `reports`, над `checks`, под `api | worker`:
+# разбор берёт ссылки `crawl`, запись и проход — страницы, модели и сверку задачи `audits`,
+# поставщик — строку проверки `checks`; факты зовёт исполнитель этапов воркера, а нижние слои
+# фактов не знают.
 # --------------------------------------------------------------------
 [importlinter:contract:ai-geo-audit-layered]
 name = ai_geo_audit: api -> settings -> storage -> alerts -> logs -> config -> refusal
 type = layers
 layers =
     api | worker
-    reports
+    facts | reports
     checks
     queue | audits
     sets | crawl

@@ -47,12 +47,11 @@ ONE = [("all_checks", "Все проверки", 1, "active", True, 0)]
 #: С Ч3.1 — и `audits`: на версии набора ссылается её ключ (A340); с Ч3.1в — и `audit_steps`:
 #: на аудит ссылается ключ шага (A464); с Ч3.9б — и журнал смен статуса; с Ч4.4 — и
 #: `audit_pages`: ключ страницы (A789); с Ч5.1б — и итоги проверок с выводами их страниц; с
-#: Ч5.6б — и версии файла отчёта, с Ч4.8б — и `audit_speed`: ключ строки замера. Без них
-#: `TRUNCATE` — отказ.
+#: Ч5.6б — и версии файла отчёта, с Ч4.8б — и `audit_speed`: ключ строки замера; с Ч5.2а2 — и
+#: `audit_page_facts`: ключ фактов (A1146). Без них `TRUNCATE` — отказ.
 CLEAR = (
-    "TRUNCATE report_files, check_result_pages, check_results, audit_speed, audit_pages,"
-    " audit_transitions,"
-    " audit_steps, audits, check_sets,"
+    "TRUNCATE report_files, audit_page_facts, check_result_pages, check_results, audit_speed,"
+    " audit_pages, audit_transitions, audit_steps, audits, check_sets,"
     " check_set_versions, check_set_items RESTART IDENTITY"
 )
 KINDS = (ItemKind.CHECK, ItemKind.METRIC, ItemKind.ANSWER)

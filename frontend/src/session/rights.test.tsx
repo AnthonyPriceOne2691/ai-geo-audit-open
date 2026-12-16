@@ -7,8 +7,8 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { renderWithProviders } from '../test/render';
 import { answer, json, requests } from '../test/server';
-import { ME_A, ME_PATH } from '../test/session';
-import { LOGOUT, refocus, signedOut } from '../test/signedin';
+import { ME_A, ME_PATH, ME_U, S2 } from '../test/session';
+import { held, LOGOUT, otherTab, refocus, signedOut } from '../test/signedin';
 
 import { useRight } from './rights';
 import { WhoAmI } from './WhoAmI';
@@ -43,6 +43,17 @@ describe('A1653: право из «кто я»', () => {
     answer('GET', ME_PATH, json(200, ME_A));
     refocus();
     expect(await screen.findByText('настройки: да, чужое: нет')).toBeInTheDocument();
+  });
+
+  it('A1653: во вкладке сменилась учётка, у новой права нет — правки нет и до её «кто я», и после', async () => {
+    renderWithProviders(<Rights />, { signedIn: true });
+    await screen.findByText('настройки: да, чужое: нет');
+    const { reply, release } = held(json(200, ME_U));
+    answer('GET', ME_PATH, reply);
+    otherTab(S2);
+    await waitFor(() => expect(screen.queryByText(/настройки: да/)).toBeNull());
+    release();
+    expect(await screen.findByText('настройки: нет, чужое: нет')).toBeInTheDocument();
   });
 
   it('A1653: выход со страницы, что читает право, — вход на экране, React в консоль не пишет', async () => {

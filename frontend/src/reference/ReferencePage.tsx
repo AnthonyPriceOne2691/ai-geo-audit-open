@@ -3,7 +3,7 @@
 // До первого ответа — «Спрашиваем справочник…»; сбой — словами клиента и «Повторить»; пока едет
 // повтор, на экране прежний ответ (`UI_RULES.md`, «Отказы на экране»). Не вышло перечитать — прежняя
 // таблица и «Не обновилось…» над ней.
-import { Container, Text, Title } from '@mantine/core';
+import { Container, Text } from '@mantine/core';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 
@@ -19,7 +19,6 @@ import { ReferenceTable } from './ReferenceTable';
 import { useEditing } from './useEditing';
 
 const SAY = words.reference;
-const TITLE_ID = 'reference-title';
 const STAMP = new Intl.DateTimeFormat('ru', { dateStyle: 'short', timeStyle: 'short' });
 
 /** Дата файла `ГГГГ-ММ-ДД` — как есть, без часового пояса: это дата, а не миг. */
@@ -87,8 +86,8 @@ function Body({
   return <Loaded reference={data} revision={data.revision} canEdit={canEdit} />;
 }
 
-/** Раздел справочника — область с именем заголовка; `canEdit` — у вошедшего право «Основные
- *  настройки». */
+/** Раздел справочника — область со своим именем: заголовок с ним рисует рама; `canEdit` — у
+ *  вошедшего право «Основные настройки». */
 export function ReferencePage({ canEdit }: { canEdit: boolean }) {
   const query = useQuery({
     queryKey: REFERENCE_KEY,
@@ -96,10 +95,7 @@ export function ReferencePage({ canEdit }: { canEdit: boolean }) {
   });
   const reading = useReading(query);
   return (
-    <Container component="section" pt="xl" aria-labelledby={TITLE_ID}>
-      <Title order={2} id={TITLE_ID}>
-        {SAY.title}
-      </Title>
+    <Container component="section" aria-label={SAY.title}>
       <Stale {...reading} />
       <Body data={query.data} reading={reading} canEdit={canEdit} />
     </Container>

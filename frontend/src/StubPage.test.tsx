@@ -44,11 +44,12 @@ describe('заглушка', () => {
   });
 
   it('F9: тестовый рендер и App — одни провайдеры: тема и схема в документе совпадают', async () => {
-    // `App` — с пропуском: без него за воротами сеанса вход, и сверка шла бы не по заглушке.
+    // `App` — с пропуском: без него за воротами сеанса вход, и сверка шла бы не по приложению. За
+    // воротами — рама Ч1.11: заголовок первого уровня в ней — слова страницы, ждём шапку рамы.
     signIn();
     answerSections();
     render(<App />);
-    await screen.findByRole('heading', { level: 1, name: SERVICE_NAME });
+    await screen.findByRole('banner');
     const app = themeTrace();
     cleanup();
     document.documentElement.removeAttribute('data-mantine-color-scheme');

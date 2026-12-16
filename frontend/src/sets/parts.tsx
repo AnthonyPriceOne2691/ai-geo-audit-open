@@ -67,7 +67,8 @@ export function VersionView({ version, catalog }: { version: SetVersion; catalog
   return (
     <Paper withBorder mt="md" p="sm">
       <Title
-        order={4}
+        order={3}
+        size="h4"
       >{`${SAY.version(version.number)} · ${SAY.versionStatus[version.status]}`}</Title>
       {dates === null ? null : <Text c="dimmed">{dates}</Text>}
       <Text>{SAY.modelsLine(SAY.models[version.platform_models])}</Text>

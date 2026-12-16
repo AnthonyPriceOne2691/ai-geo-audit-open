@@ -7,7 +7,15 @@
     "!frontend/src/test/**",
     "!frontend/src/main.tsx"
   ],
-  "ignorePatterns": ["/*", "!/frontend", "!/contracts", "/frontend/dist", "/frontend/coverage"],
+  "ignorePatterns": [
+    "/*",
+    "!/frontend",
+    "!/contracts",
+    "/frontend/dist",
+    "/frontend/coverage",
+    "/backend/**",
+    "!/backend/src/ai_geo_audit/access/rights.py"
+  ],
   "concurrency": 4,
   "timeoutMS": 30000,
   "timeoutFactor": 4,

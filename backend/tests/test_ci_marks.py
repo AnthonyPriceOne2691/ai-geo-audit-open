@@ -1,6 +1,6 @@
-"""Контракт CI меток pytest (Ч4.7а1): метка `chromium` снята основным pytest джобы `tests` и
-порчами ровно одним выражением и идёт своей командой против Chromium образа службы; pytest без
-conftest грузит плагин итога A106 сам — пропуск и там красит прогон.
+"""Контракт CI меток pytest (Ч4.7а1): метка `chromium` снята долями набора `tests-shard`, полным
+списком их суммы `tests` и порчами ровно одним выражением и идёт своей командой против Chromium
+образа службы; pytest без conftest грузит плагин итога A106 сам — пропуск и там красит прогон.
 
 Вынесено из `test_ci_contract.py` (предел длины тестов — 1000 строк); помощники разбора — оттуда.
 Тесты читают файлы дерева и в сеть не ходят; правило возвращает нарушения словами.
@@ -17,10 +17,11 @@ from typing import Any
 import pytest
 from test_ci_contract import PYPROJECT, QUALITY, ROOT, load, runs
 
-#: Метки тестов, что не идут в основном pytest джобы `tests`: настоящий Chromium службы браузера
-#: идёт своим шагом против Chromium образа службы (решение ведущей 2026-12-14).
+#: Метки тестов, что не идут ни в долях набора, ни в полном списке суммы: настоящий Chromium службы
+#: браузера идёт своим шагом против Chromium образа службы (решение ведущей 2026-12-14).
 RUN_MARKS = ("chromium",)
-#: Выражение меток основного pytest джобы `tests` — ровно оно: метку не снимут молча и не потеряют.
+#: Выражение меток доли набора и полного списка суммы — ровно оно: метку не снимут молча и не
+#: потеряют.
 TESTS_MARKEXPR = "not chromium"
 #: Разделители команд оболочки — отдельные слова разбора `shlex` с `punctuation_chars`.
 SEPARATORS = frozenset({"&&", "||", ";", "|", "&"})
@@ -111,12 +112,12 @@ def image_pytest() -> list[str]:
     return argv[argv.index("pytest") + 1 :]
 
 
-def deselect_problems(workflow: dict[Any, Any]) -> list[str]:
-    """Джоба `tests`: основной pytest снимает метки ровно одним выражением `TESTS_MARKEXPR`;
+def deselect_problems(workflow: dict[Any, Any], job: str = "tests") -> list[str]:
+    """Джоба набора: основной pytest снимает метки ровно одним выражением `TESTS_MARKEXPR`;
     другая команда pytest джобы — только ровно одной меткой из `RUN_MARKS`."""
-    found = workflow_pytest(workflow, "tests")
+    found = workflow_pytest(workflow, job)
     if not found:
-        return ["метки: у джобы tests нет команды pytest"]
+        return [f"метки: у джобы {job} нет команды pytest"]
     allowed = [[TESTS_MARKEXPR], *([mark] for mark in RUN_MARKS)]
     problems = [
         f"метки: {place} — у pytest выражения {exprs!r}, ждём [{TESTS_MARKEXPR!r}]"
@@ -124,7 +125,7 @@ def deselect_problems(workflow: dict[Any, Any]) -> list[str]:
         if (exprs := mark_expressions(args)) not in allowed
     ]
     if not any(mark_expressions(args) == [TESTS_MARKEXPR] for _, args in found):
-        problems.append(f"метки: у джобы tests нет pytest с -m {TESTS_MARKEXPR!r}")
+        problems.append(f"метки: у джобы {job} нет pytest с -m {TESTS_MARKEXPR!r}")
     return problems
 
 
@@ -137,10 +138,11 @@ def run_marks_problems(workflow: dict[Any, Any]) -> list[str]:
     return [f"метки: нет команды pytest с -m {mark}" for mark in RUN_MARKS if mark not in marked]
 
 
-def test_the_tests_job_deselects_the_chromium_mark() -> None:
-    """Основной pytest джобы `tests` снимает метку `chromium` явно — ровно `-m "not chromium"`:
+@pytest.mark.parametrize("job", ["tests-shard", "tests"])
+def test_the_suite_jobs_deselect_the_chromium_mark(job: str) -> None:
+    """Доля набора и полный список суммы снимают метку `chromium` явно — ровно `-m "not chromium"`:
     без выражения или с другим метку снимут молча или потеряют."""
-    assert deselect_problems(load(QUALITY)) == []
+    assert deselect_problems(load(QUALITY), job) == []
 
 
 def test_the_chromium_mark_runs_in_its_own_step() -> None:
@@ -265,6 +267,17 @@ def test_marks_copies_are_red_and_named(case: str, over: dict[str, str], named: 
     workflow = marked_workflow(**over)
     found = "\n".join([*deselect_problems(workflow), *run_marks_problems(workflow)])
     assert named in found, case
+
+
+def test_a_shard_without_the_expression_is_red_and_named() -> None:
+    """Копия: у доли набора фильтра меток нет, у полного списка суммы есть — красный, названо место
+    доли; с фильтром у обеих — без нарушений."""
+    workflow = marked_workflow()
+    workflow["jobs"]["tests-shard"] = {"steps": [{"run": "uv run --no-sync pytest --cov @files"}]}
+    assert deselect_problems(workflow) == []
+    assert "jobs/tests-shard/steps/1/run" in "\n".join(deselect_problems(workflow, "tests-shard"))
+    workflow["jobs"]["tests-shard"] = {"steps": [{"run": SOUND_TESTS}]}
+    assert deselect_problems(workflow, "tests-shard") == []
 
 
 def test_mutation_runs_deselect_the_chromium_mark() -> None:

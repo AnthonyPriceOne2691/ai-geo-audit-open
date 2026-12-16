@@ -42,3 +42,5 @@ frontend/coverage/
 # отчёт не на запасном пути гейта (reports/mutation/), прошлый прогон гейт не прочтёт (A386)
 /.stryker-tmp/
 /reports/stryker/
+# Доли набора: отчёты, данные покрытия и список файлов (A1890)
+/reports/tests/

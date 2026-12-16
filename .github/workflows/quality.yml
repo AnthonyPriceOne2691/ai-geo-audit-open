@@ -229,12 +229,12 @@ jobs:
           fi
 
       # Адаптация шаблона: здесь нет ни базы, ни зависимостей — smoke судит шаг «Smoke (S3, S1)»
-      # джобы `tests`, а S2 — её шаг «Тесты с покрытием» (спека smoke, A376).
+      # джобы `tests`, а S2 — доли набора `tests-shard` (спека smoke, A376).
       - name: Smoke evals (product oracles)
         if: always()
         run: |
           if [ -f delivery/evals/smoke/run.sh ]; then
-            echo "smoke §6.1 — шаг «Smoke (S3, S1)» джобы tests; S2 — её шаг «Тесты с покрытием»"
+            echo "smoke §6.1 — шаг «Smoke (S3, S1)» джобы tests; S2 — доли tests-shard"
           else
             echo "no smoke suite — Delivery §6 backlog"
           fi
@@ -278,12 +278,16 @@ jobs:
           fi
           echo "каноны вне репо — вариант B/D по объявлению в $where; инвариант назван"
 
+  # Обязательная проверка: сумма долей `tests-shard` (A1887). `if: always()` — упавшая, отменённая или
+  # пропущенная доля не пропускает сумму: пропущенную обязательную проверку GitHub счёл бы пройденной.
+  # Исход долей судит сценарий суммы, полный список тестов она собирает сама, без деления.
   tests:
+    needs: tests-shard
+    if: always()
     runs-on: ubuntu-24.04
-    # §8.7: установка и набор с покрытием — минуты. 45 (слово владельца 2026-12-15, прежде 30, A99)
-    # — предохранитель, не бюджет: набор вырос до шести тысяч тестов, и на медленной машине джоба шла
-    # 28 минут из 30 (1695 с, запрос №17), на быстрой — 17. Число держит тест контракта.
-    timeout-minutes: 45
+    # §8.7: установка, сбор списка, сведение покрытия, smoke, образ и тесты chromium — минуты. 10
+    # (A99) — предохранитель, не бюджет; сам набор идёт в долях. Число держит тест контракта.
+    timeout-minutes: 10
     services:
       # Как служба db в docker-compose.dev.yml: база живёт только в прогоне, пароль — публичный
       # пароль стенда. Образ — строкой стека «линия@дайджест» (A100). Готовность — `pg_isready` по
@@ -362,21 +366,36 @@ jobs:
         working-directory: backend
         run: uv lock --check
 
-      # Набор — один раз: покрытие src и migrations снимается здесь же, отчёт привязан к коммиту.
-      # Итог «собрано N, прошло N, пропущено 0» печатает conftest; пропуск — красное (A106, A107).
-      # Метку `chromium` набор снимает явно: эти тесты идут шагом ниже, в образе службы browser.
-      - name: Тесты с покрытием
+      # Ни одной зелёной доли — артефактов нет, и шаг падает; сумма ниже назовёт номера долей сама.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: tests-shard-*
+          path: reports/tests/shards/
+          merge-multiple: true
+
+      # Доли против полного списка: каждый тест ровно в одной, все исполнены, пропусков нет (A106,
+      # A1891–A1893). Затем покрытие src и migrations всех долей — одним отчётом, с привязкой к коммиту
+      # (A107, A1894).
+      - name: Тесты с покрытием (сумма долей)
         working-directory: backend
+        env:
+          RESULT: ${{ needs.tests-shard.result }}
         run: |
-          uv run --no-sync pytest -m "not chromium" --cov --cov-report=json:coverage.json
+          uv run --no-sync pytest -m "not chromium" --collect-only -q \
+            --tests-report=../reports/tests/full.json
+          python3 ../scripts/tests_shards.py sum --full ../reports/tests/full.json \
+            --shards ../reports/tests/shards --count 5 --result "$RESULT" --head "$(git rev-parse HEAD)"
+          uv run --no-sync coverage combine --keep ../reports/tests/shards/coverage-*
+          uv run --no-sync coverage json -o coverage.json
           git rev-parse HEAD > coverage.json.head
 
-      # Сквозные проверки §6.1: S3 — миграции с нуля, S1 — сервер на этой базе. S2 — сам шаг выше:
+      # Сквозные проверки §6.1: S3 — миграции с нуля, S1 — сервер на этой базе. S2 — сами доли:
       # пропуск по имени, вслух в итоге. Команда целиком, без глушилок и конвейера (A376).
       - name: Smoke (S3, S1)
-        run: bash delivery/evals/smoke/run.sh --skip 'S2=набор прошёл шагом «Тесты с покрытием» этой джобы'
+        run: bash delivery/evals/smoke/run.sh --skip 'S2=набор прошёл долями tests-shard, их сумма — шагом выше'
 
-      # Отчёт этой джобы, а не второй прогон набора; база — шаг «Diff base» (A108).
+      # Сведённый отчёт этой джобы, а не второй прогон набора; база — шаг «Diff base» (A108).
       - name: Diff coverage
         env:
           LINT_PY_SRC: backend
@@ -387,8 +406,8 @@ jobs:
       # Тесты `chromium` (Ч4.7а1) — в контейнере образа службы browser: chromium Debian и Playwright
       # замка, профиль seccomp службы, без прав, `--network none`, без базы (`--noconftest`) — так,
       # как служба живёт в бою; итог A106 — `-p run_summary`: пропуск теста красит шаг. Шаги здесь,
-      # а не своей джобой: список джоб — обязательные проверки main (A116, A289). Сборка образов и
-      # прогон на маке — около 50 с.
+      # а не своей джобой: список джоб — обязательные проверки main (A116, A289); после сверки долей:
+      # в долю образ не нужен, а прогон один. Сборка образов и прогон — 38 с (CI, 49509364466).
       - name: Профиль seccomp службы browser (К6)
         run: bash deploy/browser/seccomp.sh "$RUNNER_TEMP/seccomp-source.json"
       - name: Образ службы browser и образ тестов chromium
@@ -404,7 +423,83 @@ jobs:
             ai-geo-audit-browser-test:ci python -m pytest -p no:cacheprovider --noconftest \
             -p run_summary -m chromium tests/test_render_service.py
 
-  # Ход 3 «Скорости CI» (A289): порчи — на 4 машинах параллельно с `tests`. Доля берёт каждую 4-ю
+  # Набор — на пяти машинах параллельно (A1888), на push и на запросе. Доля гонит свои файлы тестов
+  # целиком: деление — `scripts/tests_shards.py` по таблице времён, от машины оно не зависит. Не
+  # обязательная проверка: доли судит сумма `tests`. 20 мин — предохранитель, не бюджет.
+  tests-shard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false            # упавшая доля не снимает соседей: видны все красные тесты сразу
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    # Службы — как у джобы `tests`, строка в строку; совпадение держит тест контракта (A1888).
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
+        env:
+          POSTGRES_USER: audit
+          POSTGRES_PASSWORD: audit  # pragma: allowlist secret
+          POSTGRES_DB: audit
+        ports:
+          - 127.0.0.1:5462:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U audit -d audit"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+      redis:
+        image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        command: redis-server --requirepass audit-dev-redis  # pragma: allowlist secret
+        env:
+          REDISCLI_AUTH: audit-dev-redis  # pragma: allowlist secret
+        ports:
+          - 127.0.0.1:6462:6379
+        options: >-
+          --health-cmd "redis-cli -h 127.0.0.1 -e ping"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0              # история нужна тестам, как до деления
+          persist-credentials: false  # токен не остаётся в .git/config (A100)
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Инструменты из замка
+        run: |
+          python -m pip install uv==0.11.26
+          cd backend && uv sync --frozen
+
+      # Итог «собрано N, прошло N, пропущено 0» печатает conftest; пропуск красит долю (A106). Метку
+      # `chromium` снимают явно и доля, и полный список суммы: эти тесты — шагом `tests`, в образе
+      # службы browser.
+      - name: Тесты с покрытием (доля)
+        working-directory: backend
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          out=../reports/tests/shards
+          mkdir -p "$out"
+          python3 ../scripts/tests_shards.py files "$SHARD/5" --args ../reports/tests/files.args
+          uv run --no-sync pytest -m "not chromium" --cov --cov-report= \
+            --tests-report="$out/report-$SHARD.json" @../reports/tests/files.args
+          mv .coverage "$out/coverage-$SHARD"
+          git rev-parse HEAD > "$out/head-$SHARD"
+
+      # Только после зелёного шага: доля без артефакта — красная сумма с её номером.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: tests-shard-${{ matrix.shard }}
+          path: reports/tests/shards/
+          if-no-files-found: error
+          retention-days: 1
+
+  # Ход 3 «Скорости CI» (A289): порчи — на 12 машинах параллельно с `tests`. Доля берёт каждую 12-ю
   # группу файлов диффа — изменённый `__init__.py` идёт с файлами своего пакета (`MUTATION_SHARD`,
   # адаптация гейта — scripts/lint/adapted.json) и только считает;
   # счёт — артефактом, порог 60 % судит джоба суммы `mutation`. Бюджет 3000 с на долю и

@@ -35,6 +35,7 @@ from hang_guard import (  # noqa: F401 -- сторож модулей ворке
 )
 from hypothesis import settings
 from run_summary import (  # noqa: F401 -- хуки итога A106 подключаются по именам
+    pytest_addoption,
     pytest_collection,
     pytest_collection_finish,
     pytest_collectreport,

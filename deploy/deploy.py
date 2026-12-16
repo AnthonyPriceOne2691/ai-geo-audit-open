@@ -38,7 +38,7 @@ from deploy_files import Files, describe
 from proxy_cert import Allowed
 from worker_copies import (
     GROWTH_KEY,
-    NUMBER_KEYS,
+    PLAIN_KEYS,
     RefusedError,
     copies_of,
     copies_overlay,
@@ -2510,7 +2510,7 @@ NOT_SEARCHED = (
     "WEB_ADDRESS",
     "NEIGHBOR_HEALTH_URLS",
     "ALERT_TELEGRAM_CHAT_ID",
-    *NUMBER_KEYS,
+    *PLAIN_KEYS,
     *IMAGES,
 )
 SHORTEST, MASTER_KEY = 6, "мастер-ключ"

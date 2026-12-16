@@ -1,0 +1,237 @@
+# Verify report — Ч5.6в «Файл XLS: этап, тревога и пересборка»
+
+**Verifier:** agent:lead-session — приёмка по слову владельца 2026-12-14 (новый режим): тесты, CI
+и одно чтение рискованной части; числа прогонов, итог чтения и решения — строкой в описании PR.
+
+**asserts_reviewed_by:** yes (by=agent:lead-session at=2026-12-15T18:58:05Z) — дайджест ниже: 113
+утверждений, без ссылки на пример — 31. Из них 3 — в тестах, где номер примера стоит в имени: A1017,
+A1023, A182; 3 — в заготовках тестов; 25 — сверх примеров, по списку `tasks.md`.
+
+## Меняет подписанное
+
+- Пара к сданной спеке Ч3.1в: файл XLS шагом `file` собирается раньше Части 10, этапом этой сдачи.
+  Файл в архиве не меняется; пара и обе его суммы — в `decisions.md`, последняя строка.
+
+## Ревью рисковых мест
+
+Чтение r4: 2026-12-15 на `dfd1fe3` (два [П] — проверка собранного не видела остановку, невидимый знак
+ослаблял запись стоп-листа) и разница до `6073e4e` — «да», открытых замечаний нет.
+
+- **транзакция БД** (`stage._write`, `rebuild._write`) — версия, шаг и его закрытие — одна фиксация
+  под замком строки аудита; сборка идёт до неё, без замков. Что может сломаться: задача потеряла
+  аудит, пока книга собиралась, — `hold` не держит, запись откатывается; номер версии заняла другая
+  команда — книга собирается заново со следующим. Держат A1018, A1019, A1023.
+- **параллельность** (`assemble._in_thread`, `Halt`) — книга пишется в потоке, а пачки страниц
+  читает сессия главного цикла. Что может сломаться: сессию закрыли, а поток просит пачку. Признак
+  ставится до закрытия сессии, и сборка ждёт конца потока; срок задачи проверен настоящим сигналом.
+  Проверка собранного спрашивает об остановке перед каждым куском архива. Держат A1019 и тесты
+  остановки и срока внутри каждой из двух проверок.
+- **безопасность** (`setting`, `stage`, `reports.__main__`) — записи стоп-листа и текст исключения
+  не идут ни в причину, ни в тревогу, ни в журнал: у неизвестной разметки — номер строки, у сбоя
+  сборки — класс и кадры без строк исходника. Файл списка worker получает только для чтения.
+  Невидимый знак перед записью списка не превращает домен в подстроку. Держат A1020, A1021, A1022 и
+  тесты меток в списке.
+- **производительность** (`assemble`, `reports.__main__`) — книга, её проверка и сверка чисел идут в
+  потоке исполнения, цикл событий свободен; сессия этапа открыта всю сборку. Пик памяти у предела
+  размера меряет шаг A1012 предыдущей сдачи. Команда пересборки — второй процесс в той же копии
+  worker: память у них общая, поэтому пересобирают, когда копия свободна (`README.md`).
+- **интеграция** (`stage.run_file` → исходящие Redis) — тревога ставится после фиксации; Redis
+  недоступен — она теряется, версия с причиной и строка ERROR журнала остаются (спека, «Чего защита
+  не ловит»).
+- **конфигурация** (`docker-compose.yml`, `.env.example`, `deploy/`) — новый ключ владельца
+  `REPORT_STOPLIST_HOST_FILE`; без строки в файле сервера `check` красный, стек поднимается, файлы
+  отчётов не выходят.
+
+## Слова на экране
+
+Причины «стоп-лист не задан», «сбой сборки файла» и «проверок без итога — N из M» — «да»:
+by=human:owner at=2026-12-16T08:17:04Z, передала ведущая.
+
+## Исполнение рисковых путей
+
+- `docker-compose.yml`: прогнал `docker compose config` основного файла и с боевым наложением
+  (compose 5.7.1) и правила стека над выводом, увидел: том `bind` только для чтения, источник — путь
+  из `REPORT_STOPLIST_HOST_FILE`, без него `/dev/null`; правил 27 и 32, нарушений 0;
+  at=2026-12-15T15:07Z. Живые копии worker с томом — джоба
+  `stack`: судья — CI запроса, номер прогона — в его описании.
+
+- Том стоп-листа: прогнал разовый контейнер от uid 10001 с тем же блоком тома, увидел: путь не задан —
+  файл читается, в нём 0 байт; файла по пути нет — докер завёл на его месте папку, чтение — отказ.
+  Обе — «стоп-лист не задан» у worker; at=2026-12-15T16:55Z
+
+## Красное и зелёное
+
+- Этап, настройка и команда — коммит тестов без кода: три новых файла не импортируются
+  (`cannot import name 'assemble'`), `test_config.py` — `AttributeError … 'ReportSettings'`;
+  at=2026-12-15T15:37:03Z.
+- Остановка посреди проверки и невидимый знак в списке — тесты на прежнем коде (`dfd1fe3`), без базы:
+  7 упали — `before_read` у `inspect` и `verify` нет, первая запись списка с меткой не находит вид
+  `xn--`; at=2026-12-15T16:43:24Z. Тесты остановки и срока внутри этапа на прежнем коде не гоняли:
+  без вопроса на куске архива они красные — порчи M03, M04, M30.
+- Зелёное с базой: файлов 46 из 238, прошло 1400 из 1409, at=2026-12-15T15:30Z; после правок —
+  файлов 4 из 238, прошло 152 из 152, at=2026-12-15T17:10Z. После переноса на основу
+  тесты местно не гонялись: судья — CI запроса, номер прогона — в его описании.
+- Порчи: 33 из 33 убиты, по одной, своим набором; контроль до и после — 75 из 75;
+  at=2026-12-15T17:12Z. Одна сперва выжила — снят вопрос об остановке до сборки: тест дополнен.
+
+## Harness metrics (this shipment)
+
+<!-- generated by scripts/delivery_metrics.py --base 89be43a -->
+
+| Metric | Value |
+|---|---|
+| files_touched / loc_diff | 33 code (+7 outside breakers §3.4) / +1760/-41 (net +1719) |
+| commits | 4 и коммит сдачи |
+| time_to_accepted_spec | n/a по скрипту — ветка перенесена; спеку ведущая подписала 2026-12-15T16:55:24Z |
+| rework_after_done | 0 (handoff not declared yet) |
+| harness_hardened | yes — backend/tests/filetools.py (новый оракул), backend/tests/test_reports_rebuild.py (новый оракул), backend/tests/test_reports_setting.py (новый оракул), backend/tests/test_reports_stage.py (новый оракул) |
+| implement_retries | n/a — красные оракулы до verify по журналу не считались |
+| verify_fails_before_green | 2 — чтение четвёртой проверяющей 2026-12-15 (остановка в проверке собранного; невидимый знак в стоп-листе) и прогон с базой: 3 своих теста. Прогоны CI — в описании запроса |
+| est_token_or_cost | n/a — работа по подписке, расход сессии не измерялся |
+
+## Убрано
+
+Исполнителем: свои контейнеры прогонов — `docker rm -f -v` после каждого слота, новых томов после них
+нет; пробные ветки переноса. Клоны, бандлы прежних вершин и остальные ветки переноса уйдут после слияния.
+
+## Verdict
+
+- [x] READY FOR HANDOFF
+
+Вердикт ведущей (agent:lead-session) 2026-12-16T08:42:30Z на `114ac27`: меньше спеки нет — примеры с
+тестами; чтение риска — «да»: r4 на `b2df0d7`.
+Подпись необратимого — владелец, 2026-12-16. Условие — зелёный CI запроса.
+
+## Assertion digest (ревью ожиданий, не кода)
+
+База: `89be43a` · сгенерировано `assert_digest.sh`
+
+Новых/изменённых утверждений: **113**, из них без ссылки на пример спеки:
+**31**. Вопрос к каждому непривязанному один: **откуда взято ожидаемое
+значение — из спеки или придумано под реализацию?**
+
+```
+-	assert (await take(engine, JOB_A, "file")).number == number
+-	assert count == (len(named) if owner is None else 2)
+-	assert large - small > 1 << 20
+-	assert many - few >= (large - small) >> 16
+A1023	assert versions() == [(1, "withheld", NOT_SET), (2, "ready", None)]
+A1023	assert (code, err) == (0, "")
+A1023	assert out == f"версия 2: готов — {name_of(2)}, {last['size']} байт\n"
+A1023	assert (last["name"], in_book(last["body"])) == (name_of(2), 2)
+A1023	assert outbox() == [alert(number, f"{NOT_SET}: путь не задан")]
+A1023	assert (code, versions()) == (0, [(1, "ready", None)])
+A1023	assert out.startswith(f"версия 1: готов — {name_of(1)}, ")
+A1023	assert asyncio.run(file_steps()) == []
+-	assert cli("rebuild", str(number))[0] == 0
+-	assert row["name"] in {f"{CANON}_{day}_v1.xlsx" for day in days}
+A1023	assert cli("rebuild", str(number)) == (1, said.format(1), "")
+A1023	assert cli("rebuild", str(number)) == (1, said.format(2), "")
+A1023	assert cli("rebuild", str(number))[0] == 0
+A1023	assert versions() == [(1, "withheld", FOUND), (2, "withheld", FOUND), (3, "ready", None)]
+A1023	assert outbox() == []
+A1023	assert cli("rebuild", str(number)) == (2, "", said)
+A1023	assert versions() == []
+-	assert cli("rebuild", "41") == (2, "", "аудита № 41 нет\n")
+A1023	assert (ordered, sorted(file.version for file in found)) == ([2, 2, 3], [2, 3])
+A1023	assert [(row["version"], row["state"]) for row in rows] == [
+A1023	assert [in_book(row["body"]) for row in rows] == [1, 2, 3]
+A1023	assert [row["name"] for row in rows] == [name_of(version) for version in (1, 2, 3)]
+-	assert await files() == []
+A1023	assert cli("rebuild", str(number)) == (1, f"версия 1: не выпущен — {said}\n", "")
+A1023	assert versions() == [(1, "withheld", said)]
+-	assert cli("rebuild", str(number)) == (1, f"версия 1: не выпущен — {NOT_SET}\n", "")
+-	assert "версия 1 — стоп-лист не задан: строка 1 — неизвестная разметка" in caplog.text
+-	assert "секрет" not in caplog.text
+-	assert cli("rebuild", str(number)) == (3, "", said)
+-	assert versions() == []
+-	assert (code, out) == (2, "")
+-	assert "usage: python -m ai_geo_audit.reports" in err
+-	assert (done.returncode, versions()) == (0, [(1, "ready", None)]), done.stderr[-1500:]
+-	assert done.stdout.startswith(f"версия 1: готов — {name_of(1)}, ")
+-	assert (failed.returncode, failed.stdout) == (3, "")
+-	assert failed.stderr.startswith("сбой "), failed.stderr[-1500:]
+-	assert "Traceback" not in failed.stderr
+A1022	assert (ended, found["state"], found["reason"]) == (Ending.DONE, "withheld", NOT_SET)
+A1022	assert (await file_steps(), outbox()) == ([STEP], [alert(number, why)])
+A1022	assert f"аудит № {number}, версия 1 — {why}" in caplog.text
+A1022	assert "секрет" not in caplog.text
+A1022	assert started(monkeypatch, caplog) == [
+A1022	assert "секрет" not in caplog.text
+A1022	assert started(monkeypatch, caplog) == []
+-	assert ran == ["worker", "работа"]
+A1022	assert [found.found("на zzдром") for found in (first, second)] == [True, False]
+A1022	assert [found.found("на zzрф") for found in (first, second)] == [False, True]
+-	assert [found.found(text) for text in shown] == [True, True]
+A1022	assert config.ReportSettings().stoplist_file == ""
+A1022	assert config.ReportSettings().stoplist_file == "/run/report/stoplist.txt"
+-	assert list((tmp_path / "tmp").iterdir()) == []
+A1017	assert await staged(committed, number) is Ending.DONE
+A1017	assert [body] == built
+A1017	assert found == {
+A1017	assert load_workbook(io.BytesIO(body)).sheetnames == ["Сводка", "Проверки", "Страницы"]
+A1017	assert inspect(body, parse(sample.STOPLIST)).ok
+A1017	assert (await file_steps(), outbox()) == ([STEP], [])
+A1017	assert await staged(committed, number) is Ending.DONE
+A1017	assert await staged(committed, number, lambda: True) is Ending.DONE
+A1017	assert (built, await files(), await file_steps()) == ([], before, [STEP])
+A1017	assert not out_of_order([item.name for item in stages.STAGES])
+A1017	assert [out_of_order(names) for names in (["file"], ["file", "checks"])] == [True, True]
+A1017	assert not out_of_order(["crawl", "checks", "file"])
+A1017	assert (stages.FILE.name, stages.FILE.title) == ("file", "Файл отчёта")
+A1017	assert await stages.execute(work, time.monotonic()) is Outcome.DONE
+A1017	assert await file_state(session, number) == FileState(State.READY, None, 1, name_of(1))
+-	assert await stages.FILE.run(stages.Work(committed, number, JOB_A)) is Ended.STOPPED
+-	assert (await files(), await file_steps()) == ([], [])
+A1018	assert (await files(), await file_steps()) == ([], [])
+A1018	assert await staged(committed, number) is Ending.DONE
+A1018	assert ([row["version"] for row in await files()], len(built)) == ([1], 1)
+A1019	assert await staged(committed, number, lambda: True) is Ending.STOPPED
+A1019	assert (built, await files(), await file_steps()) == ([], [], [])
+A1019	assert await staged(committed, number) is Ending.STOPPED
+A1019	assert (await files(), await file_steps(), outbox()) == ([], [], [])
+A1019	assert await staged(committed, number, lambda: bool(asked)) is Ending.STOPPED
+A1019	assert (sizes, await files(), await file_steps()) == ([2, 2], [], [])
+-	assert await staged(committed, number, lambda: len(asked) >= count) is Ending.STOPPED
+-	assert (len(asked), await files(), await file_steps()) == (count, [], [])
+-	assert (len(asked), asyncio.run(files()), asyncio.run(file_steps())) == (1, [], [])
+A1019	assert (sizes, ended) == ([2], [HaltedError])
+A1019	assert asyncio.run(files()) == asyncio.run(file_steps()) == []
+A1019	assert [record for record in caplog.records if record.levelno >= logging.ERROR] == []
+A1020	assert await stages.execute(work, time.monotonic()) is Outcome.DONE
+A1020	assert (found["state"], found["reason"], found["name"]) == ("withheld", FOUND, name_of(1))
+A1020	assert (found["body"], found["size"], found["sha256"]) == (None, None, None)
+A1020	assert (await file_steps(), outbox()) == ([STEP], [alert(number, FOUND)])
+A1020	assert found_state == FileState(State.WITHHELD, FOUND, 1, name_of(1))
+A1020	assert "zzканарейк" not in caplog.text
+A1020	assert errors == [f"файл отчёта не выпущен: аудит № {number}, версия 1 — {FOUND}"]
+A1020	assert await staged(committed, number) is Ending.DONE
+A1020	assert await staged(committed, number) is Ending.DONE
+A1020	assert (len(await files()), len(outbox())) == (1, 1)
+-	assert await staged(committed, number) is Ending.DONE
+-	assert seen == [(1, [STEP])]
+A1021	assert await staged(committed, number) is Ending.DONE
+A1021	assert (found["state"], found["reason"]) == ("withheld", TOO_LARGE)
+A1021	assert await staged(committed, number) is Ending.DONE
+A1021	assert (built, outbox()) == ([], [alert(number, TOO_LARGE)])
+A1021	assert await staged(committed, number) is Ending.DONE
+A1021	assert (found["state"], found["reason"]) == ("withheld", "сбой сборки файла")
+A1021	assert outbox() == [alert(number, "сбой сборки файла")]
+A1021	assert MARKER not in caplog.text
+A1021	assert "сбой сборки файла: ValueError; кадры: " in caplog.text
+A1021	assert (await files(), await file_steps(), outbox()) == ([], [], [])
+A1019	assert await stages.execute(work, time.monotonic()) is Outcome.FAILED
+A1019	assert tuple(audit) == ("failed", "этап file: сбой SourceRefusedError")
+A1019	assert (await files(), await file_steps(), outbox()) == ([], [], [])
+-	assert [found.found(text) for text in texts] == [True, True, True, False, False]
+```
+
+Примеры спеки (`delivery/active/spec.md`): A1017 A1018 A1019 A1020 A1021 A1022 A1023.
+
+Привязаны к примерам: **A1017 A1018 A1019 A1020 A1021 A1022 A1023**. Остальные 31 — нет.
+
+Читать нужно **только строки с `-` в первой колонке**: их ожидание
+ничем не подписано. Подпись: `asserts_reviewed_by: human:… at=…`.
+Старый тест, чьё ожидание поменял пример этой спеки, называет в метке и номер нового — прежний к ней не привязывает.
+
+asserts_without_example: 31

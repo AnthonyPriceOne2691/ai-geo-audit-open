@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import io
+import random
 import re
 import struct
 import zipfile
@@ -17,9 +18,10 @@ from urllib.parse import quote
 
 import pytest
 import reports_sample as sample
-from hang_guard import no_hang, watch_of
+from hang_guard import body_watched, no_hang, watch_of
 
 from ai_geo_audit.reports.data import ReportData
+from ai_geo_audit.reports.numbers import verify
 from ai_geo_audit.reports.readback import inspect
 from ai_geo_audit.reports.stoplist import parse
 from ai_geo_audit.reports.xls import build
@@ -312,3 +314,26 @@ def test_broken_compression_of_a_part_not_released() -> None:
         book.read(SHEET)
     verdict = inspect(bytes(body), parse(sample.STOPLIST))
     assert (verdict.ok, verdict.reason) == (False, "файл не читается")
+
+
+@pytest.mark.parametrize("check", ["inspect", "verify"])
+@body_watched
+def test_a_large_sheet_is_read_by_chunks_and_each_is_asked_about(check: str) -> None:
+    """Сверх примеров: `before_read` зовётся перед каждым куском архива — и внутри одного листа:
+    не реже раза на 64 КиБ файла."""
+    draw = random.Random(7)
+
+    def asked(count: int) -> tuple[int, int]:
+        data, calls = sample.full(), []
+        [row, *_] = data.pages
+        rows = [replace(row, path=f"/{draw.randbytes(1000).hex()}") for _ in range(count)]
+        body = build(replace(data, pages=iter(rows)))
+        if check == "inspect":
+            inspect(body, parse(sample.STOPLIST), before_read=lambda: calls.append(None))
+        else:
+            verify(body, data, before_read=lambda: calls.append(None))
+        return len(body), len(calls)
+
+    (small, few), (large, many) = asked(1), asked(1500)
+    assert large - small > 1 << 20
+    assert many - few >= (large - small) >> 16

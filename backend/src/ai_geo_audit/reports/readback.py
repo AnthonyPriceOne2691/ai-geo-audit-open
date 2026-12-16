@@ -20,6 +20,7 @@ import posixpath
 import re
 import zipfile
 import zlib
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import IO, Final
 from xml.parsers import expat
@@ -79,9 +80,30 @@ class Verdict:
     reason: str | None = None
 
 
-def inspect(body: bytes, stoplist: StopList) -> Verdict:
+class _Asking(io.BytesIO):
+    """Тело книги, чьё чтение перед каждым куском спрашивает `before_read`."""
+
+    def __init__(self, body: bytes, before_read: Callable[[], None]) -> None:
+        super().__init__(body)
+        self._before_read = before_read
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        self._before_read()
+        return super().read(size)
+
+
+def opened(body: bytes, before_read: Callable[[], None] | None) -> zipfile.ZipFile:
+    """Архив книги на чтение; исключение `before_read` прерывает его на ближайшем куске."""
+    return zipfile.ZipFile(io.BytesIO(body) if before_read is None else _Asking(body, before_read))
+
+
+def inspect(
+    body: bytes, stoplist: StopList, *, before_read: Callable[[], None] | None = None
+) -> Verdict:
+    """«Годен» или «не выпущен» с первой найденной записью; `before_read` — перед каждым куском
+    архива: его исключение кончает проверку и выходит наружу."""
     try:
-        with zipfile.ZipFile(io.BytesIO(body)) as book:
+        with opened(body, before_read) as book:
             reason = _first_found(book, stoplist)
     except UNREADABLE_ERRORS:
         return Verdict(ok=False, reason=UNREADABLE)

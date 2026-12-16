@@ -87,8 +87,16 @@ class _Source:
     unit: Unit | None
 
 
-async def report_data(session: AsyncSession, audit_id: object) -> ReportData:
-    """Данные отчёта аудита в сессии вызывающего; поток страниц — ленивый, читается один раз."""
+def _go_on() -> None:
+    """Перед пачкой спрашивать нечего."""
+
+
+async def report_data(
+    session: AsyncSession, audit_id: object, *, before_batch: Callable[[], None] = _go_on
+) -> ReportData:
+    """Данные отчёта аудита в сессии вызывающего; поток страниц — ленивый, читается один раз.
+    `before_batch` зовётся в потоке книги перед каждой пачкой: его исключение кончает поток до
+    запроса к сессии."""
     rows = await check_rows(session, audit_id)
     number = checked_number(audit_id, AUDIT_NUMBER)
     found = await session.execute(select(CheckResult).where(CheckResult.audit_id == number))
@@ -109,7 +117,7 @@ async def report_data(session: AsyncSession, audit_id: object) -> ReportData:
         passport=await _passport(session, number),
         summary=await _summary(session, number),
         checks=checks,
-        pages=_stream(session, asyncio.get_running_loop(), sources),
+        pages=_stream(session, asyncio.get_running_loop(), sources, before_batch),
         words=WORDS,
     )
 
@@ -138,11 +146,6 @@ async def _passport(session: AsyncSession, number: int) -> Passport:
         )
     ).one()
     domain, mode, language, country, check_set, set_version, edition = audit
-    last = select(func.coalesce(func.max(ReportFile.version), 0)).where(
-        ReportFile.audit_id == number,
-        ReportFile.kind == FileKind.XLS,
-        ReportFile.language == LANGUAGE,
-    )
     return Passport(
         site=display(domain),
         audit_id=number,
@@ -153,8 +156,18 @@ async def _passport(session: AsyncSession, number: int) -> Passport:
         language=language,
         country=country,
         built_at=datetime.now(UTC),
-        file_version=int((await session.execute(last)).scalar_one()) + 1,
+        file_version=await next_version(session, number),
     )
+
+
+async def next_version(session: AsyncSession, audit_id: int) -> int:
+    """Номер версии за последней у файла XLS аудита на языке файла; версий нет — 1."""
+    last = select(func.coalesce(func.max(ReportFile.version), 0)).where(
+        ReportFile.audit_id == audit_id,
+        ReportFile.kind == FileKind.XLS,
+        ReportFile.language == LANGUAGE,
+    )
+    return int((await session.execute(last)).scalar_one()) + 1
 
 
 async def _summary(session: AsyncSession, number: int) -> Summary:
@@ -192,13 +205,17 @@ def _unit(unit: Unit | None) -> str | None:
 
 
 def _stream(
-    session: AsyncSession, loop: asyncio.AbstractEventLoop, sources: tuple[_Source, ...]
+    session: AsyncSession,
+    loop: asyncio.AbstractEventLoop,
+    sources: tuple[_Source, ...],
+    before_batch: Callable[[], None],
 ) -> Iterator[PageRow]:
     """Выводы страниц, кроме «ОК», по порядку листа — пачками, каждая на цикле сессии."""
     for source in sources:
         for status in PAGE_ORDER:
             after = ""
             while True:
+                before_batch()
                 batch = _on_loop(loop, partial(_batch, session, source.result_id, status, after))
                 yield from (_page(source, item) for item in batch)
                 if len(batch) < BATCH:

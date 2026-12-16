@@ -409,6 +409,13 @@ def test_a501_prod_without_queue_address_refuses_by_the_startup_check(
     assert PROD_WORD not in text
 
 
+def listed(env: dict[str, str], folder: Path) -> dict[str, str]:
+    """То же окружение с годным стоп-листом: строки о нём на старте нет (Ч5.6в)."""
+    path = folder / "stoplist.txt"
+    path.write_text("zzдром\n", encoding="utf-8")
+    return env | {"REPORT_STOPLIST_FILE": str(path)}
+
+
 def test_a501_closed_queue_port_is_one_line(
     tmp_path: Path, master_file: masterkeys.MasterFile
 ) -> None:
@@ -416,7 +423,7 @@ def test_a501_closed_queue_port_is_one_line(
     строка «воркер: очередь не ответила — ConnectionError»; ни адреса, ни пароля."""
     port = redis_fakes.closed_port()
     env = workertools.worker_env(redis_fakes.url(port), str(master_file.path), tmp_path / "name")
-    code, _took, text = ended(env, tmp_path / "closed", 10)
+    code, _took, text = ended(listed(env, tmp_path), tmp_path / "closed", 10)
     assert code not in (None, 0), text[-1500:]
     assert text.strip().splitlines() == ["воркер: очередь не ответила — ConnectionError"]
     assert redis_fakes.PASSWORD not in text and str(port) not in text
@@ -432,7 +439,7 @@ def test_a501_silent_queue_is_cut_by_the_check_limit(
         env = workertools.untraced(
             workertools.worker_env(fake.url, str(master_file.path), tmp_path / "name")
         )
-        code, took, text = ended(env, tmp_path / "silent", 10)
+        code, took, text = ended(listed(env, tmp_path), tmp_path / "silent", 10)
     assert code not in (None, 0), text[-1500:]
     assert text.strip().splitlines() == ["воркер: очередь не ответила — TimeoutError"]
     assert took <= 7, f"{took:.1f} с"

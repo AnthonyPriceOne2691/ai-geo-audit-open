@@ -34,16 +34,19 @@ if TYPE_CHECKING:
 HELPER = str(Path(__file__).resolve().parent / "deploy_check_live.py")
 DEPLOY = "/srv/ai-geo-audit/deploy/deploy.py"
 INCOMING = "/etc/ai-geo-audit/incoming/owner.env"
-#: Значения владельца, кроме порта, подсети и адресов, — выдуманы: домен RFC 2606, токен-метка.
 #: Копии worker репетиции — условное число ключа параметров: не меньше двух, чтобы рост предела
 #: подъёма был виден.
 COPIES = int(AUDIT_PARAMS["AUDIT_PARALLEL_DEFAULT"])
+#: Метка вместо ключа PageSpeed: Google репетиция не спрашивает.
+SPEED_LABEL = "live-check-speed-label"
+#: Значения владельца, кроме порта, подсети и адресов, — выдуманы: домен RFC 2606, токен-метка.
 OWNER = {
     "SITE_DOMAIN": "example.test",
     "ALERT_TELEGRAM_BOT_TOKEN": "123456789:live-check-owner-token",
     "ALERT_TELEGRAM_CHAT_ID": "-1001234567891",
     # Стоп-листа отчётов по этому пути нет: докер заводит на его месте папку, worker работает.
     "REPORT_STOPLIST_HOST_FILE": "/etc/ai-geo-audit/stoplist.txt",
+    "PAGESPEED_API_KEY": SPEED_LABEL,
 } | AUDIT_PARAMS
 SVERIT = "у соседа порт не прочитан: переменная без умолчания — сверить"
 #: Строки хода `deploy.py check`, а не темы: начало, метка замка, счёт и итог.

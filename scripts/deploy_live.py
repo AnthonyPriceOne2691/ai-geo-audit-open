@@ -22,6 +22,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SERVICE = Path("/srv/ai-geo-audit")
 ETC = Path("/etc/ai-geo-audit")
 API_UID = 10001
+#: Метка вместо ключа PageSpeed: Google живой прогон не спрашивает.
+SPEED_LABEL = "live-run-speed-label"
 #: Файл владельца — выдуманные значения: домен `example.test`, адреса RFC 5737, токен-метка.
 OWNER = {
     "SITE_DOMAIN": "example.test",
@@ -54,6 +56,7 @@ OWNER = {
     "AUDIT_FORECAST_ECONOMY_PAGE_MS": "211",
     # Стоп-лист отчётов — файла по этому пути нет: до подъёма дело не доходит.
     "REPORT_STOPLIST_HOST_FILE": "/etc/ai-geo-audit/stoplist.txt",
+    "PAGESPEED_API_KEY": SPEED_LABEL,
 }
 #: Образы боя пишет выкат (6в); для проверки наложения — выдуманные по дайджесту.
 IMAGES = {

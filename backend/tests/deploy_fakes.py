@@ -50,6 +50,8 @@ def base_images() -> dict[str, str]:
 
 #: Сброс compose `!reset` в разборе файла: при слиянии файлов значение снимается (пробы Г и Д).
 RESET = "<!reset>"
+#: Метка вместо ключа PageSpeed в файле владельца.
+SPEED_LABEL = "speed-label-from-owner"
 
 
 class ComposeLoader(yaml.SafeLoader):
@@ -605,6 +607,7 @@ def server_values(**over: str) -> dict[str, str]:
         "NEIGHBOR_HEALTH_URLS": URLS,
         **params_sample.ONE.env(),
         "REPORT_STOPLIST_HOST_FILE": "/etc/ai-geo-audit/stoplist.txt",
+        "PAGESPEED_API_KEY": SPEED_LABEL,
         "BACKEND_IMAGE": "",
         "WEB_IMAGE": "",
     } | over

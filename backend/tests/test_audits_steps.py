@@ -49,7 +49,7 @@ STEPS_FROM_ONE = "SELECT setval(pg_get_serial_sequence('audit_steps', 'id'), 1, 
 ROWS = "SELECT id, status FROM audit_steps ORDER BY id"
 FULL = "SELECT id, attempt, status, result, error, failure FROM audit_steps ORDER BY id"
 
-KIND = "вид шага — page, check, answer или file"
+KIND = "вид шага — page, check, answer, file или speed"
 TARGET = "цель шага — строка от 1 до 2048 байт UTF-8 без знака NUL"
 AUDIT_NUMBER = "номер аудита — целое"
 STEP_NUMBER = "номер шага — целое"
@@ -230,10 +230,10 @@ async def test_a358_unfit_input_is_refused_and_edge_targets_are_taken(
     committed: AsyncEngine,
 ) -> None:
     """A358: аудит № 1 «в работе», одна транзакция вызывающего. Вид `"pages"` — «вид шага — page,
-    check, answer или file»; цель `""`, 2049 знаков ASCII, 1025 знаков кириллицы (2050 байт), с
-    NUL, с одиночным суррогатом, `None` — «цель шага — строка от 1 до 2048 байт UTF-8 без знака
-    NUL»; номер аудита `True`, `"1"` — «номер аудита — целое»: отказы до запроса к базе. Аудит
-    № 99 — «аудита № 99 нет — перечитайте аудиты» после чтения. У каждого отказа запись
+    check, answer, file или speed»; цель `""`, 2049 знаков ASCII, 1025 знаков кириллицы (2050
+    байт), с NUL, с одиночным суррогатом, `None` — «цель шага — строка от 1 до 2048 байт UTF-8
+    без знака NUL»; номер аудита `True`, `"1"` — «номер аудита — целое»: отказы до запроса к базе.
+    Аудит № 99 — «аудита № 99 нет — перечитайте аудиты» после чтения. У каждого отказа запись
     вызывающего цела (Z), следующий запрос в его транзакции проходит, новых строк нет. Затем цели
     `/` (1 байт) и 2048 случайных знаков ASCII — «взят» с № 1 и № 2: вставка с `WHERE EXISTS` у
     аудита № 99 номера не тратит (проба 3 шага 0, 2026-12-09). Слова — по таблице исходов,
@@ -491,8 +491,8 @@ async def test_a367_done_count_is_the_targets_of_a_kind_with_a_done_attempt(
     «сделан»; `/c` — «в работе»; `/d` — «не удался (final)»; у `check` `91` — «сделан»; аудит № 2
     (П со страной `PL`): у `page` `/a` — «сделан»; аудит № 3 (П с языком `en`) — шагов нет.
     `done_count(№ 1, page)`, `done_count(№ 1, check)`, `done_count(№ 3, page)` — 2, 1, 0;
-    отдельно — вид `"pages"` — «вид шага — page, check, answer или file» (Z), номер аудита `True`
-    — «номер аудита — целое»: до запроса к базе, строки шагов те же."""
+    отдельно — вид `"pages"` — «вид шага — page, check, answer, file или speed» (Z), номер аудита
+    `True` — «номер аудита — целое»: до запроса к базе, строки шагов те же."""
     v1 = await ready(committed, None)
     async with AsyncSession(committed) as session:
         for other in ({"country": "PL"}, {"language": "en"}):

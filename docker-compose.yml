@@ -181,6 +181,8 @@ services:
       # Площадки профилей бренда — так же.
       AUDIT_PROFILE_HOSTS: ${AUDIT_PROFILE_HOSTS:-}
       REPORT_STOPLIST_FILE: /run/report/stoplist.txt
+      # Ключ PageSpeed Insights — необязательный секрет: пусто — worker стартует, замера скорости нет.
+      PAGESPEED_API_KEY: ${PAGESPEED_API_KEY:-}
     secrets:
       - master_key
     # Стоп-лист отчётов — файл машины, только для чтения. Путь не задан — пустой файл, файла нет —

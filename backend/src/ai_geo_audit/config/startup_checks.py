@@ -115,12 +115,21 @@ _NEEDS: dict[Process, frozenset[str]] = {
     "reference": frozenset({"DATABASE_URL"}),
     "accounts": frozenset({"DATABASE_URL", "REDIS_URL"}),
 }
+#: Секреты, которые у процесса могут быть и могут не быть: старт их не требует — без ключа
+#: PageSpeed воркер работает, а замера скорости нет. Правила стека принимают такой секрет пустой
+#: подстановкой `${ИМЯ:-}` и только у его процесса.
+_MAY: dict[Process, frozenset[str]] = {"worker": frozenset({"PAGESPEED_API_KEY"})}
 
 
 def required(process: Process) -> frozenset[str]:
     """Имена, которые проверка старта требует от процесса; по ним правила стека раздают
     переменные сервисам compose (`ai_geo_audit.ops.stack_rules`)."""
     return _NEEDS[process]
+
+
+def optional(process: Process) -> frozenset[str]:
+    """Необязательные секреты процесса — для правил стека; проверка старта их не читает."""
+    return _MAY.get(process, frozenset())
 
 
 class ConfigError(RuntimeError):

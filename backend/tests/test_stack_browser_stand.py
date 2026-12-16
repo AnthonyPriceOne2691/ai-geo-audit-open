@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import importlib.util
@@ -47,6 +48,8 @@ SERVICE = "browser"
 #: Предел одной команды docker и сброса целиком, секунд; шаг опроса «готово»; ожидание обрыва
 #: соединения изнутри службы.
 CALL_LIMIT, RESET_LIMIT, POLL, CUT_LIMIT = 25.0, 120.0, 0.5, 5.0
+#: Сколько секунд занята страница режима `держать`; предел страницы у службы — 30 с.
+HOLD = 10
 #: Адрес из диапазона документации (RFC 5737): не ведёт ни в одну настоящую сеть.
 NOWHERE = "192.0.2.86:80"
 #: Свои сервисы стека, до которых службе дороги нет, — порт внутри сети стека.
@@ -101,15 +104,18 @@ open(sys.argv[1], "a").close()
 print(json.dumps({"ok": True}))
 """
 #: Вход worker клиентом сервиса: ключ из «готово» или чужой той же длины; отрисовка метки.
-#: Режим `держать` — после отрисовки строка «держу» и сессия открыта до конца входа.
+#: Режим `держать` — строка «держу» и отрисовка, что длится `HOLD` секунд: служба закрывает страницу
+#: сразу после снимка, и процесс отрисовки живёт только до него.
 ENTER = r"""
 import asyncio, json, secrets, sys
 from ai_geo_audit.render import client, protocol
-path, ready, mode, uid, mark = sys.argv[1:6]
+path, ready, mode, uid, mark, hold = sys.argv[1:7]
 with open(ready, encoding="ascii") as found:
     key = bytes.fromhex(found.read().strip())
 if mode == "чужой-ключ":
     key = secrets.token_bytes(len(key))
+busy = f"<script>const end = Date.now() + {hold}000; while (Date.now() < end) {{}}</script>"
+markup = (busy if mode == "держать" else "") + f"<h1>{mark}</h1>"
 async def enter():
     limits = protocol.limits()
     view = protocol.View(width=320, height=240)
@@ -117,12 +123,9 @@ async def enter():
         async with client.session(
             path, key=key, service_uid=int(uid), audit_id=7, limits=limits
         ) as live:
-            result = await live.render(
-                url="https://site.example/", markup=f"<h1>{mark}</h1>", view=view
-            )
             if mode == "держать":
                 print(json.dumps({"held": True}), flush=True)
-                await asyncio.to_thread(sys.stdin.read)
+            result = await live.render(url="https://site.example/", markup=markup, view=view)
     except client.RenderError as refused:
         return {"refused": refused.reason, "retry": refused.retry}
     return {
@@ -385,7 +388,7 @@ def enter(stand: Stand, mode: str) -> list[str]:
     browser = inspect(stand.one(SERVICE))
     _worker, ready, _request = state_paths(stand)
     _own, path = socket_paths(stand)
-    return [path, ready, mode, service_uid(browser), MARK]
+    return [path, ready, mode, service_uid(browser), MARK, str(HOLD)]
 
 
 def neighbors(stand: Stand) -> list[str]:
@@ -453,6 +456,18 @@ def chromium(key: str) -> list[tuple[str, str]]:
     return [(pid, args) for pid, _, args in (row.strip().partition(" ") for row in rows)]
 
 
+def drawing(key: str) -> tuple[list[tuple[str, str]], dict[str, dict[str, str]]]:
+    """Процессы службы и поля их `/proc/<pid>/status`, пока страница рисуется."""
+    deadline = time.monotonic() + HOLD
+    while time.monotonic() < deadline:
+        processes = chromium(key)
+        if any("--type=renderer" in args for _pid, args in processes):
+            with contextlib.suppress(FileNotFoundError):  # процесс кончился между списком и чтением
+                return processes, {pid: status_of(pid) for pid, _args in processes}
+        time.sleep(POLL)
+    pytest.fail(f"за {HOLD} с отрисовки процесса renderer не видно: {chromium(key)}")
+
+
 def first_line(proc: subprocess.Popen[bytes], limit: float) -> bytes:
     """Первая строка вывода процесса не позже предела."""
     assert proc.stdout is not None
@@ -465,21 +480,16 @@ def first_line(proc: subprocess.Popen[bytes], limit: float) -> bytes:
 def test_a1439_the_sandbox_is_on_under_the_built_profile(
     stand: Stand, generation: Generation
 ) -> None:
-    """A1439: пока сессия открыта, у каждого renderer — `Seccomp: 2`, свой фильтр поверх фильтра
+    """A1439: пока страница рисуется, у каждого renderer — `Seccomp: 2`, свой фильтр поверх фильтра
     контейнера и своё пространство процессов глубже процесса браузера; ни у одного процесса
     службы нет флага, что выключает песочницу или её часть (`SANDBOX_OFF`)."""
     key = generation.new[0]
     argv = ["docker", "exec", "-i", stand.copy_of("worker"), "python", "-c", ENTER]
-    with subprocess.Popen(
-        [*argv, *enter(stand, "держать")], stdin=subprocess.PIPE, stdout=subprocess.PIPE
-    ) as held:
+    with subprocess.Popen([*argv, *enter(stand, "держать")], stdout=subprocess.PIPE) as held:
         try:
             assert json.loads(first_line(held, RESET_LIMIT)) == {"held": True}
-            processes = chromium(key)
-            statuses = {pid: status_of(pid) for pid, _args in processes}
+            processes, statuses = drawing(key)
         finally:
-            assert held.stdin is not None
-            held.stdin.close()
             held.wait(CALL_LIMIT)
     assert not [args for _pid, args in processes if turned_off(args)]
     renderers = [pid for pid, args in processes if "--type=renderer" in args]

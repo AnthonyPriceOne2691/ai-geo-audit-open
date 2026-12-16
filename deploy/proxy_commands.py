@@ -50,7 +50,7 @@ class Work:
     site: str = ""
     port: str = ""
 
-    def job(self, gid: int) -> Job:
+    def job(self) -> Job:
         kit = self.kit
         return Job(
             places=kit.places,
@@ -60,7 +60,7 @@ class Work:
             stranger=kit.stranger,
             say=self.say,
             uid=self.uid,
-            gid=gid,
+            gid=lambda: nginx_gid(self.runner, kit.nginx),
             nginx=kit.nginx,
             settle=kit.settle,
         )
@@ -103,17 +103,16 @@ def proxy(action: str, work: Work, *, replace: bool = False) -> None:
     if action == "forget-password":
         work.say(forget_password(places))
     elif action == "rollback":
-        rollback(work.job(-1))
+        rollback(work.job())
     elif action == "password":
         gid = nginx_gid(work.runner, work.kit.nginx)
         work.say(make_password(places, work.runner, uid=work.uid, gid=gid, replace=replace))
     else:
         conf, snippet = work.files()
-        install(work.job(nginx_gid(work.runner, work.kit.nginx)), work.site, conf, snippet)
+        install(work.job(), work.site, conf, snippet)
 
 
 def cert(work: Work, allowed: proxy_cert.Allowed) -> None:
     """`cert`: первый сертификат сайта; решения владельца — `allowed`."""
     conf, snippet = work.files()
-    job = work.job(nginx_gid(work.runner, work.kit.nginx))
-    proxy_cert.cert(job, work.site, conf, snippet, allowed)
+    proxy_cert.cert(work.job(), work.site, conf, snippet, allowed)

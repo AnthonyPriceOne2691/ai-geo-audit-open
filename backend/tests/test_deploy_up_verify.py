@@ -20,7 +20,7 @@ from test_deploy_history import PREVIOUS, deployed, history, lines, seed
 from test_deploy_raise import DUMP, head, stack_ctx
 from test_deploy_rehearsal import REHEARSAL
 from test_deploy_stack import verbs
-from test_deploy_up import END, GOOD, TAGGED, UP_TAIL, refusal, rows, up
+from test_deploy_up import BROWSER_DONE, END, GOOD, TAGGED, UNITS_DONE, UP_TAIL, refusal, rows, up
 from test_deploy_verify import neighbor, neighbor_text
 from test_deploy_verify import seed as put_snapshot
 
@@ -67,9 +67,9 @@ def other_api_image(ctx: Any) -> None:
 def test_a540_red_verify_at_the_end_of_up_refuses_after_changes(ctx: Any) -> None:
     """A540: `up` дошёл до конца, сверка красная — у api Id образа не образ по дайджесту файла
     сервера: строки сверки, затем «стек поднят, сверка красная: образы», код 1; строка истории
-    «отказ» — в «сделано» подъём стека, причина — строка сверки; в выводе — прежний выкат; стек не
-    снимается; снимок выката — новый: записан до сверки (A545). Порча — «красная сверка `up`
-    возвращает прежний снимок»."""
+    «отказ» — в «сделано» подъём стека и browser (К9), причина — строка сверки; в выводе — прежний
+    выкат; стек не снимается; снимок выката — новый: записан до сверки (A545). Порча — «красная
+    сверка `up` возвращает прежний снимок»."""
     seed(ctx, deployed())
     old = put_snapshot(ctx, neighbor_text(rec.server_machine(), (500, 500)).encode())
     ctx.runner.on_up = lambda: other_api_image(ctx)
@@ -78,9 +78,10 @@ def test_a540_red_verify_at_the_end_of_up_refuses_after_changes(ctx: Any) -> Non
     found = rows(log)
     assert IMAGE_RED in found and END not in found
     assert found[-1] == f"итог: отказ — {RED}"
-    assert found[-3] == PREVIOUS and found[-2].endswith("; подъём стека")
+    tail = ["подъём стека", BROWSER_DONE, UNITS_DONE]
+    assert found[-3] == PREVIOUS and found[-2].endswith("; " + "; ".join(tail))
     row = lines(ctx)[-1]
-    assert (row["outcome"], row["done"][-1], row["why"]) == ("отказ", "подъём стека", RED)
+    assert (row["outcome"], row["done"][-3:], row["why"]) == ("отказ", tail, RED)
     calls, width = verbs(ctx), len(head(ctx))
     after = calls[calls.index((*head(ctx), *UP_STACK)) + 1 :]
     assert [a for a in after if a[:width] == head(ctx) and STOPS & set(a[width : width + 1])] == []

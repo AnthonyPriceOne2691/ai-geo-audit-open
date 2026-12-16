@@ -109,8 +109,9 @@ REDS = [
         f"третий up: check — код 1; журнал: отказ — {NO_JOURNAL}",
     ),
     (
-        answer("check", 1, f"; WEB_IMAGE: {NOT_DIGEST}", ""),
-        f"третий up: check — код 1; образы: отказ — BACKEND_IMAGE: {NOT_DIGEST}",
+        answer("check", 1, f"; BROWSER_IMAGE: {NOT_DIGEST}", ""),
+        f"третий up: check — код 1; образы: отказ — BACKEND_IMAGE: {NOT_DIGEST}"
+        f"; WEB_IMAGE: {NOT_DIGEST}",
     ),
     (
         answer("check", 1, "перезапусков 0, коды прежние; пропало 0, новых 0", RESTARTED),

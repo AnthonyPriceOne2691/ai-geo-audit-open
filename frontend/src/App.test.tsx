@@ -80,7 +80,8 @@ describe('A855: экран «Аудиты» — начальная страни�
     expect(listRequests()).toEqual([LIST]);
     expect(requests(REFERENCE_PATH)).toEqual([]);
     expect(requests(CATALOG_PATH)).toEqual([]);
-    expect(requests(listPath())).toEqual([]);
+    // Наборы читает отбор «Набор» самих «Аудитов» (Ч3.12г1); раздел наборов не открыт — каталога нет.
+    expect(requests(listPath())).toHaveLength(1);
     expect(address()).toBe('/');
   });
 
@@ -147,6 +148,11 @@ describe('A1661, A1694: справочник и наборы — страниц�
     }
     expect(requests(REFERENCE_PATH)).toHaveLength(1);
     expect(requests(CATALOG_PATH)).toHaveLength(1);
-    expect(requests(listPath())).toHaveLength(1);
+    // Первую страницу наборов читают двое: отбор «Набор» у «Аудитов» (Ч3.12г1) и раздел наборов.
+    expect(requests(listPath())).toHaveLength(2);
+    // Возврат на «Аудиты» читает наборы отбора заново: новый набор встаёт в отбор без перезагрузки.
+    await user.click(screen.getByRole('link', { name: TITLE }));
+    await within(await queue()).findByText(EMPTY);
+    expect(requests(listPath())).toHaveLength(3);
   });
 });

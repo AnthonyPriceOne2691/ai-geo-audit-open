@@ -8,13 +8,13 @@ import { Button, Group, Table, Text } from '@mantine/core';
 import { useInfiniteQuery } from '@tanstack/react-query';
 
 import { useReading } from '../api/failure';
-import { getSets, SETS_KEY, type Catalog, type SetItem } from '../api/sets';
+import { getSets, nextOffset, rowsOf, SETS_KEY, type Catalog, type SetItem } from '../api/sets';
 import { Asking, Stale } from '../theme/refusal';
 import { TableHead } from '../theme/table';
 import classes from '../theme/table.module.css';
 import { words } from '../words';
 
-import { nextOffset, onlyAllChecks, rowsOf, statusWord } from './compose';
+import { onlyAllChecks, statusWord } from './compose';
 import type { Go } from './steps';
 
 const SAY = words.sets;

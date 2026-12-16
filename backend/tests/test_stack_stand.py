@@ -17,6 +17,7 @@ from typing import Any
 
 import dbtools
 import pytest
+import wall_fakes
 from test_oracle_jobs import QUALITY, load, soft_exit
 
 sys.path.insert(0, str(dbtools.ROOT / "scripts"))
@@ -119,6 +120,7 @@ def wrapper(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, machine: Machine) -
     monkeypatch.setattr(module, "Docker", lambda images: machine.docker(images))
     monkeypatch.setattr(step, "root", machine.root)
     monkeypatch.setattr(step, "sudo", machine.sudo)
+    wall_fakes.patch(monkeypatch, machine.calls, step)
     return module
 
 
@@ -136,14 +138,15 @@ def test_k7_the_stand_runs_on_the_left_stack_and_its_teardown_follows(
     code: int,
 ) -> None:
     """К7: команда стенда — с `BROWSER_STAND` имени проекта живого стека; итог шага — её код;
-    после неё уборка шага оракула по передаче: `down -v` от root с метками окружением, тома
-    сверх тех, что были до шага оракула, корни помощником, затем метки образов."""
+    после неё уборка шага оракула по передаче: `down -v` от root с метками окружением, стена хоста
+    (Ч4.1в), тома сверх тех, что были до шага оракула, корни помощником, затем метки образов."""
     assert stand(wrapper, code) == code
     said = capfd.readouterr().out.splitlines()
     assert said == [f"стенд {PROJECT}", CLEANED]
     helper = str(dbtools.ROOT / "scripts" / "deploy_check_live.py")
     assert machine.calls == [
         ("root", *DOWN),
+        ("wall", "wall_dropped"),
         ("docker", "volume", "ls", "-q"),
         ("docker", "volume", "rm", LEFT),
         ("docker", "volume", "ls", "-q"),

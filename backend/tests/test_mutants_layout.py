@@ -19,7 +19,13 @@ import pytest
 
 HERE = Path(__file__).resolve().parent
 #: Помощники, которые грузит `deploy_fakes` при импорте.
-HELPERS = ("deploy_fakes.py", "deploy_records.py", "envguard.py", "params_sample.py")
+HELPERS = (
+    "deploy_fakes.py",
+    "deploy_records.py",
+    "envguard.py",
+    "iptables_model.py",
+    "params_sample.py",
+)
 LOAD = (
     "import sys; sys.path.insert(0, sys.argv[1]); import deploy_fakes; print(deploy_fakes.SCRIPT)"
 )

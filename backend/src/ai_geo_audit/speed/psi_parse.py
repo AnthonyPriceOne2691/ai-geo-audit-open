@@ -4,7 +4,8 @@
 Разбор строгий: нет обязательного поля или не тот тип — «не той формы» с путём поля и ключами,
 что пришли, громко, записью журнала. Законное «нет значения» — примечание словами, не ноль и не
 отказ. Ключ, если Google повторил его в ответе, заменён меткой до того, как текст попадёт в
-значение, причину или копию."""
+значение, причину или копию; там же знак NUL и одинокий суррогат заменены знаком замены: ни UTF-8,
+ни Postgres их не примут."""
 
 from __future__ import annotations
 
@@ -25,6 +26,10 @@ REASON_CHARS = 300
 #: Метки копии и текстов вместо снимка экрана и ключа.
 SHOT_LABEL = "снимок снят"
 KEY_LABEL = "ключ"
+#: Знаки, которые JSON донесёт кодом, а запись не примет: NUL — ни `text`, ни `jsonb`, одинокий
+#: суррогат — ни UTF-8 копии. Вместо них — знак замены.
+_UNFIT = re.compile(r"[\x00\ud800-\udfff]")
+_REPLACED = "\ufffd"
 #: Коды Lighthouse, при которых повтор поможет: страница не нарисовала кадр, браузер не дождался
 #: ответа, документ не загрузился. Прочие коды — свойство страницы, повтор даст то же.
 RETRY_CODES = frozenset({"NO_FCP", "PROTOCOL_TIMEOUT", "FAILED_DOCUMENT_REQUEST"})
@@ -155,6 +160,8 @@ _QUOTAS = {
     "minute": Verdict(Kind.QUOTA, "квота PageSpeed в минуту исчерпана", retry=True),
     "day": Verdict(Kind.QUOTA_DAY, "квота PageSpeed на сутки исчерпана", stop=True),
 }
+#: Причина стопа этапа → вид: так закрытие оставшихся страниц узнаёт вид по словам стопа.
+STOPS = {stop.reason: stop.kind for stop in (_KEY_REFUSED, _API_OFF, _QUOTAS["day"])}
 
 
 class _FormError(Exception):
@@ -193,7 +200,12 @@ def failed(
 def said(text: str, key: str) -> str:
     """Текст Google или сбоя для причины: ключ — меткой, затем не длиннее `REASON_CHARS`. Ключ
     здесь и ниже непустой: его проверил замер до запроса."""
-    return _cut(text.replace(key, KEY_LABEL))
+    return _cut(_fit(text, key))
+
+
+def _fit(text: str, key: str) -> str:
+    """Текст, который можно записать: ключ — меткой, NUL и одинокий суррогат — знаком замены."""
+    return _UNFIT.sub(_REPLACED, text.replace(key, KEY_LABEL))
 
 
 def _cut(text: str) -> str:
@@ -274,23 +286,24 @@ def _form(url: str, strategy: str, error: _FormError) -> SpeedRead:
 
 
 def _scrub(data: object, key: str) -> None:
-    """Обходом без рекурсии: снимок экрана (`data:image/…`) — меткой, ключ — меткой в каждой
-    строке и в имени поля. Глубина, которую принял разбор, обходу не страшна. Список и словарь
-    обходятся на месте, без копии: у плотного ответа копия пар заняла бы больше самого ответа.
-    Имена меняются до обхода, в обходе — только значения, поэтому размер словаря прежний."""
+    """Обходом без рекурсии: снимок экрана (`data:image/…`) — меткой, прочие строки и имена полей —
+    через `_fit`: ключ — меткой, негодный знак — знаком замены. Глубина, которую принял разбор,
+    обходу не страшна. Список и словарь обходятся на месте, без копии: у плотного ответа копия пар
+    заняла бы больше самого ответа. Имена меняются до обхода, в обходе — только значения, поэтому
+    размер словаря прежний."""
     stack: list[Any] = [data] if isinstance(data, dict | list) else []
     while stack:
         node = stack.pop()
         if isinstance(node, dict):
-            for name in [name for name in node if key in name]:
-                node[name.replace(key, KEY_LABEL)] = node.pop(name)
+            for name in [name for name in node if _fit(name, key) != name]:
+                node[_fit(name, key)] = node.pop(name)
             places: Iterable[tuple[Any, Any]] = node.items()
         else:
             places = enumerate(node)
         for place, value in places:
             if isinstance(value, str):
                 shot = value.startswith("data:image/")
-                node[place] = SHOT_LABEL if shot else value.replace(key, KEY_LABEL)
+                node[place] = SHOT_LABEL if shot else _fit(value, key)
             elif isinstance(value, dict | list):
                 stack.append(value)
 

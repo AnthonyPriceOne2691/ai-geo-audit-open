@@ -54,6 +54,8 @@ WORKER_KEYS = (
     *FORECAST,
     "AUDIT_PROFILE_HOSTS",
 )
+#: Необязательный секрет worker: старт его не требует (A1062).
+SPEED_KEY = "PAGESPEED_API_KEY"
 
 
 HEALTH = {"interval": "5s", "timeout": "3s", "retries": 12, "start_period": "10s"}
@@ -259,7 +261,8 @@ PORT = [{"host_ip": "127.0.0.1", "published": "8080", "target": 80}]
 #: Воркер (Ч3.2б) в форме вывода compose 5.7.1 (проба 2 среза 1): копий — умолчание одновременных
 #: набора фикстуры (наложение копий выката), срок остановки —
 #: ровно порог `stop-grace` (предел шага 60 с и закрытие пулов 10 с), адреса — свои.
-#: Ключи одновременных и паузы экономного режима — пустой подстановкой, как в compose.
+#: Ключи одновременных и паузы экономного режима — пустой подстановкой, как в compose; так же —
+#: необязательный секрет, ключ замера скорости (A1062).
 WORKER = {
     "image": BACKEND,
     "command": ["python", "-m", "ai_geo_audit.worker"],
@@ -278,7 +281,7 @@ WORKER = {
         "DATABASE_URL": "${WORKER_DATABASE_URL:?адрес базы}",
         "REDIS_URL": "${WORKER_REDIS_URL:?адрес очереди}",
         "KEYS_MASTER_KEY_FILE": "/run/secrets/master_key",
-        **keys(*WORKER_KEYS, params_sample.PAUSE, params_sample.HREFS),
+        **keys(*WORKER_KEYS, params_sample.PAUSE, params_sample.HREFS, SPEED_KEY),
     },
     "secrets": [{"source": "master_key", "target": "/run/secrets/master_key"}],
     "healthcheck": {"test": ["CMD", "python", "-m", "ai_geo_audit.worker.health"]},

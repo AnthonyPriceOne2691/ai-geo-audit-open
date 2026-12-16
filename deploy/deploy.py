@@ -2500,7 +2500,7 @@ def verify_lines(ctx: Context, rep: Report, env: EnvFile, rehearsal: bool) -> tu
 #: Поиск в журналах (A195): значения файла сервера от 6 знаков — пароли и секрет подписи, что
 #: создаёт скрипт, и токен бота; адреса с паролями покрыты своими паролями; чат, адреса, порт и
 #: подсеть законно встречаются в журналах. Каждое имя блока «сервер» — в одном из списков (тест).
-SEARCHED = (*PASSWORDS, SIGNING, "ALERT_TELEGRAM_BOT_TOKEN")
+SEARCHED = (*PASSWORDS, SIGNING, "ALERT_TELEGRAM_BOT_TOKEN", "PAGESPEED_API_KEY")
 NOT_SEARCHED = (
     *PAIRS,
     KEY_PATH,

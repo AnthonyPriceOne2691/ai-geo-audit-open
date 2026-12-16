@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ai_geo_audit.audits.domain import AuditRefusedError
 from ai_geo_audit.audits.models import Audit, AuditStep, StepFailure, StepKind, StepStatus
 
-KIND: Final = "вид шага — page, check, answer или file"
+KIND: Final = "вид шага — page, check, answer, file или speed"
 TARGET: Final = "цель шага — строка от 1 до 2048 байт UTF-8 без знака NUL"
 AUDIT_NUMBER: Final = "номер аудита — целое"
 NO_AUDIT: Final = "аудита № {} нет — перечитайте аудиты"

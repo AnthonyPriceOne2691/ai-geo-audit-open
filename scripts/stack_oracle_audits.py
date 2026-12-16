@@ -18,10 +18,19 @@ if TYPE_CHECKING:
 PROBE = "scripts/oracle_audits_probe.py"
 
 
-def wanted(number: object) -> dict[str, object]:
-    """Ответы web на один аудит «в очереди»: список с ним на первом месте и N стека, его карточка,
-    404 у номера следом и 403 без пропуска; `no-store` — один, от api."""
-    limit = int(AUDIT_PARAMS["AUDIT_PARALLEL_DEFAULT"])
+def at_once(found: dict[str, Any]) -> object:
+    """Предел очереди из ответа, если он возможен: меньшее из N стека и живых копий воркера, а пока
+    сторож копий не видел — `null` (Ч3.4). Которое из них — зависит от мига прохода сторожа, раз в
+    минуту. Иной — N стека: с ним ответ и разойдётся."""
+    most = int(AUDIT_PARAMS["AUDIT_PARALLEL_DEFAULT"])
+    listed = found.get("list")
+    shown = listed[3] if isinstance(listed, list) and len(listed) > 3 else most
+    return shown if shown is None or shown in range(1, most + 1) else most
+
+
+def wanted(number: object, limit: object) -> dict[str, object]:
+    """Ответы web на один аудит «в очереди»: список с ним на первом месте и пределом `limit`, его
+    карточка, 404 у номера следом и 403 без пропуска; `no-store` — один, от api."""
     return {
         "list": [200, 1, [[number, 1]], limit, ["no-store"]],
         "card": [200, number, "queued", ["no-store"]],
@@ -31,7 +40,7 @@ def wanted(number: object) -> dict[str, object]:
 
 
 def step_audits(run: Run) -> str:
-    """Список и карточка через web: код 200, один аудит, место 1, N из настройки, статус
+    """Список и карточка через web: код 200, один аудит, место 1, предел — не больше N, статус
     «в очереди»; чужой номер — 404, без пропуска — 403."""
     script = (run.copy / PROBE).read_bytes()
     once = ("exec", "-T", "api", "python", "-")
@@ -44,7 +53,7 @@ def step_audits(run: Run) -> str:
     number = found.get("audit")
     problems = [
         f"{name} — {found.get(name)}, а не {want}"
-        for name, want in wanted(number).items()
+        for name, want in wanted(number, at_once(found)).items()
         if found.get(name) != want
     ]
     if problems:

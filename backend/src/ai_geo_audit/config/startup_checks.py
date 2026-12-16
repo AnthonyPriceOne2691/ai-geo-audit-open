@@ -21,7 +21,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
 from ai_geo_audit import config
-from ai_geo_audit.config import master_key
+from ai_geo_audit.config import master_key, watch_limits
 
 #: Значения-заглушки в `.env.example` начинаются с этой метки.
 PLACEHOLDER = "CHANGE_ME"
@@ -279,6 +279,14 @@ def _unset(process: Process, *given: config.Settings) -> list[Problem]:
     ]
 
 
+def _silent(process: Process) -> list[Problem]:
+    """Настройки обхода, с которыми этап молчал бы дольше порогов сторожа (Ч3.4): сторож снял бы
+    живой аудит. Только воркеру — обход идёт у него."""
+    if process != "worker":
+        return []
+    return [Problem(found.names, found.why) for found in watch_limits.too_silent(config.crawl)]
+
+
 def _chat(value: str) -> Problem | None:
     """Номер чата тревог в бою (A192): задан, без заглушки, целое; значения в причине нет."""
     purpose = "номер чата тревог"
@@ -320,7 +328,7 @@ def problems(
         "ALERT_TELEGRAM_CHAT_ID": _chat(pair.chat_id),
     }
     found = [p for name, p in checks.items() if name in required(process) and p is not None]
-    return found + _unset(process, config.audit, config.crawl)
+    return found + _unset(process, config.audit, config.crawl) + _silent(process)
 
 
 def check_startup(process: Process, found: list[Problem] | None = None) -> None:

@@ -21,6 +21,9 @@ AUDIT_START: Final = 1004
 #: Замок захвата: захват аудита задачей (Ч3.3а) — по одному: счёт «в работе» против предела и
 #: выбор ждущего идут под ним до конца своей транзакции.
 AUDIT_CLAIM: Final = 1005
+#: Замок настроек и ключей: правка настройки, запись и снятие ключа, перешифровка (Ч1.12б) —
+#: каждая держит его до конца своей транзакции: знак правки сверяется под ним.
+SETTINGS: Final = 1006
 
 REGISTRY: Final[dict[str, int]] = {
     "migrations": MIGRATIONS,
@@ -28,4 +31,5 @@ REGISTRY: Final[dict[str, int]] = {
     "check_sets": CHECK_SETS,
     "audit_start": AUDIT_START,
     "audit_claim": AUDIT_CLAIM,
+    "settings": SETTINGS,
 }

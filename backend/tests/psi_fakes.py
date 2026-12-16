@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -116,11 +117,18 @@ def refused(status: int, data: dict[str, Any]) -> Reply:
 
 class Google(httpx.AsyncBaseTransport):
     """API PageSpeed: `replies` — ответы по порядку, последний повторяется; `requests` — запросы,
-    дошедшие до внутреннего транспорта. Чужой хост или путь — `KeyError`: тест его не называл."""
+    дошедшие до внутреннего транспорта; `meanwhile` — что происходит, пока Google отвечает, по
+    номеру запроса с 1. Чужой хост или путь — `KeyError`: тест его не называл."""
 
     def __init__(self) -> None:
         self.replies: list[Reply | BaseException] = [ok()]
         self.requests: list[httpx.Request] = []
+        self.meanwhile: Callable[[int], Awaitable[None]] | None = None
+
+    @property
+    def asked(self) -> list[str]:
+        """Запросы по порядку: «стратегия:адрес страницы»."""
+        return [f"{r.url.params['strategy']}:{r.url.params['url']}" for r in self.requests]
 
     def serve(self, *replies: Reply | BaseException) -> None:
         """Ответы по порядку запросов."""
@@ -131,6 +139,8 @@ class Google(httpx.AsyncBaseTransport):
             raise KeyError(str(request.url))
         reply = self.replies[min(len(self.requests), len(self.replies) - 1)]
         self.requests.append(request)
+        if self.meanwhile is not None:
+            await self.meanwhile(len(self.requests))
         if isinstance(reply, BaseException):
             raise reply
         await asyncio.sleep(reply.delay)

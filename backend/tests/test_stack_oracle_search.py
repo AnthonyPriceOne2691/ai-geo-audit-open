@@ -25,6 +25,8 @@ SUPER, JWT, APP, QUEUE, STEP, BOT = (
     f"{n}-value-123456" for n in ("super", "jwt", "app", "queue", "step", "bot")
 )
 MIG = "mig@value-123456"
+#: Метка вместо ключа PageSpeed.
+SPEED = "speed-label-of-the-run"
 #: Значение файла мастер-ключа прогона (A512): 64 знака hex, файл — рядом с копией.
 KEY = "ab" * 32
 MIGRATE_URL = compose_mod.DB_URL.format("audit_migrate", quote(MIG, safe=""))
@@ -39,6 +41,7 @@ STACK = {
     "JWT_SECRET": JWT,
     "ALERT_TELEGRAM_BOT_TOKEN": BOT,
     "ALERT_TELEGRAM_CHAT_ID": "-1001234567890",
+    "PAGESPEED_API_KEY": SPEED,
     "MIGRATE_DATABASE_URL": MIGRATE_URL,
     "API_DATABASE_URL": API_URL,
     "API_REDIS_URL": QUEUE_URL,
@@ -100,12 +103,13 @@ def run_of(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callable[..., Sim
 def test_a172_search_counts_texts_and_finds_nothing(run_of: Callable[..., SimpleNamespace]) -> None:
     """A172, первая строка: сырой вывод каждой команды, журнал каждого сервиса, описание каждого
     контейнера без `Config.Env`, `compose top` и `config --no-interpolate`; секреты — четыре
-    пароля, секрет подписи и токен бота (A192), пароль роли миграций и в процентной записи, пять
-    адресов (у worker — те же значения, что у api), пароль шага из маски, значение файла
-    мастер-ключа (A512); журналы — и worker; совпадений нет. Итог — строкой целиком."""
+    пароля, секрет подписи и токен бота (A192), ключ PageSpeed (A1062), пароль роли миграций и в
+    процентной записи, пять адресов (у worker — те же значения, что у api), пароль шага из маски,
+    значение файла мастер-ключа (A512); журналы — и worker; совпадений нет. Итог — строкой
+    целиком."""
     run = run_of()
     assert search.step_search(run) == (
-        "текстов 13: сырой вывод 3, журналы 6, описания 2, процессы 1, config 1; секретов 14, "
+        "текстов 13: сырой вывод 3, журналы 6, описания 2, процессы 1, config 1; секретов 15, "
         "совпадений 0"
     )
     assert run.docker.asked == [("inspect", "c1", "c2")]

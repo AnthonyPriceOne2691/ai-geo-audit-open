@@ -270,18 +270,10 @@ def test_a65_left_behind_container_or_volume_makes_the_run_red(tmp_path: Path) -
 #: Ч3.9в1 — A971 и A972 (вход и создание там же); Ч4.1б, срез 3 — A532 и A533 (выход наружу у
 #: worker и защита адресов в нём); Ч5.6б — A1012 (память книги отчёта).
 STEP_EXAMPLES = {"A60", "A61", "A62", "A63", "A64", "A65", "A66", "A67", "A69", "A73"}
-STEP_EXAMPLES |= {"A77", "A78", "A79", "A80", "A81", "A82", "A83", "A84", "A86", "A87"}
-STEP_EXAMPLES |= {"A88", "A89"}
-STEP_EXAMPLES |= {"A85", "A170", "A172"}
-STEP_EXAMPLES |= {"A171", "A173", "A380"}
-STEP_EXAMPLES |= {"A186", "A189"}
-STEP_EXAMPLES |= {"A185", "A183"}
-STEP_EXAMPLES |= {"A401", "A188", "A194", "A190", "A213"}
-STEP_EXAMPLES |= {"A512", "A513"}
-STEP_EXAMPLES |= {"A615"}
-STEP_EXAMPLES |= {"A950", "A962", "A963"}
-STEP_EXAMPLES |= {"A532", "A533"}
-STEP_EXAMPLES |= {"A1012", "A971", "A972"}
+STEP_EXAMPLES |= {"A77", "A78", "A79", "A80", "A81", "A82", "A83", "A84", "A86", "A87", "A88"}
+STEP_EXAMPLES |= {"A89", "A85", "A170", "A172", "A171", "A173", "A380", "A186", "A189", "A185"}
+STEP_EXAMPLES |= {"A183", "A401", "A188", "A194", "A190", "A213", "A512", "A513", "A615", "A950"}
+STEP_EXAMPLES |= {"A962", "A963", "A532", "A533", "A1012", "A971", "A972"}
 
 
 def steps_problems(steps: list[tuple[str, str, object, bool]]) -> list[str]:
@@ -859,8 +851,39 @@ def test_a76_failed_up_names_the_alembic_reason_without_the_password(tmp_path: P
     assert tails == [("--no-color", "--tail", "20", service) for service in services]
 
 
+class UpServices(oracle.Docker):
+    """Подставной исполнитель подъёма: `config --services` — семь сервисов файла, `up` — пишет
+    аргументы и отказывает, прочее — пусто."""
+
+    seen: tuple[tuple[str, ...], ...] = ()
+
+    def result(self, *args: str, limit: str = "run", **kw: object) -> subprocess.CompletedProcess:
+        self.seen += (args,)
+        if "--services" in args:
+            names = b"db\nredis\nmigrate\napi\nworker\nweb\nbrowser\n"
+            return subprocess.CompletedProcess(["docker", *args], 0, names, b"")
+        if "up" in args:
+            return subprocess.CompletedProcess(["docker", *args], 1, b"", b"up: no\n")
+        return subprocess.CompletedProcess(["docker", *args], 0, b"", b"")
+
+
+@pytest.mark.parametrize("step", ["step_up", "step_bad_migrate"])
+def test_the_oracle_raises_its_stack_without_the_browser(tmp_path: Path, step: str) -> None:
+    """К7: `up --wait` оракула называет сервисы — все из `config --services`, кроме `browser`, в
+    том же порядке: свежую службу с ключом поколения создаёт только сервер сбросом, ключа у `up`
+    оракула нет; на запросе `browser` встаёт живым подъёмом выката."""
+    docker = UpServices()
+    run = oracle.Run(docker, tmp_path / "copy", "ai-geo-audit-oracle-test", LABEL, {})
+    with pytest.raises((oracle.StepError, ValueError)):
+        getattr(compose, step)(run)
+    ups = [args for args in docker.seen if "up" in args]
+    assert ups != []
+    assert all(args[-6:] == ("db", "redis", "migrate", "api", "worker", "web") for args in ups)
+    assert all("browser" not in args for args in ups)
+
+
 class RulesAnswer(oracle.Docker):
-    """Подставной исполнитель шага правил (A73): `config --services` — шесть сервисов, `config
+    """Подставной исполнитель шага правил (A73): `config --services` — семь сервисов, `config
     --format json` — пустой стек, правила в образе — заданные код и вывод."""
 
     answer: tuple[int, str] = (0, "")
@@ -869,7 +892,7 @@ class RulesAnswer(oracle.Docker):
     def result(self, *args: str, limit: str = "run", **kw: object) -> subprocess.CompletedProcess:
         self.seen += (args,)
         if "--services" in args:
-            names = b"db\nredis\nmigrate\napi\nworker\nweb\n"
+            names = b"db\nredis\nmigrate\napi\nworker\nweb\nbrowser\n"
             return subprocess.CompletedProcess(["docker", *args], 0, names, b"")
         if "config" in args:
             return subprocess.CompletedProcess(["docker", *args], 0, b"{}", b"")
@@ -880,33 +903,33 @@ class RulesAnswer(oracle.Docker):
 @pytest.mark.parametrize(
     ("code", "text", "red"),
     [
-        (0, "итог: сервисов 6, правил 27, нарушений 0\n", ""),
+        (0, "итог: сервисов 7, правил 30, нарушений 0\n", ""),
         (
             0,
-            "итог: сервисов 6, правил 26, нарушений 0\n",
-            "правила — код 0: итог: сервисов 6, правил 26,",
+            "итог: сервисов 7, правил 29, нарушений 0\n",
+            "правила — код 0: итог: сервисов 7, правил 29,",
         ),
-        (0, "итог: сервисов 5, правил 27, нарушений 0\n", "правила — код 0: итог: сервисов 5,"),
+        (0, "итог: сервисов 6, правил 30, нарушений 0\n", "правила — код 0: итог: сервисов 6,"),
         (
             1,
-            "stop-grace: сервис api — срок\nитог: сервисов 6, правил 27, нарушений 1\n",
+            "stop-grace: сервис api — срок\nитог: сервисов 7, правил 30, нарушений 1\n",
             "правила — код 1: stop-grace: сервис api — срок | итог",
         ),
     ],
-    ids=["27", "26", "сервисов-5", "нарушение"],
+    ids=["30", "29", "сервисов-6", "нарушение"],
 )
-def test_a73_a87_a179_rules_step_wants_six_services_and_twenty_seven_rules(
+def test_a73_a87_a179_rules_step_wants_all_services_and_rules(
     tmp_path: Path, code: int, text: str, red: str
 ) -> None:
     """A73, A87, A179, третья строка: шаг правил на настоящем файле — зелёный только при коде 0
-    и итоге «сервисов 6, правил 27, нарушений 0»: 24 кода Ч1.5а–Ч1.5в, `db-roles`, `redis-auth`
-    и `db-connections` Ч3.2б; иначе красное с кодом и хвостом вывода."""
+    и итоге «сервисов 7, правил 30, нарушений 0»: 24 кода Ч1.5а–Ч1.5в, `db-roles`, `redis-auth`,
+    `db-connections` Ч3.2б и три правила Ч4.7а; иначе красное с кодом и хвостом вывода."""
     docker = RulesAnswer()
     docker.answer = (code, text)
     run = oracle.Run(docker, tmp_path / "copy", "ai-geo-audit-oracle-test", LABEL, {})
     if not red:
         done = compose.step_rules_on_file(run)
-        assert done == "итог: сервисов 6, правил 27, нарушений 0; config --services — 6"
+        assert done == "итог: сервисов 7, правил 30, нарушений 0; config --services — 7"
         return
     with pytest.raises(oracle.StepError) as failure:
         compose.step_rules_on_file(run)
@@ -916,24 +939,24 @@ def test_a73_a87_a179_rules_step_wants_six_services_and_twenty_seven_rules(
 @pytest.mark.parametrize(
     ("text", "red"),
     [
-        ("итог: сервисов 6, правил 32, нарушений 0\n", ""),
+        ("итог: сервисов 7, правил 35, нарушений 0\n", ""),
         (
-            "итог: сервисов 6, правил 30, нарушений 0\n",
-            "правила — код 0: итог: сервисов 6, правил 30,",
+            "итог: сервисов 7, правил 33, нарушений 0\n",
+            "правила — код 0: итог: сервисов 7, правил 33,",
         ),
         (
-            "итог: сервисов 6, правил 27, нарушений 0\n",
-            "правила — код 0: итог: сервисов 6, правил 27,",
+            "итог: сервисов 7, правил 30, нарушений 0\n",
+            "правила — код 0: итог: сервисов 7, правил 30,",
         ),
     ],
-    ids=["32", "без-правил-боя-6а-2", "без-боевых"],
+    ids=["35", "без-правил-боя-6а-2", "без-боевых"],
 )
 def test_a89_prod_rules_step_reads_both_files_with_the_flag(
     tmp_path: Path, text: str, red: str
 ) -> None:
     """A89, вторая строка, A181, вторая строка: шаг правил на основном файле с боевым наложением —
-    оба файла названы явно, правила в образе — с флагом `--prod`; зелёный только при «сервисов 6,
-    правил 32, нарушений 0» — блок замены подписанных чисел."""
+    оба файла названы явно, правила в образе — с флагом `--prod`; зелёный только при «сервисов 7,
+    правил 35, нарушений 0» — блок замены подписанных чисел."""
     docker = RulesAnswer()
     docker.answer = (0, text)
     run = oracle.Run(docker, tmp_path / "copy", "ai-geo-audit-oracle-test", LABEL, {})
@@ -941,7 +964,7 @@ def test_a89_prod_rules_step_reads_both_files_with_the_flag(
         with pytest.raises(oracle.StepError, match=red):
             compose.step_rules_on_prod(run)
     else:
-        assert compose.step_rules_on_prod(run).startswith("итог: сервисов 6, правил 32")
+        assert compose.step_rules_on_prod(run).startswith("итог: сервисов 7, правил 35")
     files = ["-f", str(run.copy / "docker-compose.yml"), "-f", str(run.copy / compose.PROD)]
     configs = [args for args in docker.seen if "config" in args]
     assert configs
@@ -949,7 +972,7 @@ def test_a89_prod_rules_step_reads_both_files_with_the_flag(
     *_, rules = docker.seen
     assert rules[-3:] == ("-m", "ai_geo_audit.ops.stack_rules", "--prod")
     assert compose.PROD == "docker-compose.prod.yml"
-    assert compose.PROD_RULES == 32
+    assert compose.PROD_RULES == 35
 
 
 def test_a65_a220_oracle_master_key_passes_the_startup_parse(tmp_path: Path) -> None:

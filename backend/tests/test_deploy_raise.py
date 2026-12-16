@@ -52,7 +52,11 @@ from test_deploy_up import (
 )
 
 #: Образы новых команд compose — окружением процесса, как у разового старта (6в-1).
-IMAGES = {"BACKEND_IMAGE": PINNED["backend"], "WEB_IMAGE": PINNED["web"]}
+IMAGES = {
+    "BACKEND_IMAGE": PINNED["backend"],
+    "WEB_IMAGE": PINNED["web"],
+    "BROWSER_IMAGE": PINNED["browser"],
+}
 #: Копия — суперпользователь образа и база из окружения контейнера db, через сокет (без `-h`),
 #: как команда README «Роли базы»; запуск прежнего db — `start --wait`, а не `up`.
 DUMP, START = (*IN_DB, DUMP_SH), START_DB
@@ -364,7 +368,7 @@ def test_copy_names_the_deploy_sha_and_the_live_images(ctx: Any) -> None:
     нет."""
     web = rec.inspect_line("ai-geo-audit-web-1", "ai-geo-audit", image=PRIOR_WEB)
     ctx.runner.become([*rec.server_machine(), *rec.ours(), web])
-    write_env(ctx, server_values(BACKEND_IMAGE=PINNED["backend"], WEB_IMAGE=PINNED["web"]))
+    write_env(ctx, server_values(**{f"{role.upper()}_IMAGE": ref for role, ref in PINNED.items()}))
     code, _log = up(ctx, *GOOD)
     assert code == 0
     names = listed(copies(ctx))
@@ -440,7 +444,7 @@ def test_version_header_names_each_of_api_and_web(
 
 
 #: Срез 2: строки хода и что сделано к отказу на каждом шаге.
-WRITTEN = "файл сервера: строки образов backend и web — по дайджесту"
+WRITTEN = "файл сервера: строки образов backend, web и browser — по дайджесту"
 BASE_UP = "db и redis: подняты, здоровы"
 ROLES_DONE = "роли базы: сведены скриптом ролей"
 LINES_DONE = "строки образов в файле сервера"
@@ -458,10 +462,10 @@ def last_log(ctx: Any) -> str:
 
 
 def test_image_lines_by_digest_written_after_the_copy_before_db_and_redis(ctx: Any) -> None:
-    """Срез 2 (план, «пишет выкат»): строки BACKEND_IMAGE и WEB_IMAGE — `<путь>@<дайджест>`
-    флагов, прочие строки файла сервера — побайтно: заметка с пробелами в конце, пустая строка и
-    соседнее имя с той же приставкой; права 600; запись — после копии и до подъёма db и redis: на
-    копии файл прежний, на подъёме — новый."""
+    """Срез 2 (план, «пишет выкат»): строки BACKEND_IMAGE, WEB_IMAGE и BROWSER_IMAGE —
+    `<путь>@<дайджест>` флагов, прочие строки файла сервера — побайтно: заметка с пробелами в конце,
+    пустая строка и соседнее имя с той же приставкой; права 600; запись — после копии и до подъёма
+    db и redis: на копии файл прежний, на подъёме — новый."""
     with ctx.paths.env_file.open("a", encoding="utf-8") as tail:
         tail.write("# заметка владельца  \n\nBACKEND_IMAGE_OLD=ссылка владельца\n")
     before = ctx.paths.env_file.read_text(encoding="utf-8")
@@ -470,6 +474,7 @@ def test_image_lines_by_digest_written_after_the_copy_before_db_and_redis(ctx: A
     assert code == 0
     want = before.replace("BACKEND_IMAGE=\n", f"BACKEND_IMAGE={PINNED['backend']}\n")
     want = want.replace("WEB_IMAGE=\n", f"WEB_IMAGE={PINNED['web']}\n")
+    want = want.replace("BROWSER_IMAGE=\n", f"BROWSER_IMAGE={PINNED['browser']}\n")
     assert ctx.paths.env_file.read_text(encoding="utf-8") == want != before
     assert stat.S_IMODE(ctx.paths.env_file.stat().st_mode) == 0o600
     seen = dict(zip((argv for argv, _env in ctx.runner.calls), ctx.runner.seen, strict=False))

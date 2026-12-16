@@ -10,6 +10,7 @@ U+00A0. Деталь — без NUL, одиночный суррогат — U+F
 from __future__ import annotations
 
 import re
+from dataclasses import fields
 from decimal import Decimal
 
 import pytest
@@ -253,3 +254,22 @@ def test_share_without_tally_or_row_share(tally: Tally | None, limit: Decimal | 
     """Сверх примеров: у доли без счёта страниц или без доли строки — слово вида «доля страниц»."""
     finding = Finding(Status.ERROR, Basis.SHARE, threshold=limit)
     assert describe(finding, tally=tally) == "доля страниц"
+
+
+def test_unit_of_finding_is_last_field() -> None:
+    """Единица вывода — последнее поле, после детали: позиционные выводы прежних правил целы."""
+    assert [field.name for field in fields(Finding)][-2:] == ["detail", "unit"]
+
+
+@pytest.mark.parametrize(
+    ("own", "row", "expected"),
+    [
+        (Unit.MEGABYTES, Unit.MILLISECONDS, f"2{NB}МБ; порог — 1{NB}МБ"),
+        (None, Unit.MILLISECONDS, f"2{NB}мс; порог — 1{NB}мс"),
+        (Unit.NUMBER, Unit.SECONDS, "2; порог — 1"),
+    ],
+)
+def test_describe_takes_unit_of_finding_first(own: Unit | None, row: Unit, expected: str) -> None:
+    """`describe` — единица вывода, если она есть, иначе единица строки."""
+    finding = Finding(Status.ERROR, Basis.MEASURE, Decimal(2), Decimal(1), unit=own)
+    assert describe(finding, unit=row) == expected

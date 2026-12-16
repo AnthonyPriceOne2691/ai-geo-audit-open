@@ -30,7 +30,7 @@ import {
 } from '../test/createPage';
 import { renderWithProviders } from '../test/render';
 import { answer, json, type Reply, requests } from '../test/server';
-import { KEY, ME_PATH, S2 } from '../test/session';
+import { KEY, ME_PATH, S2, S3 } from '../test/session';
 
 import { clearDraft, readDraft, remembered } from './draft';
 import { EMPTY_DRAFT } from './form';
@@ -122,6 +122,44 @@ describe('A1409: «Создать аудит» и 201', () => {
     expect(requests(CARD_PATH)).toHaveLength(0);
   });
 
+  it('A1409: вход продлён, пока запрос в пути, — ответ тому же человеку: карточка № 31 из кэша, «Аудит № 31 создан»', async () => {
+    const client = await queue();
+    const gate = held(json(201, C31));
+    answer('POST', CREATE_PATH, gate.reply);
+    answer('GET', CARD_PATH, json(200, C31));
+    await typed('site.example.test');
+    await press(button(LAUNCH));
+    otherTab(JSON.stringify(S3));
+    await tick();
+    gate.release();
+    await tick();
+    expect(client()?.getQueryData(['audit', 31])).toEqual(C31);
+    expect(requests(CARD_PATH)).toHaveLength(0);
+    expect(statuses()).toContain(CREATED);
+    expect(launches()).toHaveLength(1);
+  });
+
+  it('A1409: вход продлён, пока запрос в пути, затем обрыв — «Неизвестно…» и «Повторить запрос» прежним ключом', async () => {
+    await queue();
+    const gate = held(() => {
+      throw new TypeError('Failed to fetch');
+    });
+    answer('POST', CREATE_PATH, gate.reply);
+    await typed('site.example.test');
+    await press(button(LAUNCH));
+    otherTab(JSON.stringify(S3));
+    await tick();
+    gate.release();
+    await tick();
+    expect(statusLines()[0]).toBe(UNKNOWN);
+    answer('POST', CREATE_PATH, json(201, C31));
+    answer('GET', CARD_PATH, json(200, C31));
+    await press(button(RETRY));
+    expect(launches()).toHaveLength(2);
+    expect(new Set(launches().map(keyOf)).size).toBe(1);
+    expect(statuses()).toContain(CREATED);
+  });
+
   it('«К аудитам» с карточки — список, строки «создан» нет; № 31 из списка — карточка без неё', async () => {
     await queue();
     answer('POST', CREATE_PATH, json(201, C31));
@@ -156,6 +194,26 @@ describe('уход с формы и возврат: исход запроса т
     answer('POST', CREATE_PATH, json(201, C31));
     answer('GET', CARD_PATH, json(200, C31));
     await press(button('Повторить запрос'));
+    expect(new Set(launches().map(keyOf)).size).toBe(1);
+    expect(statuses()).toContain(CREATED);
+  });
+
+  it('A1418: вход продлён, «К аудитам» и снова «Создать аудит» — поля на месте, «Повторить запрос» тем же ключом', async () => {
+    await queue();
+    answer('POST', CREATE_PATH, () => {
+      throw new TypeError('Failed to fetch');
+    });
+    await typed('site.example.test');
+    await press(button(LAUNCH));
+    otherTab(JSON.stringify(S3));
+    await tick();
+    await press(button('К аудитам'));
+    await press(button('Создать аудит'));
+    expect((field('Домен') as HTMLInputElement).value).toBe('site.example.test');
+    answer('POST', CREATE_PATH, json(201, C31));
+    answer('GET', CARD_PATH, json(200, C31));
+    await press(button(RETRY));
+    expect(launches()).toHaveLength(2);
     expect(new Set(launches().map(keyOf)).size).toBe(1);
     expect(statuses()).toContain(CREATED);
   });

@@ -1,34 +1,18 @@
 // Экран входа (Ч1.10а): форма на карточке темы — «Почта», «Пароль», «Войти» — и строка причины.
-// Здесь же вид «кто я»: его берут провайдер сеанса и форма входа, а провайдер рисует этот экран —
-// вид в провайдере дал бы цикл модулей (правило `no-circular` считает и импорт типа).
+// Вид «кто я» — в `./me`: здесь он замкнул бы круг через «кто я» на странице заглушки.
 import { Button, Card, Container, PasswordInput, Text, TextInput, Title } from '@mantine/core';
 import { useMutation } from '@tanstack/react-query';
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 
 import { ApiError, LOGIN_PATH, postJson } from '../api/client';
 import { isPass, type Pass } from '../api/pass';
 import { words } from '../words';
 
-/** «Кто я» договора Ч1.9: учётка, почта, роль, права и признак «сменить пароль». */
-export interface Me {
-  id: number;
-  email: string;
-  role: string;
-  rights: readonly string[];
-  must_change_password: boolean;
-}
+import { isMe, type Me } from './me';
+import { RefusalLine, useCountdown } from './refusal';
 
-/** Вид «кто я» — каждое поле своей проверкой: сверка одного поля не проходит за все (L252). */
-export const isMe = (body: unknown): body is Me =>
-  typeof body === 'object' &&
-  body !== null &&
-  typeof (body as Me).id === 'number' &&
-  typeof (body as Me).email === 'string' &&
-  typeof (body as Me).role === 'string' &&
-  Array.isArray((body as Me).rights) &&
-  typeof (body as Me).must_change_password === 'boolean'; // pragma: allowlist secret
-
-/** Причина на входе: «ended» — сеанс закончился; `null` — первый вход, строки причины нет. */
+/** Причина на входе — ключ слов причин: «ended» — вход закончился, выход, простой, конец срока;
+ *  `null` — первый вход, строки причины нет. */
 export type Reason = keyof typeof words.session.reasons | null;
 
 /** Вход удался: пропуск и «кто я» из ответа — провайдеру сеанса (A704). */
@@ -49,29 +33,6 @@ const isLoginReply = (body: unknown): body is LoginReply =>
 /** Предел строки тела входа по договору Ч1.9 — у обоих полей (A703). */
 const MAX_LENGTH = 1024;
 
-/**
- * Обратный счёт срока 429 (A706): срок — отметкой часов, тик раз в секунду лишь перечитывает их, и
- * фоновая вкладка с редкими таймерами после возврата видит верный остаток. Один `setInterval` на
- * весь срок: цепочку `setTimeout` из эффекта под одним `act` React откладывает (проба T0 5).
- */
-function useCountdown(): { left: number; start: (seconds: number) => void } {
-  const [deadline, setDeadline] = useState<number | null>(null);
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (deadline === null) return undefined;
-    const id = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, [deadline]);
-  const left = deadline === null ? 0 : Math.max(0, Math.ceil((deadline - now) / 1000));
-  if (deadline !== null && left === 0) setDeadline(null);
-  const start = useCallback((seconds: number) => {
-    const at = Date.now();
-    setNow(at);
-    setDeadline(at + seconds * 1000);
-  }, []);
-  return { left, start };
-}
-
 /** Отказ входа на экране: текст и что делать с формой. */
 interface Refusal {
   text: string;
@@ -89,23 +50,6 @@ function refusalOf(error: Error): Refusal {
     again: kind === 'bad-credentials',
     wait: kind === 'too-many-attempts' ? wait : null,
   };
-}
-
-/** Отказ у формы — `role="alert"`; срок — обратным счётом под ним, пока он идёт (A706), своей
- *  областью `role="timer"`: счёт меняется каждую секунду, и объявлять каждую нельзя. */
-function RefusalLine({ text, left }: { text: string; left: number }) {
-  return (
-    <>
-      <Text role="alert" mt="md">
-        {text}
-      </Text>
-      {left > 0 ? (
-        <Text role="timer" mt="xs">
-          {words.login.retryIn(left)}
-        </Text>
-      ) : null}
-    </>
-  );
 }
 
 /**

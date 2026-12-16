@@ -18,7 +18,8 @@ import { KEY, ME_A, ME_PATH, refusedFor, S, S2, signIn } from '../test/session';
 const HEALTH = '/api/health';
 const HEALTHY = reply(sample('health-ok'));
 const BAD_GATEWAY = sample('proxy-bad-gateway');
-const ENDED = 'Сеанс закончился — войдите снова';
+// Причина «ended» — словами спеки Ч1.10б (A1601, A1605): «Вход», а не «Сеанс», как у примеров Ч1.10а.
+const ENDED = 'Вход закончился — войдите снова';
 const RETRY = 'Повторить';
 // Строк спеки у них нет: заголовок входа и ожидание «кто я» — литералы слов экрана; слова клиента
 // и блока связи — литералы подписанной спеки клиента (F26, F29, F31).
@@ -128,7 +129,7 @@ describe('A696–A698: старт с пропуском и без него', () 
     expect(requests()).toHaveLength(0);
   });
 
-  it('A698: старт с S, «кто я» — 403 signed-out: вход с причиной «Сеанс закончился — войдите снова», ключ снят', async () => {
+  it('A698: старт с S, «кто я» — 403 signed-out: вход с причиной «Вход закончился — войдите снова», ключ снят', async () => {
     signIn(reply(sample('signed-out')));
     render(<App />);
     await waitFor(() => expect(status()).toBe(ENDED));
@@ -224,7 +225,7 @@ describe('A700, A701: потеря пропуска — кэш пуст', () => 
     expect(requests(ME_PATH).map(token)).toEqual(['t1', 't2']);
   });
 
-  it('A701: в другой вкладке 403 снял ключ — вход с причиной «Сеанс закончился — войдите снова», кэш пуст', async () => {
+  it('A701: в другой вкладке 403 снял ключ — вход с причиной «Вход закончился — войдите снова», кэш пуст', async () => {
     const client = signedInApp();
     await app();
     act(() => otherTab(null));
@@ -288,7 +289,7 @@ describe('сверх спеки: полная очистка хранилища 
     window.dispatchEvent(new StorageEvent('storage', { key: null, storageArea: localStorage }));
   };
 
-  it('сверх спеки: вошёл, другая вкладка очистила хранилище (key: null) — вход с причиной «Сеанс закончился — войдите снова», кэш пуст', async () => {
+  it('сверх спеки: вошёл, другая вкладка очистила хранилище (key: null) — вход с причиной «Вход закончился — войдите снова», кэш пуст', async () => {
     const client = signedInApp();
     await app();
     act(() => otherTabCleared());

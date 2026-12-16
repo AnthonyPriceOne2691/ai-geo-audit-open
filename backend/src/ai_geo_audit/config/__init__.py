@@ -20,6 +20,7 @@ from ai_geo_audit.config.domains import (
 )
 from ai_geo_audit.config.login import LoginSettings
 from ai_geo_audit.config.render_limits import RenderSettings
+from ai_geo_audit.config.report import ReportSettings
 from ai_geo_audit.config.speed import PsiSettings
 
 app = AppSettings()
@@ -37,6 +38,7 @@ worker = WorkerSettings()
 audit = AuditSettings()
 psi = PsiSettings()
 render = RenderSettings()
+reports = ReportSettings()
 
 DOMAINS: tuple[type[Settings], ...] = (
     AppSettings,
@@ -52,6 +54,7 @@ DOMAINS: tuple[type[Settings], ...] = (
     AuditSettings,
     PsiSettings,
     RenderSettings,
+    ReportSettings,
 )
 
 
@@ -74,6 +77,7 @@ __all__ = [
     "NotSetError",
     "PsiSettings",
     "RenderSettings",
+    "ReportSettings",
     "Settings",
     "StorageSettings",
     "WorkerSettings",
@@ -90,6 +94,7 @@ __all__ = [
     "protocol_limits",
     "psi",
     "render",
+    "reports",
     "sign_in",
     "storage",
     "worker",

@@ -56,6 +56,8 @@ NUMBER_KEYS = (
     *FORECAST_KEYS,
     "AUDIT_PROFILE_HOSTS",
 )
+#: Значения владельца, что поиск в журналах не ищет: числа и путь к стоп-листу отчётов.
+PLAIN_KEYS = (*NUMBER_KEYS, "REPORT_STOPLIST_HOST_FILE")
 DIGITS_RE = re.compile(r"[0-9]+")
 #: Предел памяти compose: число байт или с единицей.
 LIMIT_RE = re.compile(r"([0-9]+)([kmg]?)b?")

@@ -14,19 +14,25 @@
 
 from __future__ import annotations
 
-import io
 import re
 import string
 import zipfile
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import IO, Final
 
 from ai_geo_audit.reports import sheets
 from ai_geo_audit.reports.data import Counts, ReportData, Score, Summary
-from ai_geo_audit.reports.readback import UNREADABLE, UNREADABLE_ERRORS, Verdict, parser, place
+from ai_geo_audit.reports.readback import (
+    UNREADABLE,
+    UNREADABLE_ERRORS,
+    Verdict,
+    opened,
+    parser,
+    place,
+)
 from ai_geo_audit.reports.readback import sheet_parts as listed
 
 DATA: Final = "числа файла не сошлись с данными"
@@ -53,10 +59,17 @@ class Recount:
     pages: Mapping[str, Counts]
 
 
-def verify(body: bytes, data: ReportData, *, recount: Recount | None = None) -> Verdict:
-    """«Годен» или «не выпущен» с первой причиной; поток страниц данных не читается."""
+def verify(
+    body: bytes,
+    data: ReportData,
+    *,
+    recount: Recount | None = None,
+    before_read: Callable[[], None] | None = None,
+) -> Verdict:
+    """«Годен» или «не выпущен» с первой причиной; поток страниц данных не читается, `before_read` —
+    как у `inspect`."""
     try:
-        with zipfile.ZipFile(io.BytesIO(body)) as book:
+        with opened(body, before_read) as book:
             reason = _first_off(book, data, recount)
     except UNREADABLE_ERRORS:
         return Verdict(ok=False, reason=UNREADABLE)

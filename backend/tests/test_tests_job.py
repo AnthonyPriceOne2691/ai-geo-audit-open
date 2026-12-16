@@ -139,7 +139,7 @@ def mutation_jobs_problems(workflow: dict[Any, Any]) -> list[str]:
         (shard.get("strategy", {}).get("fail-fast") is False, "доли: fail-fast снимет соседей"),
         (gate.get("MUTATION_SHARD") == "${{ matrix.shard }}/12", "доли: MUTATION_SHARD не k/12"),
         (gate.get("BUDGET_SEC") == "3000", "доли: бюджет не 3000 с"),
-        (gate.get("MUTATION_RECHECK_SEC") == "240", "доли: самопроверка не 240 с"),
+        (gate.get("MUTATION_RECHECK_SEC") == "480", "доли: самопроверка не 480 с"),
         (
             shard.get("timeout-minutes") == 60,
             f"доли: таймаут {shard.get('timeout-minutes')!r}, ждём 60",
@@ -462,9 +462,9 @@ COPIES = [
     ),
     (
         "A289-recheck-120",
-        r'MUTATION_RECHECK_SEC: "240"(?=\n {10}BUDGET_SEC: "3000")',
+        r'MUTATION_RECHECK_SEC: "480"(?=\n {10}BUDGET_SEC: "3000")',
         'MUTATION_RECHECK_SEC: "120"',
-        "доли: самопроверка не 240 с",
+        "доли: самопроверка не 480 с",
     ),
 ]
 

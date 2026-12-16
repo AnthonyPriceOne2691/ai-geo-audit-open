@@ -29,10 +29,13 @@ FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb
 # из Debian (3.5.10-1~deb13u1, скан CI 2026-12-04): в базе 3.5.7-1~deb13u3.
 # libc6 и libc-bin — исправление CVE-2026-136270 из Debian (2.41-12+deb13u6, скан CI 2026-12-09):
 # в базе 2.41-12+deb13u4.
+# passwd и login.defs — исправление CVE-2026-150246 из Debian (1:4.17.5-0+deb13u1, скан CI 2026-12-16):
+# в базе 1:4.17.4-2. Вышло 2026-12-15; исключение из 14 суток — слово владельца 2026-12-16T08:28Z.
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends zlib1g=1:1.3.dfsg+really1.3.1-1+deb13u1 libzstd1=1.5.7+dfsg-1+deb13u1 \
         libssl3t64=3.5.10-1~deb13u1 openssl=3.5.10-1~deb13u1 openssl-provider-legacy=3.5.10-1~deb13u1 \
         libc6=2.41-12+deb13u6 libc-bin=2.41-12+deb13u6 \
+        passwd=1:4.17.5-0+deb13u1 login.defs=1:4.17.5-0+deb13u1 \
     && rm -rf /var/lib/apt/lists/*
 RUN groupadd --gid 10001 app \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent \

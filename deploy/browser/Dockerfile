@@ -32,6 +32,7 @@ RUN apt-get update \
         libssl3t64=3.5.10-1~deb13u1 openssl=3.5.10-1~deb13u1 \
         openssl-provider-legacy=3.5.10-1~deb13u1 \
         libc6=2.41-12+deb13u6 libc-bin=2.41-12+deb13u6 \
+        passwd=1:4.17.5-0+deb13u1 login.defs=1:4.17.5-0+deb13u1 \
     && dpkg-query -W chromium \
     && rm -rf /var/lib/apt/lists/*
 RUN groupadd --gid 10001 app \

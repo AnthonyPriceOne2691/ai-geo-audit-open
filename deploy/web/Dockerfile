@@ -20,12 +20,17 @@ RUN npm run check:dist
 # OpenSSL — из сети, пока в базе нет исправления CVE-2026-124709 (decisions 6в-2а 2026-12-01):
 # не ниже 3.5.9-r2, иначе сборка падает; берётся любая новее. Исключение из 14 суток — словом
 # владельца 2026-12-01T14:21:17Z, до запроса поддержки 2026-12-15 — словом 2026-12-02T08:43Z.
+# busybox, busybox-binsh и ssl_client — исправление CVE-2026-140044 (1.37.0-r32 от 2026-12-01, скан CI
+# 2026-12-16): тем же порядком, не ниже 1.37.0-r32; строка уходит со сменой дайджеста базы.
 FROM nginx:1.30-alpine@sha256:caf4e1e032a20f9c3c5e28fc7f25ffd768ad8677b4975c54193075997b3a97e3 AS web
-RUN apk upgrade --no-cache libssl3 libcrypto3 \
-    && for p in libssl3 libcrypto3; do \
+RUN apk upgrade --no-cache libssl3 libcrypto3 busybox busybox-binsh ssl_client \
+    && for pin in libssl3=3.5.9-r2 libcrypto3=3.5.9-r2 \
+        busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ssl_client=1.37.0-r32; do \
+        p=${pin%%=*}; min=${pin#*=}; \
         v=$(apk list -I "$p" | sed -n "s/^$p-\([^ ]*\) .*/\1/p"); \
-        case "$(apk version -t "$v" 3.5.9-r2)" in \
-            "="|">") ;; *) echo "$p $v < 3.5.9-r2"; exit 1;; esac; \
+        [ -n "$v" ] || { echo "$p: apk list без версии"; exit 1; }; \
+        case "$(apk version -t "$v" "$min")" in \
+            "="|">") ;; *) echo "$p $v < $min"; exit 1;; esac; \
     done \
     && apk del --no-network nginx-module-acme nginx-module-geoip nginx-module-image-filter \
         nginx-module-njs nginx-module-xslt \

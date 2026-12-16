@@ -119,7 +119,8 @@ class _Section:
 
 class Frontier:
     """Очередь адресов одного аудита: `next()` — лучший ждущий путь, `opened()` — ссылки открытой
-    страницы, `add_sitemap()` — страницы карты, `snapshot()` и `restore()` — обрыв и продолжение."""
+    страницы, `moved()` — цель перенаправления, `add_sitemap()` — страницы карты, `snapshot()` и
+    `restore()` — обрыв и продолжение."""
 
     def __init__(
         self, start: str, limit: int, own: Own, allows: Allows, priority: Iterable[str] = ()
@@ -213,6 +214,21 @@ class Frontier:
             found = self._path(url)
             if found is not None:
                 self._put(found, 2 if url in menu else 4, below)
+
+    def moved(self, path: str, target: str, links: PageLinks) -> None:
+        """Страница `path` перенаправила на свою страницу `target`, и та уже прочитана (Ч4.5):
+        цель — выданная и открытая, в счёт лимита один раз, ждущая снята из ожидания. Ссылки цели —
+        как у `opened`: с глубиной `path`, у главной меню — в ярус 2."""
+        if path not in self.in_flight:
+            raise KeyError(path)
+        if target in self.waiting:
+            self._drop(target)
+        elif target not in self.issued:
+            self.used += len(target)
+        self.issued.setdefault(target)
+        if target != path:
+            self.in_flight.pop(target, None)
+        self.opened(path, links)
 
     def snapshot(self) -> FrontierState:
         """Снимок в любой миг."""
@@ -364,6 +380,17 @@ class Frontier:
         elif wait.tier == 4:
             self.count4 -= 1
         return wait
+
+    def _drop(self, path: str) -> None:
+        """Снять ждущий путь не выдачей: ярусы 1 и 2 пропусков не знают — путь уходит и из их
+        очереди, раздел яруса 3 без ждущих и выданных забывается."""
+        tier = self._pop(path).tier
+        if tier == 1:
+            self.first.remove(path)
+        elif tier == 2:
+            self.second.remove(path)
+        elif tier == 3:
+            self._forget(path)
 
     def _take(self) -> tuple[str, _Wait]:
         """Лучший ждущий — снятый из ожидания; зовётся, пока ждущие есть."""

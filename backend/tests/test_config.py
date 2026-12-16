@@ -239,13 +239,13 @@ def access_refusal(
     return [(error["loc"], error["msg"]) for error in refused.value.errors()]
 
 
-@pytest.mark.parametrize("raw", ["0", "-1"])
-def test_a_render_limit_below_one_is_refused(raw: str) -> None:
+@pytest.mark.parametrize("value", [0, -1])
+def test_a_render_limit_below_one_is_refused(value: int) -> None:
     """Предел протокола службы браузера — целое больше нуля: 0 и меньше — отказ словами, 1 —
-    годно."""
-    with pytest.raises(ValidationError, match=f"целое больше нуля, а не {raw}"):
-        config.RenderSettings(RENDER_MESSAGES_MAX=raw)
-    assert config.RenderSettings(RENDER_MESSAGES_MAX="1").messages_max == 1
+    годно. Здесь — число; запись ключа строкой судит правило службы (`test_render_protocol`)."""
+    with pytest.raises(ValidationError, match=f"целое больше нуля, а не {value}"):
+        config.RenderSettings(RENDER_MESSAGES_MAX=value)
+    assert config.RenderSettings(RENDER_MESSAGES_MAX=1).messages_max == 1
 
 
 def test_a154_idle_default() -> None:

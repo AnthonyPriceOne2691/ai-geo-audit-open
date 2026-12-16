@@ -1153,15 +1153,15 @@ def origin_problems(url: str) -> list[str]:
     return problems
 
 
-def image_paths(url: str) -> tuple[str, str]:
-    """Пути образов backend и web — `ghcr.io/<владелец>/<имя>-…` строчными, только из адреса
-    `origin` вида https://github.com/<владелец>/<имя> (A187, третья строка)."""
+def image_paths(url: str, roles: Sequence[str] = ("backend", "web")) -> tuple[str, ...]:
+    """Пути образов выката — `ghcr.io/<владелец>/<имя>-<роль>` строчными, только из адреса `origin`
+    вида https://github.com/<владелец>/<имя> (A187, третья строка); `roles` даёт публикация."""
     if problems := origin_problems(url):
         raise RefusedError(
             f"адрес origin — не https://github.com/<владелец>/<имя>: {'; '.join(problems)}"
         )
     owner, name = urlsplit(url).path.lower().split("/")[1:]
-    return f"ghcr.io/{owner}/{name}-backend", f"ghcr.io/{owner}/{name}-web"
+    return tuple(f"ghcr.io/{owner}/{name}-{role}" for role in roles)
 
 
 #: Скачивание образа — свой предел (Non-functional 6в-1). Ответ реестра — по записям раннера (прогон

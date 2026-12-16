@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -98,6 +99,8 @@ def test_a183_no_mark_in_output_journal_or_arguments(ctx, capsys) -> None:
     seen = ctx.out.getvalue() + "".join(capsys.readouterr())
     seen += "".join(p.read_text(encoding="utf-8") for p in ctx.paths.deploy_dir.iterdir())
     seen += "\n".join(" ".join(argv) for argv, _env in ctx.runner.calls)
+    # `last` печатает имя журнала с микросекундами: их цифры совпали бы с портом из `MARKS`.
+    seen = re.sub(r"\d{8}T\d{12}Z", "", seen)
     assert [mark for mark in MARKS if mark in seen] == []
     assert "итог: сбой скрипта — ValueError" in seen and "сбой скрипта: ValueError" in seen
     assert f"общих {len(rec.server_machine())}, перезапусков 1" in seen and "шире 600" in seen

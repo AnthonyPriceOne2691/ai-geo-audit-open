@@ -382,7 +382,7 @@ jobs:
         env:
           RESULT: ${{ needs.tests-shard.result }}
         run: |
-          uv run --no-sync pytest -m "not chromium" --collect-only -q \
+          uv run --no-sync pytest -m "not chromium and not stand" --collect-only -q \
             --tests-report=../reports/tests/full.json
           python3 ../scripts/tests_shards.py sum --full ../reports/tests/full.json \
             --shards ../reports/tests/shards --count 5 --result "$RESULT" --head "$(git rev-parse HEAD)"
@@ -475,9 +475,10 @@ jobs:
           python -m pip install uv==0.11.26
           cd backend && uv sync --frozen
 
-      # Итог «собрано N, прошло N, пропущено 0» печатает conftest; пропуск красит долю (A106). Метку
-      # `chromium` снимают явно и доля, и полный список суммы: эти тесты — шагом `tests`, в образе
-      # службы browser.
+      # Итог «собрано N, прошло N, пропущено 0» печатает conftest; пропуск красит долю (A106). Метки
+      # `chromium` и `stand` снимают явно и доля, и полный список суммы: тесты Chromium — шагом
+      # `tests`, в образе службы browser; тестов `stand` пока нет, они придут со стеком службы
+      # (Ч4.7а2).
       - name: Тесты с покрытием (доля)
         working-directory: backend
         env:
@@ -486,7 +487,7 @@ jobs:
           out=../reports/tests/shards
           mkdir -p "$out"
           python3 ../scripts/tests_shards.py files "$SHARD/5" --args ../reports/tests/files.args
-          uv run --no-sync pytest -m "not chromium" --cov --cov-report= \
+          uv run --no-sync pytest -m "not chromium and not stand" --cov --cov-report= \
             --tests-report="$out/report-$SHARD.json" @../reports/tests/files.args
           mv .coverage "$out/coverage-$SHARD"
           git rev-parse HEAD > "$out/head-$SHARD"

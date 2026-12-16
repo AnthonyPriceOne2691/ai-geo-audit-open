@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Iterator
 from decimal import Decimal
 
 import pytest
@@ -21,8 +22,9 @@ from rq.timeouts import JobTimeoutException
 from sqlalchemy.exc import OperationalError
 
 from ai_geo_audit.checks.engine import evaluate
+from ai_geo_audit.checks.registry import RULES
 from ai_geo_audit.checks.rows import CheckRow
-from ai_geo_audit.checks.rules import RULES, Level, Rule, reconcile
+from ai_geo_audit.checks.rules import Level, Rule, reconcile
 from ai_geo_audit.checks.verdict import Basis, Finding, Status, Tally, Verdict
 
 #: Маркер текста исключения правила: его нет ни в выводе, ни в журнале (L57).
@@ -67,23 +69,23 @@ def test_a734_site_rule_91() -> None:
 
 
 @pytest.mark.parametrize(
-    ("row", "basis"),
+    ("row", "basis", "calls"),
     [
-        (check_row("94.2"), Basis.NO_SOURCE),
-        (check_row("95"), Basis.MODEL),
-        (check_row("96"), Basis.MODEL_PART),
-        (check_row("97"), Basis.PLATFORMS),
-        (check_row("95", coverage="no_data"), Basis.NO_SOURCE),
+        (check_row("94.2"), Basis.NO_SOURCE, 0),
+        (check_row("95"), Basis.MODEL, 0),
+        (check_row("96"), Basis.MODEL_PART, 1),
+        (check_row("97"), Basis.PLATFORMS, 0),
+        (check_row("95", coverage="no_data"), Basis.NO_SOURCE, 0),
     ],
     ids=["no_data", "model", "rules_model", "platforms", "no_data_and_model"],
 )
-def test_a737_no_data_by_coverage_and_method(row: CheckRow, basis: Basis) -> None:
-    """A737: `94.2` — `no_source`; `95` — `model`; `96` при правиле в реестре Т — `model_part`,
-    правило не звалось; `97` — `platforms`; охват `no_data` и способ `model` — `no_source`: охват
-    первым."""
+def test_a737_no_data_by_coverage_and_method(row: CheckRow, basis: Basis, calls: int) -> None:
+    """A737: `94.2` — `no_source`; `95` — `model`; `96` — `model_part`: правило реестра Т даёт
+    «ОК» — правило звалось, итог «Нет данных» (Ч5.5а); `97` — `platforms`; охват `no_data` и
+    способ `model` — `no_source`: охват первым."""
     facts = StubSupplier([("/p1", {"ok": True})], site_facts={"robots": "ok"})
     verdict, called = run(row, facts)
-    assert (said(verdict), called) == ((Status.NO_DATA, basis), 0)
+    assert (said(verdict), called) == ((Status.NO_DATA, basis), calls)
 
 
 def test_a737_dead_code_lines_of_the_methods_are_gone() -> None:
@@ -318,14 +320,22 @@ def test_reconcile_names_thresholds_of_rows_without_a_rule() -> None:
 
 @pytest.mark.parametrize(
     ("changes", "basis"),
-    [({"coverage": "no_data"}, Basis.NO_SOURCE), ({"method": "rules_model"}, Basis.MODEL_PART)],
+    [({"coverage": "no_data"}, Basis.NO_SOURCE), ({"method": "model"}, Basis.MODEL)],
     ids=["coverage", "method"],
 )
 def test_unjudged_before_missing_threshold(changes: dict[str, str], basis: Basis) -> None:
     """Сверх примеров: у `92` нет порога `max_seconds`, который читает правило, но охват
-    `no_data` или способ `rules_model` решает раньше — `no_source` или `model_part`, не `setup`."""
+    `no_data` или способ `model` решает раньше — `no_source` или `model`, не `setup`."""
     verdict, called = run(check_row("92", params=[], **changes), StubSupplier())
     assert (said(verdict), called) == ((Status.NO_DATA, basis), 0)
+
+
+def test_rules_and_model_with_a_rule_reads_thresholds_first() -> None:
+    """Сверх примеров: у «правила + модель» с правилом в реестре порядок — как у «правил» (Ч5.5а):
+    нет порога `max_seconds` — `setup` с его именем, правило не звалось."""
+    verdict, called = run(check_row("92", params=[], method="rules_model"), StubSupplier())
+    missing = Finding(Status.NO_DATA, Basis.SETUP, detail="в справочнике нет порога max_seconds")
+    assert (verdict, called) == (Verdict("92", missing), 0)
 
 
 def test_site_rule_verdict_has_the_unit() -> None:
@@ -337,6 +347,32 @@ def test_site_rule_verdict_has_the_unit() -> None:
     facts = StubSupplier(site_facts={"robots": "ok"})
     verdict = evaluate(row, rules=rules, facts=facts, marks={})
     assert (verdict.unit, said(verdict)) == ("s", (Status.OK, Basis.FINDING))
+    assert verdict.code == "91"
+
+
+def test_verdict_names_the_code_and_the_unit() -> None:
+    """Сверх примеров: у итога — код строки и единица её порога: у правила страниц `92` и у правила
+    с отметкой `99`, когда оно читает порог; страницы поставщик даёт по этой же строке."""
+    asked: list[CheckRow] = []
+
+    class Asked(StubSupplier):
+        def pages(self, row: CheckRow) -> Iterator[tuple[str, Facts | None]]:
+            asked.append(row)
+            return super().pages(row)
+
+    row = check_row("92")
+    verdict, _ = run(row, Asked([("/p1", lcp("1"))]))
+    assert (verdict.code, verdict.unit, asked) == ("92", "s", [row])
+    rules, _ = registry()
+    mark = rules["99"].mark
+    rules["99"] = Rule("99", Level.SITE, rules["99"].judge, ("max_seconds",), mark)
+    marked = evaluate(
+        check_row("99", params=BY_CODE["92"]["params"]),
+        rules=rules,
+        facts=StubSupplier(),
+        marks={"sc_sitemap_submitted": True},
+    )
+    assert (marked.code, marked.unit, said(marked)) == ("99", "s", (Status.OK, Basis.MARK))
 
 
 @pytest.mark.parametrize(

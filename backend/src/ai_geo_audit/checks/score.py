@@ -15,7 +15,7 @@ from fractions import Fraction
 from typing import Final, NamedTuple
 
 from ai_geo_audit.checks.verdict import Status
-from ai_geo_audit.reference.models import Importance
+from ai_geo_audit.reference.models import Importance, Method
 
 #: Правило не по уровням важности. Значение реестра уже сверено при разборе
 #: (`audit_params.weights_of`); здесь — граница словаря, собранного мимо реестра.
@@ -70,3 +70,9 @@ def score(pairs: Iterable[tuple[Importance, Status]], rule: ScoreRule) -> Score:
     if not checked:
         return Score(None, checked, total)
     return Score(math.floor(100 * earned / possible + Fraction(1, 2)), checked, total)
+
+
+def scored(method: Method, status: Status) -> Status:
+    """Статус строки для оценки: у «правила + модель» до Части 6 — «Нет данных», у прочих —
+    свой (Ч5.5а): иначе оценка брала бы у таких строк одни неудачи — их «ОК» не бывает."""
+    return Status.NO_DATA if method is Method.RULES_MODEL else status

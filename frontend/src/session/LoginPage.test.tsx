@@ -11,6 +11,7 @@ import { dropPass, readPass, savePass } from '../api/pass';
 import { App } from '../App';
 import { SERVICE_NAME } from '../brand';
 import { reply, sample } from '../test/contract';
+import { CURRENT_PATH } from '../test/audits';
 import { answerSections } from '../test/frame';
 import { renderWithProviders } from '../test/render';
 import { answer, json, requests, type Seen } from '../test/server';
@@ -19,7 +20,6 @@ import { KEY, ME_A, ME_PATH, S, S2, signIn } from '../test/session';
 import { LoginPage } from './LoginPage';
 
 const LOGIN = '/api/auth/login';
-const HEALTH = '/api/health';
 const EMAIL = 'a@example.test';
 // Пароль образца спеки — `P`.
 const P = 'P';
@@ -44,13 +44,15 @@ const TOO_MANY_PROXY = 'Слишком много запросов (ответ 4
 const NO_RESPONSE = 'Ответа нет: связь оборвалась или запрос не ушёл — проверьте сеть и повторите';
 const NOT_SERVICE =
   'Ответил не сервис: вместо данных пришло другое — проверьте, что адрес /api ведёт к сервису';
-const ENDED = 'Сеанс закончился — войдите снова';
+// Причина «ended» — словами спеки Ч1.10б (A1601, A1605): «Вход», а не «Сеанс», как у примеров Ч1.10а.
+const ENDED = 'Вход закончился — войдите снова';
 
 const field = (label: 'Почта' | 'Пароль'): HTMLInputElement => screen.getByLabelText(label);
 const submit = (): HTMLButtonElement => screen.getByRole('button', { name: 'Войти' });
 const alert = (): string | null => screen.getByRole('alert').textContent;
-const app = (): Promise<HTMLElement> =>
-  screen.findByRole('heading', { level: 1, name: SERVICE_NAME });
+/** Приложение на экране — имя сервиса: у заглушки — заголовок, у рамы Ч1.11 — шапка. На входе,
+ *  проверке входа и смене пароля его нет. */
+const app = (): Promise<HTMLElement> => screen.findByText(SERVICE_NAME);
 const token = (seen: Seen | undefined): string | null | undefined =>
   seen?.headers.get('x-access-token');
 const tick = (ms = 30): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -95,9 +97,8 @@ function loginWithProbe(): () => QueryClient | undefined {
   return () => client;
 }
 
-// Тест, что входит в приложение, называет ответы заглушки и разделов рамки (F30).
+// Тест, что входит в приложение, называет ответы страниц рамы (F30).
 beforeEach(() => {
-  answer('GET', HEALTH, reply(sample('health-ok')));
   answerSections();
 });
 
@@ -219,15 +220,16 @@ describe('A704, A697: вход', () => {
     expect(field('Пароль')).toHaveValue('');
   });
 
-  it('A697: старт без пропуска на /audits/7?tab=2, затем вход — после входа приложение на том же адресе', async () => {
-    window.history.replaceState(null, '', '/audits/7?tab=2');
+  // Адрес — страница сборки: чужой путь после входа ведёт на начальную (Ч1.11, A1640).
+  it('A697: старт без пропуска на /?tab=2, затем вход — после входа приложение на том же адресе', async () => {
+    window.history.replaceState(null, '', '/?tab=2');
     onTestFinished(() => window.history.replaceState(null, '', '/'));
     const user = userEvent.setup();
     answer('POST', LOGIN, ENTERED);
     render(<App />);
     await signInWith(user);
     await app();
-    expect(`${window.location.pathname}${window.location.search}`).toBe('/audits/7?tab=2');
+    expect(`${window.location.pathname}${window.location.search}`).toBe('/?tab=2');
   });
 
   it.each([
@@ -242,7 +244,7 @@ describe('A704, A697: вход', () => {
       await signInWith(user);
       await waitFor(() => expect(alert()).toBe(NOT_SERVICE));
       expect(localStorage.getItem(KEY)).toBeNull();
-      expect(screen.queryByRole('heading', { name: SERVICE_NAME })).toBeNull();
+      expect(screen.queryByText(SERVICE_NAME)).toBeNull();
     },
   );
 });
@@ -397,18 +399,18 @@ describe('A710: сменить пароль', () => {
     render(<App />);
     await signInWith(user);
     expect(await screen.findByRole('heading', { level: 1, name: CHANGE })).toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: SERVICE_NAME })).toBeNull();
+    expect(screen.queryByText(SERVICE_NAME)).toBeNull();
     await tick();
-    expect(requests(HEALTH)).toHaveLength(0);
+    expect(requests(CURRENT_PATH)).toHaveLength(0);
   });
 
   it('A710: вошёл, запрос → 403 change-password — страница «Сначала смените временный пароль»; данных приложения нет', async () => {
     const headers = { 'x-access-refusal': 'change-password' };
-    answer('GET', HEALTH, json(403, CHANGE_PASSWORD, headers));
+    answer('GET', CURRENT_PATH, json(403, CHANGE_PASSWORD, headers));
     signIn();
     render(<App />);
     expect(await screen.findByRole('heading', { level: 1, name: CHANGE })).toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: SERVICE_NAME })).toBeNull();
+    expect(screen.queryByText(SERVICE_NAME)).toBeNull();
     expect(localStorage.getItem(KEY)).toBe(JSON.stringify(S));
   });
 });

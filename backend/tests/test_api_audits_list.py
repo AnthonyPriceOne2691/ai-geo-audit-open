@@ -1,7 +1,7 @@
 """Маршрут списка аудитов `GET /api/audits` (Ч3.9а; A950, A952–A956, A959): доступ, схема
 параметров, 422 на каждый негодный, параметры адреса в чтении, форма ответа и поля элемента до
 своих сдач. Доступ судит A950 — настоящей
-проверкой и пропусками Ч1.9; в остальных вошедшего даёт подмена зависимости `working_user`.
+проверкой и пропусками Ч1.9; в остальных вошедший — Юзер, его даёт подмена `working_user`.
 Аудиты ставят сырые вставки с фиксацией, у A952 и A956 — без журнала смен статуса (Ч3.9б);
 движок процесса смотрит в базу копии."""
 
@@ -26,6 +26,7 @@ from test_audits_listing import a951  # noqa: F401 -- фикстура по им
 from test_audits_models import AUDIT, BASE, insert_committed
 
 from ai_geo_audit.access.models import User
+from ai_geo_audit.access.rights import Actor, Role
 from ai_geo_audit.api import access
 from ai_geo_audit.api.app import create_app
 from ai_geo_audit.audits import stage_names, timeline
@@ -34,6 +35,10 @@ from ai_geo_audit.audits.models import AuditMode
 CREATED = datetime(2026, 12, 11, 9, tzinfo=UTC)
 #: Время чтения тестов, где важны даты готовности (Ч3.7): без подмены они идут за часами.
 READ = datetime(2026, 12, 15, 12, tzinfo=UTC)
+
+
+#: Вошедший тестов с подменой входа: Юзер — что ему можно, видно в `actions`.
+USER = access.Visitor(Actor(1, Role.user, True), "u@example.org", False, 0)
 
 
 def freeze(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -58,7 +63,7 @@ async def api(
 ) -> AsyncIterator[httpx.AsyncClient]:
     use_database(monkeypatch, dbtools.own_url())
     app = build()
-    app.dependency_overrides[access.working_user] = lambda: None
+    app.dependency_overrides[access.working_user] = lambda: USER
     async with client(app) as found:
         found.headers[access.TOKEN_HEADER] = PASS
         yield found
@@ -69,8 +74,8 @@ async def test_a950_the_list_is_for_every_role_and_only_after_the_entry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A950: без пропуска — 403 `signed-out`; с `pn` — 403 `change-password`; с `pu`, `pm`, `pa` —
-    200 и одно и то же тело при одном времени чтения; у каждого ответа — `Cache-Control:
-    no-store`."""
+    200 и одно тело при одном времени чтения, кроме `actions` и `queue.actions` (Ч3.5б); у каждого
+    ответа — `Cache-Control: no-store`."""
     freeze(monkeypatch)
     await insert_committed(*BASE, row(1, "queued"), row(2, "running", started_at=CREATED))
     async with client(create_app()) as http:
@@ -83,13 +88,18 @@ async def test_a950_the_list_is_for_every_role_and_only_after_the_entry(
     assert authtools.refused(flagged, "change-password") == []
     assert [r.status_code for r in roles] == [200, 200, 200]
     assert [item["id"] for item in roles[0].json()["items"]] == [2, 1]
-    assert roles[0].json() == roles[1].json() == roles[2].json()
+    bodies = [found.json() for found in roles]
+    may = [[item.pop("actions") for item in body["items"]] for body in bodies]
+    assert may == [[["pause"]] * 2, [["pause", "cancel"]] * 2, [["pause", "cancel"]] * 2]
+    queue = [body["queue"].pop("actions") for body in bodies]
+    assert queue == [[], ["cancel-queue", "user-pause"], ["cancel-queue", "user-pause"]]
+    assert bodies[0] == bodies[1] == bodies[2]
     assert {r.headers["cache-control"] for r in (out, flagged, *roles)} == {"no-store"}
 
 
 async def test_a953_defaults_from_the_address_numbers(api: httpx.AsyncClient) -> None:
     """A953: без параметров — `current` и умолчания из «Числа в адресе»; пустой список — `total`
-    0; числа семи статусов — нулями; `actions` очереди пуст, `user_pause` — `true`."""
+    0; числа семи статусов — нулями; у Юзера `actions` очереди пуст, `user_pause` — `true`."""
     response = await api.get("/api/audits")
     body = response.json()
     assert (response.status_code, body["items"], body["total"]) == (200, [], 0)
@@ -205,7 +215,7 @@ async def test_a956_item_fields_before_their_deliveries(
     """A956: домен — вид для показа; этап `crawl` — без названия, затем с названием из `TITLES`;
     без этапа — `null`; `pause_reason` `person` только у паузы; `finished_at` и факт — `null`;
     `ready_at` и прогноз — от Ч3.7: у аудита без журнала факт в счёт — ноль, у паузы даты нет;
-    `after_hang` — `false`; время — UTC с `Z`."""
+    `after_hang` — `false`, `waits_for` — `null`; время — UTC с `Z`."""
     freeze(monkeypatch)
     ready_at, took = started_at_read(ONE.page_limit_default)
     await insert_committed(
@@ -232,8 +242,9 @@ async def test_a956_item_fields_before_their_deliveries(
         "finished_at": None,
         "duration": {"fact": None, "forecast": took},
         "after_hang": False,
+        "waits_for": None,
         "pause_reason": None,
-        "actions": [],
+        "actions": ["pause"],
     }
     assert second[0]["stage"] == {"name": "crawl", "title": "Обход сайта"}
     assert (first[1]["stage"], first[1]["pause_reason"]) == (None, "person")

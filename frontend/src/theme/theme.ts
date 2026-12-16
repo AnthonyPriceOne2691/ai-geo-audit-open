@@ -1,4 +1,5 @@
 import {
+  ActionIcon,
   Button,
   Card,
   Checkbox,
@@ -193,8 +194,8 @@ export const theme = createTheme({
   // Без флага Mantine двигает свои появления и при «меньше движения» в системе (F14).
   respectReducedMotion: true,
   // Класс нажатия Mantine сдвигает кнопку на 1 px тем же свойством, что наше вдавливание (F40).
-  // Это настройка всей темы: у ActionIcon, CloseButton и кнопок Pagination нажатие — без движения
-  // до их поставок (Ч1.10, Ч1.11).
+  // Это настройка всей темы: у CloseButton и кнопок Pagination нажатие — без движения до их
+  // поставок; у ActionIcon — класс кнопок темы (Ч1.10б, A1620).
   activeClassName: '',
   variantColorResolver,
   fontFamily: cssVar('font'),
@@ -213,6 +214,9 @@ export const theme = createTheme({
     // Кнопки (Ч1.4г, F40): по умолчанию — обычная, главная — `variant="filled"` явно, кнопка-ссылка
     // — `variant="link"`. Отклик, нажатие и «меньше движения» — button.module.css; волну ставит
     // ripple.ts из провайдеров.
+    // Кнопки-значки (Ч1.10б, A1620): нажатие, волна и «меньше движения» — те же, что у кнопок;
+    // среди них кнопка показа пароля у `PasswordInput`.
+    ActionIcon: ActionIcon.extend({ classNames: { root: buttonClasses.root } }),
     Button: Button.extend({
       defaultProps: { variant: 'default' },
       classNames: { root: buttonClasses.root, inner: buttonClasses.inner },

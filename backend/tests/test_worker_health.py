@@ -27,8 +27,11 @@ from rq.utils import now, utcformat
 from rq.worker_registration import WORKERS_BY_QUEUE_KEY
 
 from ai_geo_audit import config
+from ai_geo_audit.queue import copies
 from ai_geo_audit.queue.contract import QUEUE_NAME, audit_queue
 from ai_geo_audit.worker import health, service
+
+pytestmark = pytest.mark.usefixtures("hang_dump")
 
 NOT_REGISTERED = "воркер не зарегистрирован в очереди audits"
 STALE = "признак жизни воркера старше 120 с"
@@ -333,7 +336,7 @@ def test_a506_heartbeat_stays_fresh_under_a_long_task(
             time.sleep(max(0.0, start + 3 * n - time.monotonic()))
             code, _took, _text = health_run(env, tmp_path / f"probe-{n}")
             found = workertools.registrations(client)
-            beats = [b for b in map(health.heartbeat, found) if b is not None]
+            beats = [b for b in map(copies.heartbeat, found) if b is not None]
             age = (now() - max(beats)).total_seconds() if beats else float("inf")
             probes.append((code, len(found), age))
     finally:

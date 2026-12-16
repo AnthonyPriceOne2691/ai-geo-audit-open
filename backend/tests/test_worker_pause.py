@@ -28,8 +28,10 @@ from ai_geo_audit.audits.closing import fail_step
 from ai_geo_audit.audits.domain import AuditRefusedError
 from ai_geo_audit.audits.models import AuditStatus
 from ai_geo_audit.audits.steps import Claim, ClaimState
-from ai_geo_audit.worker import stages
+from ai_geo_audit.worker import stage_list, stages
 from ai_geo_audit.worker.stages import Ended, Outcome, Work
+
+pytestmark = pytest.mark.usefixtures("hang_dump")
 
 password_hash = passtools.password_hash
 __all__ = ["clean_stop"]
@@ -110,7 +112,7 @@ async def run_one(
     claimed = await take(engine, job(1))
     assert claimed.number is not None, claimed
     work = Work(engine, claimed.number, job(1))
-    return claimed.number, await stages.execute(work, time.monotonic())
+    return claimed.number, await stages.execute(work, time.monotonic(), stage_list.STAGES)
 
 
 async def test_a1777_pause_refuses_the_next_attempt_before_its_request(
@@ -165,7 +167,9 @@ async def test_a1780_resumed_audit_continues_without_repeats(
     again = Platform()
     listed(monkeypatch, a=again.run)
     claimed = await take(committed, job(2))
-    outcome = await stages.execute(Work(committed, number, job(2)), time.monotonic())
+    outcome = await stages.execute(
+        Work(committed, number, job(2)), time.monotonic(), stage_list.STAGES
+    )
     assert (claimed.number, outcome, again.sent) == (number, Outcome.DONE, ["q3"])
     assert await attempts(committed, number) == {"q1": "done", "q2": "done", "q3": "done"}
 
@@ -239,12 +243,16 @@ async def test_a1780_the_new_job_goes_on_from_the_stage_of_the_row(
     before = Platform(before=acting(Action.PAUSE, "q2"))
     listed(monkeypatch, z=first_stage, a=before.run)
     await take(committed, job(1), "z")
-    lost = await stages.execute(Work(committed, number, job(1)), time.monotonic())
+    lost = await stages.execute(
+        Work(committed, number, job(1)), time.monotonic(), stage_list.STAGES
+    )
     await by_manager(committed, number, Action.RESUME)
     again = Platform()
     listed(monkeypatch, z=first_stage, a=again.run)
     await take(committed, job(2), "z")
-    ended = await stages.execute(Work(committed, number, job(2)), time.monotonic())
+    ended = await stages.execute(
+        Work(committed, number, job(2)), time.monotonic(), stage_list.STAGES
+    )
     assert (lost, ended, ran) == (Outcome.LOST, Outcome.DONE, [job(1)])
     assert (before.sent, again.sent) == (["q1"], ["q2", "q3"])
 

@@ -10,8 +10,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import errno
-import fcntl
 import hashlib
 import http.client
 import ipaddress
@@ -32,11 +30,17 @@ from pathlib import Path
 from typing import Any, NamedTuple, TextIO
 from urllib.parse import quote, unquote, urlsplit
 
-# `-I` папку скрипта в путь импорта не кладёт: свой модуль копий — из неё, в конце пути.
+# `-I` папку скрипта в путь импорта не кладёт: свои модули — из неё, в конце пути.
 sys.path.append(str(Path(__file__).resolve().parent))
+import browser_up
+import proxy_commands
+import proxy_verify
+import worker_wall as wall
+from deploy_files import Files, describe
+from proxy_cert import Allowed
 from worker_copies import (
     GROWTH_KEY,
-    NUMBER_KEYS,
+    PLAIN_KEYS,
     RefusedError,
     copies_of,
     copies_overlay,
@@ -120,6 +124,11 @@ class Paths:
     backups: Path = Path("/srv/ai-geo-audit-backups")
     etc: Path = Path("/etc/ai-geo-audit")
     neighbors: Path = Path("/srv")
+    #: Том `render-state` проекта на сервере — именованный том compose в каталоге Docker по
+    #: умолчанию: запрос сброса от worker и «готово» от единицы сброса (К8).
+    render_state: Path = Path("/var/lib/docker/volumes/ai-geo-audit_render-state/_data")
+    #: Каталог единиц systemd сервера: единица сброса (К8) — своими файлами по имени, не корень.
+    units: Path = Path("/etc/systemd/system")
 
     @property
     def roots(self) -> tuple[Path, ...]:
@@ -220,217 +229,6 @@ class Runner:
         return Result(proc.returncode, said, err.decode(errors="replace"))
 
 
-class Files:
-    """Единственный путь к своим файлам — запись, чтение и обход только под своими корнями и не
-    по ссылке. Запись — временным файлом, сразу 600, и переименованием: обрыв прежний файл не
-    портит. Операции видны тесту (`ops`)."""
-
-    def __init__(self, roots: Sequence[Path]) -> None:
-        self.roots = tuple(Path(os.path.abspath(root)) for root in roots)
-        self.ops: list[tuple[str, ...]] = []
-
-    def own(self, path: Path, *, root_itself: bool = False) -> Path:
-        """Путь под своим корнем и по написанию, и по настоящему каталогу; ни корень, ни сам путь
-        — не ссылка. Иначе отказ: за ссылкой может быть чужое."""
-        full = Path(os.path.abspath(path))
-        for root in self.roots:
-            if full.is_relative_to(root) and (full != root or root_itself):
-                if root.is_symlink() or full.is_symlink():
-                    link = root if root.is_symlink() else full
-                    raise RefusedError(f"{link} — ссылка: скрипт по ссылкам не ходит")
-                parent = os.path.realpath(full if full == root else full.parent)
-                if Path(parent).is_relative_to(os.path.realpath(root)):
-                    return full
-        raise RefusedError("путь вне своих корней: " + ", ".join(map(str, self.roots)))
-
-    def write(self, path: Path, data: bytes, *, mode: int = 0o600) -> None:
-        target = self.own(path)
-        tmp = target.with_name(f".{target.name.lstrip('.')}.{os.getpid()}.tmp")  # `.env.*` (A183)
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        try:
-            with os.fdopen(fd, "wb") as out:
-                out.write(data)
-                os.fsync(out.fileno())
-            os.chmod(tmp, mode)
-            os.replace(tmp, target)
-        except BaseException:
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(tmp)
-            raise
-        self.ops.append(("write", str(target)))
-
-    def _open(self, target: Path, flags: int) -> int:
-        """Свой обычный файл, без ссылки и без ожидания: канал не ждёт второго конца, каталог и
-        устройство не открываются — не обычный файл: отказ сразу."""
-        try:
-            fd = os.open(target, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-        except OSError as exc:
-            if exc.errno not in (errno.ENXIO, errno.EISDIR, errno.ELOOP):
-                raise
-            raise RefusedError(f"{target.name} — не обычный файл") from None
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            os.close(fd)
-            raise RefusedError(f"{target.name} — не обычный файл")
-        os.set_blocking(fd, True)
-        return fd
-
-    @contextlib.contextmanager
-    def stream(self, path: Path) -> Iterator[int]:
-        """Новый свой файл, сразу 600, — дескриптор для вывода команды потоком; файл уже есть —
-        отказ ОС; после — fsync и закрытие."""
-        target = self.own(path)
-        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        self.ops.append(("stream", str(target)))
-        try:
-            yield fd
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-
-    @contextlib.contextmanager
-    def reader(self, path: Path) -> Iterator[int]:
-        """Свой обычный файл на чтение, не по ссылке, — дескриптор для входа команды."""
-        fd = self._open(self.own(path), os.O_RDONLY)
-        try:
-            yield fd
-        finally:
-            os.close(fd)
-
-    def read_bytes(self, path: Path) -> bytes:
-        """Свой обычный файл целиком байтами, не по ссылке, — вход команды байт в байт."""
-        chunks: list[bytes] = []
-        with self.reader(path) as fd:
-            while chunk := os.read(fd, 1 << 16):
-                chunks.append(chunk)
-        return b"".join(chunks)
-
-    def head(self, path: Path, size: int) -> bytes:
-        """Начало своего файла байтами, не по ссылке."""
-        fd = self._open(self.own(path), os.O_RDONLY)
-        try:
-            return os.read(fd, size)
-        finally:
-            os.close(fd)
-
-    def remove_dir(self, path: Path) -> None:
-        """Свой каталог целиком — файлы в нём и он сам, не по ссылке; вложенный каталог — отказ
-        до снятия чего-либо: у своих каталогов копий его нет."""
-        target = self.own(path)
-        names = self.names(target)
-        for name in names:
-            if stat.S_ISDIR(os.lstat(target / name).st_mode):
-                raise RefusedError(f"{target.name}: внутри каталог {name} — разобрать руками")
-        for name in names:
-            os.unlink(target / name)
-        os.rmdir(target)
-        self.ops.append(("remove_dir", str(target)))
-
-    def append(self, path: Path, text: str) -> None:
-        target = self.own(path)
-        fd = self._open(target, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
-        with os.fdopen(fd, "a", encoding="utf-8") as out:
-            out.write(text)
-        self.ops.append(("append", str(target)))
-
-    def mkdir(self, path: Path, *, mode: int = 0o700) -> None:
-        """Свой каталог; права — через дескриптор самого каталога, не по ссылке."""
-        target = self.own(path, root_itself=True)
-        if not os.path.lexists(target):
-            os.mkdir(target, mode)
-            self.ops.append(("mkdir", str(target)))
-        try:
-            fd = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        except NotADirectoryError:
-            raise RefusedError(f"{target} — не каталог") from None
-        try:
-            os.fchmod(fd, mode)
-        finally:
-            os.close(fd)
-
-    def read(self, path: Path) -> tuple[str, os.stat_result]:
-        """Свой файл целиком, не по ссылке, — с правами и владельцем того же открытого файла. UTF-8
-        строго и без перевода строк: байты не UTF-8 — `UnicodeDecodeError`, а не замена, `\r\n`
-        остаётся — запись строк файла сервера держит прочие строки побайтно."""
-        fd = self._open(self.own(path), os.O_RDONLY)
-        info = os.fstat(fd)
-        with os.fdopen(fd, encoding="utf-8", newline="") as source:
-            return source.read(), info
-
-    def names(self, path: Path) -> list[str]:
-        """Имена в своём каталоге, не по ссылке; каталога нет — пусто, не каталог — отказ."""
-        try:
-            return sorted(os.listdir(self.own(path, root_itself=True)))
-        except FileNotFoundError:
-            return []
-        except NotADirectoryError:
-            raise RefusedError(f"{path.name} — не каталог") from None
-
-    def remove(self, path: Path) -> None:
-        target = self.own(path)
-        os.unlink(target)
-        self.ops.append(("remove", str(target)))
-
-    def exists(self, path: Path) -> bool:
-        """Есть ли свой путь — и ссылка считается."""
-        return os.path.lexists(self.own(path))
-
-    def chown(self, path: Path, uid: int) -> None:
-        """Владелец своего файла — не по ссылке."""
-        target = self.own(path)
-        os.chown(target, uid, -1, follow_symlinks=False)
-        self.ops.append(("chown", str(target)))
-
-    def rename(self, source: Path, target: Path) -> None:
-        src, dst = self.own(source), self.own(target)
-        os.replace(src, dst)
-        self.ops.append(("rename", str(src), str(dst)))
-
-    def lock(self, path: Path) -> tuple[int, str]:
-        """Замок одного запуска: flock на время команды и метка «процесс и время». Занят — отказ
-        сразу; метка без замка — от мёртвого процесса, она возвращается как устаревшая."""
-        target = self.own(path)
-        fd = self._open(target, os.O_RDWR | os.O_CREAT)
-        mark = os.pread(fd, 200, 0).decode(errors="replace").strip()
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            os.close(fd)
-            raise RefusedError(
-                f"идёт выкат: {describe(mark)} — дождаться конца; ход — last"
-            ) from None
-        os.ftruncate(fd, 0)
-        os.pwrite(fd, f"{os.getpid()} {utc_stamp()}\n".encode(), 0)
-        self.ops.append(("lock", str(target)))
-        return fd, mark
-
-    def unlock(self, fd: int) -> None:
-        os.ftruncate(fd, 0)
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        os.close(fd)
-
-    def lock_state(self, path: Path) -> str:
-        """Идёт ли выкат — по своему замку, не трогая метку."""
-        try:
-            fd = self._open(self.own(path), os.O_RDONLY)
-        except FileNotFoundError:
-            return "выката нет"
-        try:
-            mark = os.pread(fd, 200, 0).decode(errors="replace").strip()
-            try:
-                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return f"идёт выкат: {describe(mark)}"
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        finally:
-            os.close(fd)
-        return f"устаревшая метка: {describe(mark)} — процесс не живёт" if mark else "выката нет"
-
-
-def describe(mark: str) -> str:
-    pid, _, since = mark.partition(" ")
-    return f"процесс {pid} с {since}" if pid.isdigit() and since else "метка без процесса"
-
-
 class Report:
     """Строка хода — сначала в журнал, потом в терминал, если он ещё есть."""
 
@@ -511,9 +309,12 @@ class Context:
     out: TextIO = field(default_factory=lambda: sys.stdout)
     owner: int = 0  # владелец файлов сервера — root; в тестах — пользователь прогона
     key_owner: int = API_UID  # владелец мастер-ключа; в тестах — пользователь прогона
+    worker_owner: tuple[int, int] = browser_up.WORKER_OWNER  # «готово» сброса; в тестах — прогона
     space: Callable[[Path], int] = free_space
     journal: Callable[[], bool] = journal_socket
     storage: Callable[[], bool] = journal_persistent
+    proxy: proxy_commands.Kit = field(default_factory=proxy_commands.Kit)
+    eyes: proxy_verify.Eyes = field(default_factory=proxy_verify.Eyes)
     files: Files = field(init=False)
 
     def __post_init__(self) -> None:
@@ -894,9 +695,13 @@ def cmd_put_secret(ctx: Context, args: argparse.Namespace) -> int:
 #: `deploy.py check` (A185): памяти после наших пределов — не меньше `MEMORY_FLOOR` ГБ (с запасом
 #: под чужие стеки), места — `DISK_FLOOR` ГБ (срез 0); образы — по дайджесту (A181, третья строка).
 GB, MEMORY_FLOOR, DISK_FLOOR = 1 << 30, 10, 20
-IMAGES = ("BACKEND_IMAGE", "WEB_IMAGE")
-#: Сервис образа: файл версии копии — образы живых api и web.
-SERVICES = dict(zip(IMAGES, ("api", "web"), strict=True))
+IMAGES = ("BACKEND_IMAGE", "WEB_IMAGE", "BROWSER_IMAGE")
+#: Роль образа — путь `ghcr.io/<владелец>/<имя>-<роль>` и флаг `--<роль>-digest` входа `up`.
+ROLES = dict(zip(IMAGES, ("backend", "web", "browser"), strict=True))
+#: Сервис образа: файл версии копии — образы живых api и web (browser базу не трогает).
+SERVICES = {"BACKEND_IMAGE": "api", "WEB_IMAGE": "web"}
+#: Служба браузера: её поднимает только путь сброса с ключом поколения (К8, К9).
+BROWSER = "browser"
 IMAGE_RE = re.compile(r"[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}")
 #: Метка репетиции — `docker tag` образа прогона `<путь>:<SHA>` (проба 1 6в-2а): только при
 #: `--rehearsal` на машине джобы CI (расхождение 10).
@@ -905,7 +710,6 @@ PORT_RE = re.compile(r"[0-9]{1,5}")
 #: Переменная compose: `${VAR}`, `${VAR:-умолчание}`, `${VAR-умолчание}`, `${VAR:?…}`, `$VAR`.
 VARIABLE_RE = re.compile(r"\$\{(\w+)(?:(:?-)([^}]*)|[^}]*)\}|\$(\w+)")
 KEY_RE = re.compile(r"([a-z_]+):\s*(.*)")
-ROUTE_TYPES = frozenset({"unreachable", "prohibit", "blackhole", "throw"})
 NETWORK_FORMAT = (
     '{"id":{{json .Id}},"name":{{json .Name}},"labels":{{json .Labels}},'
     '"ipam":{{json .IPAM.Config}}}'
@@ -1123,19 +927,6 @@ def listening(runner: Runner) -> set[int]:
     return {int(port) for _host, port in ss_rows(runner)}
 
 
-def host_routes(runner: Runner) -> list[IPNetwork]:
-    """Маршруты хоста (`ip route show`): назначение — первое слово, после типа — второе."""
-    done = runner.run(("ip", "route", "show"))
-    if done.code:
-        raise RefusedError(f"ip route: код {done.code} — запустить руками")
-    rows = [row.split() for row in done.out.splitlines() if row.strip()]
-    targets = [row[1] if row[0] in ROUTE_TYPES and len(row) > 1 else row[0] for row in rows]
-    try:
-        return [ipaddress.ip_network(t, strict=False) for t in targets if t != "default"]
-    except ValueError:
-        raise RefusedError("ответ ip route не разобран — запустить руками") from None
-
-
 def bound_ports(container: Container) -> set[int]:
     """Порты хоста, что контейнер публикует (`HostConfig.PortBindings`), — и остановленный."""
     found = [b for v in container.ports.values() if isinstance(v, list) for b in v]
@@ -1160,29 +951,10 @@ def port_verdicts(ctx: Context, raw: str, found: list[Container], declared: Decl
 
 
 def subnet_verdicts(ctx: Context, values: Env, nets: list[Network], seen: Declared) -> list[Line]:
-    """`FRONT_SUBNET` и `WEB_ADDRESS` (A185, четвёртая строка): подсеть — против чужих сетей
-    докера, чужих файлов compose и маршрутов хоста; своя сеть и её маршрут не помеха."""
-    try:
-        front = ipaddress.ip_network(values.get("FRONT_SUBNET", ""))
-    except ValueError:
-        front = None
-    if not isinstance(front, ipaddress.IPv4Network):
-        return [verdict("подсеть", ["FRONT_SUBNET: не подсеть IPv4 вида a.b.c.d/N"])]
-    try:
-        inside = ipaddress.ip_address(values.get("WEB_ADDRESS", "")) in front
-        reasons = [] if inside else ["WEB_ADDRESS вне FRONT_SUBNET"]
-    except ValueError:
-        reasons = ["WEB_ADDRESS: не адрес IPv4"]
-    ours = [sub for _, project, subs in nets if project == PROJECT for sub in subs]
-    sources = {
-        "сетью докера": [sub for _, project, subs in nets if project != PROJECT for sub in subs],
-        "подсетью из файла compose соседа": seen[1],
-        "маршрутом хоста": [route for route in host_routes(ctx.runner) if route not in ours],
-    }
-    for name, subs in sources.items():
-        if any(isinstance(sub, ipaddress.IPv4Network) and front.overlaps(sub) for sub in subs):
-            reasons.append(f"FRONT_SUBNET пересекается с {name}")
-    lines = [verdict("подсеть", reasons)]
+    """Подсети `front` (A185, четвёртая строка) и worker (A537) — против чужих сетей докера, чужих
+    файлов compose и маршрутов хоста; своя сеть и её маршрут не помеха."""
+    sources = wall.foreign(ctx, [(project == PROJECT, subs) for _, project, subs in nets], seen[1])
+    lines = [verdict("подсеть", wall.stack_reasons(values, sources))]
     if "подсеть" in seen[2]:
         lines.append(("подсеть", "у соседа подсеть задана переменной — сверить", False))
     return lines
@@ -1290,23 +1062,28 @@ def rehearsal_on(args: argparse.Namespace) -> bool:
     return bool(args.rehearsal) and os.environ.get("GITHUB_ACTIONS") == "true"
 
 
+def digests_of(args: argparse.Namespace) -> dict[str, str | None]:
+    """Дайджесты `up` по ролям образов — порядок `IMAGES`."""
+    return {role: getattr(args, f"{role}_digest") for role in ROLES.values()}
+
+
 def by_label(args: argparse.Namespace) -> bool:
-    """Репетиция по метке прогона (расхождение 10): `--rehearsal` без дайджестов. С обоими — по
+    """Репетиция по метке прогона (расхождение 10): `--rehearsal` без дайджестов. Со всеми — по
     реестру (6в-5): образы по метке SHA со сверкой дайджестов, как выкат на сервер."""
-    return bool(args.rehearsal) and args.backend_digest is None and args.web_digest is None
+    return bool(args.rehearsal) and not any(digests_of(args).values())
 
 
 def up_input(args: argparse.Namespace, rehearsal: bool) -> None:
-    """Вход `up` (A187, первая строка): полный SHA и оба дайджеста — до любой команды; репетиция
-    — только на машине джобы CI (A400): без дайджестов — образы прогона по метке SHA, с парой —
-    из реестра (6в-5); один дайджест — отказ."""
+    """Вход `up` (A187, первая строка): полный SHA и три дайджеста — до любой команды; репетиция
+    — только на машине джобы CI (A400): без дайджестов — образы прогона по метке SHA, со всеми —
+    из реестра (6в-5); не все дайджесты — отказ."""
     problems = [] if SHA_RE.fullmatch(args.sha) else ["SHA — не 40 знаков hex строчными"]
     if args.rehearsal and not rehearsal:
         problems.append("режим репетиции — только на машине джобы CI")
-    flags = (("--backend-digest", args.backend_digest), ("--web-digest", args.web_digest))
+    flags = [(f"--{role}-digest", given) for role, given in digests_of(args).items()]
     lack = "дайджест из итога публикации"
     if args.rehearsal:
-        lack = "репетиция по реестру берёт оба дайджеста"
+        lack = "репетиция по реестру берёт все дайджесты"
     for flag, given in () if by_label(args) else flags:
         if given is None:
             problems.append(f"нет {flag} — {lack}")
@@ -1360,15 +1137,15 @@ def origin_problems(url: str) -> list[str]:
     return problems
 
 
-def image_paths(url: str) -> tuple[str, str]:
-    """Пути образов backend и web — `ghcr.io/<владелец>/<имя>-…` строчными, только из адреса
-    `origin` вида https://github.com/<владелец>/<имя> (A187, третья строка)."""
+def image_paths(url: str, roles: Sequence[str] = tuple(ROLES.values())) -> tuple[str, ...]:
+    """Пути образов выката — `ghcr.io/<владелец>/<имя>-<роль>` строчными, только из адреса `origin`
+    вида https://github.com/<владелец>/<имя> (A187, третья строка); `roles` даёт публикация."""
     if problems := origin_problems(url):
         raise RefusedError(
             f"адрес origin — не https://github.com/<владелец>/<имя>: {'; '.join(problems)}"
         )
     owner, name = urlsplit(url).path.lower().split("/")[1:]
-    return f"ghcr.io/{owner}/{name}-backend", f"ghcr.io/{owner}/{name}-web"
+    return tuple(f"ghcr.io/{owner}/{name}-{role}" for role in roles)
 
 
 #: Скачивание образа — свой предел (Non-functional 6в-1). Ответ реестра — по записям раннера (прогон
@@ -1589,8 +1366,9 @@ def start_and_tidy(ctx: Context, rep: Report, refs: Sequence[str]) -> None:
 
 
 def images_env(refs: Sequence[str]) -> dict[str, str]:
-    """Образы новых команд compose — окружением процесса, до записи строк в файл сервера."""
-    return {"BACKEND_IMAGE": refs[0], "WEB_IMAGE": refs[1]}
+    """Образы новых команд compose — окружением процесса, до записи строк в файл сервера: ссылки
+    по порядку `IMAGES`."""
+    return dict(zip(IMAGES, refs, strict=True))
 
 
 #: Копия перед подъёмом (A188): каталог `predeploy` корня копий; имя — время UTC до микросекунд и
@@ -1676,7 +1454,7 @@ def version_text(sha: str, live: Mapping[str, str]) -> str:
         f"образ — у контейнера {svc}" if live.get(name) else f"контейнера {svc} нет"
         for name, svc in SERVICES.items()
     )
-    rows = [f"UP_SHA={sha}", *(f"{name}={live.get(name, '')}" for name in IMAGES)]
+    rows = [f"UP_SHA={sha}", *(f"{name}={live.get(name, '')}" for name in SERVICES)]
     return f"# копия перед выкатом UP_SHA; {says}\n" + "".join(f"{row}\n" for row in rows)
 
 
@@ -1792,7 +1570,7 @@ ROLES_SQL = "deploy/db/roles.sql"
 
 
 def write_images(ctx: Context, refs: Sequence[str]) -> None:
-    """Строки «пишет выкат» файла сервера — `<путь>@<дайджест>` backend и web; прочие строки —
+    """Строки «пишет выкат» файла сервера — `<путь>@<дайджест>` backend, web и browser; прочие —
     побайтно; запись — функцией файлов, 600. Имён или файла нет — отказ «env-init»; строку с
     отступом или иного вида замена не берёт — новый текст сверяется разбором до записи; файл не в
     UTF-8 — отказ до записи: чтение с заменой переписало бы прочие строки."""
@@ -1828,9 +1606,9 @@ def raise_base(
     """Строки образов → db и redis по дайджестам файла compose → скрипт ролей `script` на входе
     `psql`. Подъём db и redis — в списке сделанного до команды: отказ на нём может оставить след;
     строки и роли — после."""
-    write_images(ctx, (env["BACKEND_IMAGE"], env["WEB_IMAGE"]))
+    write_images(ctx, [env[name] for name in IMAGES])
     done.append("строки образов в файле сервера")
-    rep.line("файл сервера: строки образов backend и web — по дайджесту")
+    rep.line("файл сервера: строки образов backend, web и browser — по дайджесту")
     done.append("подъём db и redis")
     look = "docker compose ps и logs db redis"
     wait = ("up", "-d", "--no-build", "--wait", "--wait-timeout", f"{BASE_TIMEOUT:g}", "db")
@@ -1863,14 +1641,22 @@ MIGRATE_LOG = "journalctl -t ai-geo-audit-migrate"
 
 
 def raise_stack(
-    ctx: Context, rep: Report, env: Mapping[str, str], done: list[str], copied: str, limit: float
+    ctx: Context,
+    rep: Report,
+    env: Mapping[str, str],
+    done: list[str],
+    copied: str,
+    limit: float,
+    services: Sequence[str],
 ) -> None:
     """A190 (вторая строка): разовый migrate до пересоздания api — отказ называет migrate и код,
     подъёма нет: api прежний, копия на месте; на сигнале и пределе разовый контейнер снимается по
     имени. A194 (первая строка): `up -d --no-build --wait` без пересоздания того, что не менялось;
     migrate внутри — второй, пустой проход. В «сделано» — migrate после успеха (одна транзакция),
     подъём — до команды: её отказ может оставить след. Отказ migrate — по факту: есть ли прежний
-    api и копия (`copied`; у первого выката нет ни того, ни другого)."""
+    api и копия (`copied`; у первого выката нет ни того, ни другого). Подъём — сервисы конфига
+    `services` списком, кроме `browser`: его без ключа поколения не поднимает ни одна команда, он —
+    следующим шагом, путём сброса (К9)."""
     run = (*compose_head(ctx), "run", "--rm", "--name", MIGRATE_NAME, "migrate")
     try:
         ran = one_off(ctx, MIGRATE_NAME, run, env=env, timeout=MIGRATE_TIMEOUT)
@@ -1889,8 +1675,9 @@ def raise_stack(
     done.append("подъём стека")
     look = "docker compose ps и logs"
     wait = ("up", "-d", "--no-build", "--wait", "--wait-timeout", f"{limit:g}")
+    names = sorted(set(services) - {BROWSER})
     try:
-        raised = ctx.runner.run((*compose_head(ctx), *wait), timeout=limit + 30, env=env)
+        raised = ctx.runner.run((*compose_head(ctx), *wait, *names), timeout=limit + 30, env=env)
     except TimedOutError:
         why = "стек не поднялся за отведённое время"  # секунды выдали бы число копий
     except RefusedError as exc:  # не запустилась — шаг назван
@@ -1932,28 +1719,28 @@ def checked_images(
     rehearsal: bool,
     growth: int,
 ) -> tuple[str, Snapshot, list[str], dict[str, Any]]:
-    """Порядок A187 до копии: `deploy.py check` → снимок чужих стеков → backend и web по метке
-    SHA со сверкой дайджестов (на репетиции без дайджестов — метки прогона на машине) → db и
-    redis, только если их нет → правила `--prod` в образе → разовый старт. Снимок чужих стеков
-    после — в конце `up` (A186): адреса, снимок до, ссылки и конфиг."""
-    urls = preflight(ctx, rep, rehearsal).values.get("NEIGHBOR_HEALTH_URLS", "")
-    before = neighbor_snapshot(ctx, urls)
-    roles, digests = ("backend", "web"), (args.backend_digest, args.web_digest)
+    """Порядок A187 до копии: `deploy.py check` → правила хоста (A538) → снимок чужих
+    стеков → образы по метке SHA со сверкой дайджестов (на репетиции без дайджестов — метки
+    прогона на машине) → db и redis, только если их нет → правила `--prod` в образе → разовый
+    старт. Снимок чужих стеков после — в конце `up` (A186): адреса, снимок до, ссылки и конфиг."""
+    values = preflight(ctx, rep, rehearsal).values
+    rep.line(wall.require(ctx, values[wall.SUBNET_KEY]))  # A538: до образов и изменений
+    before = neighbor_snapshot(ctx, urls := values.get("NEIGHBOR_HEALTH_URLS", ""))
     if rehearsal and by_label(args):
-        refs = [
-            rehearsal_image(ctx, r, path, args.sha) for r, path in zip(roles, paths, strict=True)
-        ]
-        rep.line("образы backend и web: метки репетиции на машине, без реестра")
+        pairs = zip(ROLES.values(), paths, strict=True)
+        refs = [rehearsal_image(ctx, role, path, args.sha) for role, path in pairs]
+        rep.line("образы backend, web и browser: метки репетиции на машине, без реестра")
     else:
         refs = [
-            pull_image(ctx, role, path, args.sha, digest)
-            for role, path, digest in zip(roles, paths, digests, strict=True)
+            pull_image(ctx, role, path, args.sha, digest or "")
+            for (role, digest), path in zip(digests_of(args).items(), paths, strict=True)
         ]
-        rep.line("образы backend и web: скачаны по метке SHA, дайджесты сверены")
+        rep.line("образы backend, web и browser: скачаны по метке SHA, дайджесты сверены")
     raw, config = stack_config(ctx)
     rep.line(f"образы db и redis: {base_images(ctx, config)}")
     rep.line(f"правила --prod в образе: {prod_rules(ctx, refs[0], raw, growth)}")
     start_and_tidy(ctx, rep, refs)
+    rep.line(f"профили {BROWSER}: {browser_up.profiles(ctx, refs[-1])}")
     return urls, before, refs, config
 
 
@@ -2186,10 +1973,16 @@ def send_canary(ctx: Context, sha: str, values: Mapping[str, str], stub: str | N
     или `None` — доставлено; адрес не того вида и значения не того вида — без `curl`."""
     if stub is not None and not stub_fits(stub):
         return "адрес заглушки не на петле"
+    return telegram(ctx, values, f"[ai-geo-audit] выкат {sha[:12]} прошёл", stub or TELEGRAM)
+
+
+def telegram(ctx: Context, values: Mapping[str, str], text: str, base: str) -> str | None:
+    """Одно сообщение в чат тревог; в `text` кавычек, `\\` и перевода строки нет. Причина словами
+    или `None` — доставлено."""
     if why := values_why(values):
         return why
-    url = f"{stub or TELEGRAM}/bot{values[BOT[0]]}/sendMessage"
-    settings = curl_settings(url, values[BOT[1]], f"[ai-geo-audit] выкат {sha[:12]} прошёл")
+    url = f"{base}/bot{values[BOT[0]]}/sendMessage"
+    settings = curl_settings(url, values[BOT[1]], text)
     try:
         done = ctx.runner.run(CURL, timeout=CURL_TIMEOUT, stdin=settings)
     except TimedOutError:
@@ -2243,16 +2036,17 @@ def cmd_up(ctx: Context, args: argparse.Namespace) -> int:
             ctx.files.write(ctx.paths.copies, copies_overlay(copies))
             script = roles_script(ctx)
             paths = image_paths(git(ctx, "remote", "get-url", "origin"))  # \n убирает urlsplit
-            said = "оба дайджеста"
-            if rehearsal:
-                said = "репетиция без дайджестов" if by_label(args) else "репетиция по реестру"
+            kind = "без дайджестов" if by_label(args) else "по реестру"
+            said = f"репетиция {kind}" if rehearsal else "три дайджеста"
             rep.line(f"вход сверен: SHA, {said}, дерево на SHA, адрес origin")
             urls, before, refs, config = checked_images(ctx, rep, args, paths, rehearsal, growth)
             limit = wait_timeout(config["services"].get("worker") or {}, copies)  # до изменений
             env = images_env(refs)
             copied = predeploy_copy(ctx, rep, args.sha, env, config, done)
             raise_base(ctx, rep, env, done, script)
-            raise_stack(ctx, rep, env, done, copied, limit)
+            raise_stack(ctx, rep, env, done, copied, limit, list(config["services"]))
+            browser_up.raise_browser(ctx, rep, done)
+            browser_up.install_units(ctx, rep, done)
             now = neighbor_snapshot(ctx, urls)
             after = compare(before, now)
             line = f"снимок соседа за up: {after.line.removeprefix('снимок соседа: ')}"
@@ -2466,16 +2260,18 @@ def env_check(
     values: Env,
     owners: Sequence[str],
 ) -> tuple[Line, list[str]]:
-    """Сверка 6 (A191): отпечаток значения итогового конфига против окружения контейнера, имя —
-    файла сервера. У имён «задаёт владелец», что доходят до api целым `${ИМЯ…}`, — ещё сырое
-    значение файла против окружения api: равно — строка «<ИМЯ> дошёл до api», нет — compose читает
-    файл иначе (три исхода — решение ведущей 2026-12-04)."""
+    """Сверка 6 (A191): отпечаток значения конфига compose против окружения контейнера, имя — файла
+    сервера. У имён «задаёт владелец», что доходят до api целым `${ИМЯ…}`, — ещё сырое значение
+    файла против окружения api: равно — «<ИМЯ> дошёл до api», нет — compose читает файл иначе (три
+    исхода — решение ведущей 2026-12-04). Имена `browser_up.FROM_COMPOSE_PROCESS` — мимо."""
     reasons: list[str] = []
     reached: set[str] = set()
     for label, item in sorted(live.items()):
         service = service_of(label)
         mapped = names.get(service, {})
         for var, value in sorted(environment(services.get(service) or {}).items()):
+            if var in browser_up.FROM_COMPOSE_PROCESS:
+                continue
             own, whole = mapped.get(var, ((), False))
             have = item.env.get(var)
             if have is None or digest(unescaped(value)) != digest(have):
@@ -2707,7 +2503,7 @@ def verify_lines(ctx: Context, rep: Report, env: EnvFile, rehearsal: bool) -> tu
 #: Поиск в журналах (A195): значения файла сервера от 6 знаков — пароли и секрет подписи, что
 #: создаёт скрипт, и токен бота; адреса с паролями покрыты своими паролями; чат, адреса, порт и
 #: подсеть законно встречаются в журналах. Каждое имя блока «сервер» — в одном из списков (тест).
-SEARCHED = (*PASSWORDS, SIGNING, "ALERT_TELEGRAM_BOT_TOKEN")
+SEARCHED = (*PASSWORDS, SIGNING, "ALERT_TELEGRAM_BOT_TOKEN", "PAGESPEED_API_KEY")
 NOT_SEARCHED = (
     *PAIRS,
     KEY_PATH,
@@ -2715,9 +2511,10 @@ NOT_SEARCHED = (
     "WEB_PORT",
     "FRONT_SUBNET",
     "WEB_ADDRESS",
+    wall.SUBNET_KEY,
     "NEIGHBOR_HEALTH_URLS",
     "ALERT_TELEGRAM_CHAT_ID",
-    *NUMBER_KEYS,
+    *PLAIN_KEYS,
     *IMAGES,
 )
 SHORTEST, MASTER_KEY = 6, "мастер-ключ"
@@ -2994,9 +2791,69 @@ def cmd_verify(ctx: Context, args: argparse.Namespace) -> int:
         red, _revision = verify_lines(ctx, rep, env, rehearsal)
         rep.line(canary_line(ctx, rehearsal))  # A549: по записи, не красная
         red += journal_checks(ctx, rep, env, args)
+        red += proxy_check(ctx, rep) if args.proxy else []
         if red:
             raise RefusedError(f"сверка красная: {', '.join(red)} — нужен `up` или разбор")
     return 0
+
+
+def proxy_work(ctx: Context, rep: Report, *, served: bool) -> proxy_commands.Work:
+    """Запуск команды прокси; `served` — нужны имя сайта и порт web файла сервера."""
+    values = server_env(ctx, may_be_empty=frozenset(IMAGES)).values if served else {}
+    return proxy_commands.Work(
+        kit=ctx.proxy,
+        runner=ctx.runner,
+        say=rep.line,
+        clone=ctx.paths.service,
+        backup=ctx.paths.deploy_dir,
+        uid=ctx.owner,
+        site=site_name(values["SITE_DOMAIN"]) if served else "",
+        port=values.get("WEB_PORT", ""),
+    )
+
+
+def proxy_check(ctx: Context, rep: Report) -> list[str]:
+    """`verify --proxy` (6б): строка на каждую пробу прокси; «не проверено» — не красное."""
+    found = proxy_verify.rows(proxy_work(ctx, rep, served=True), ctx.eyes)
+    for row in found:
+        rep.line(f"прокси: {row.state} — {row.text}")
+    return ["прокси"] * any(row.state == proxy_verify.RED for row in found)
+
+
+def cmd_proxy(ctx: Context, args: argparse.Namespace) -> int:
+    """`proxy <действие>` (6б, A199, A208): пароль сайта, установка и откат блока прокси хоста."""
+    proxy_commands.refuse_action(args.action, args.replace)
+    with session(ctx, f"proxy-{args.action}") as rep:
+        work = proxy_work(ctx, rep, served=args.action == "install")
+        proxy_commands.proxy(args.action, work, replace=args.replace)
+    return 0
+
+
+def cmd_cert(ctx: Context, args: argparse.Namespace) -> int:
+    """`cert` (6б, A209): первый сертификат сайта; флаги — решения владельца."""
+    allowed = Allowed(args.account, args.allow_directory_hooks, args.allow_shared_cli)
+    with session(ctx, "cert") as rep:
+        proxy_commands.cert(proxy_work(ctx, rep, served=True), allowed)
+    return 0
+
+
+def cmd_wall(ctx: Context, args: argparse.Namespace) -> int:
+    """Правила хоста для сети worker (Ч4.1в, A538); подсети судит, как `check`."""
+
+    def judged() -> tuple[Env, list[Line]]:
+        values = read_env(ctx.files, ctx.paths.env_file).values
+        nets, seen = docker_networks(ctx.runner), neighbor_files(ctx)
+        return values, subnet_verdicts(ctx, values, nets, seen)
+
+    with session(ctx, "wall") as rep:
+        wall.step(ctx, args, rep.line, judged)
+    return 0
+
+
+def cmd_wall_check(ctx: Context, _args: argparse.Namespace) -> int:
+    """Сверка таймера (A538): только читает, без журнала и замка; файл сервера — для тревоги."""
+    files, env, nets = ctx.files, ctx.paths.env_file, lambda: docker_networks(ctx.runner)
+    return wall.watch(ctx, lambda t: telegram(ctx, read_env(files, env).values, t, TELEGRAM), nets)
 
 
 COMMANDS: dict[str, tuple[Callable[[Context, argparse.Namespace], int], str]] = {
@@ -3011,11 +2868,15 @@ COMMANDS: dict[str, tuple[Callable[[Context, argparse.Namespace], int], str]] = 
     ),
     "env-init": (cmd_env_init, "файл окружения сервера, мастер-ключ и каталог входящих"),
     "put-secret": (cmd_put_secret, "секреты владельца из входящего файла в файл сервера"),
+    "wall": (cmd_wall, "правила хоста для сети worker: набор, юнит загрузки и таймер сверки"),
+    "wall-check": (cmd_wall_check, "стоят ли правила хоста; нет — тревога"),
     "up": (
         cmd_up,
         "выкат по полному SHA и дайджестам: копия базы, строки образов, db и redis, migrate, "
         "подъём стека и сверка",
     ),
+    "proxy": (cmd_proxy, "прокси хоста: пароль сайта, установка и откат блока nginx"),
+    "cert": (cmd_cert, "первый сертификат сайта на своё имя"),
 }
 #: Аргументы команд: имя (`--…` — флаг, без него — позиционный) и что это.
 ARGUMENTS: dict[str, tuple[tuple[str, str], ...]] = {
@@ -3024,16 +2885,29 @@ ARGUMENTS: dict[str, tuple[tuple[str, str], ...]] = {
         ("--rehearsal", "репетиция на машине джобы CI: метка образа прогона"),
         ("--logs", "журналы за окно выката: значения секретов, `ts`, подавленные строки"),
         ("--journal", "журнал api за окно выката: Id прежнего и нового контейнера"),
+        ("--proxy", "пробы прокси хоста: пароль, TLS, заголовки, частота, медленный клиент"),
     ),
+    "wall": wall.ARGUMENTS,
     "up": (
         ("sha", "полный SHA выката — 40 знаков hex"),
         ("--backend-digest", "дайджест образа backend из итога публикации"),
         ("--web-digest", "дайджест образа web из итога публикации"),
+        ("--browser-digest", "дайджест образа browser из итога публикации"),
         ("--rehearsal", "репетиция на машине джобы CI: образы прогона по метке SHA, без реестра"),
+    ),
+    "proxy": (
+        ("action", "password, forget-password, install или rollback"),
+        ("--replace", "password: новый пароль поверх прежнего"),
+    ),
+    "cert": (
+        ("--account", "номер учётки ACME, если их на машине больше одной"),
+        ("--allow-directory-hooks", "слово владельца: общие крючки certbot на машине есть"),
+        ("--allow-shared-cli", "слово владельца: общий cli.ini certbot задаёт свои ключи"),
     ),
 }
 #: Флаги без значения.
-SWITCHES = frozenset({"--rehearsal", "--logs", "--journal"})
+SWITCHES = frozenset({"--rehearsal", "--logs", "--journal", "--proxy", "--replace"})
+SWITCHES |= {"--allow-directory-hooks", "--allow-shared-cli", "--boot", "--off"}
 
 
 def main(argv: Sequence[str] | None = None, ctx: Context | None = None) -> int:

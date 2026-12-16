@@ -260,7 +260,7 @@ def test_a58_kinds_in_code_and_the_numbers_in_both_texts(limits: ModuleType) -> 
     # A58 Ч1.3б: видов двенадцать → пятнадцать (`conflict`, `rejected`, `too-many-changes`) —
     # строка PR Ч2.3; десять → двенадцать (`bad-credentials`, `too-many-attempts`) — строка PR
     # Ч1.9б; восемь → десять — строка PR Ч1.9а
-    assert (len(contract.KINDS), set(contract.KINDS)) == (15, ids)
+    assert (len(contract.KINDS), set(contract.KINDS)) == (20, ids)
     megabytes, rest = divmod(limits.BODY_LIMIT_BYTES, 2**20)
     too_large = contract.KINDS["too-large"].detail
     assert (rest, f"не больше {megabytes} МБ" in too_large) == (0, True), (

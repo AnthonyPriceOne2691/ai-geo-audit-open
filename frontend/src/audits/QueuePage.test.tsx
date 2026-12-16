@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AuditItem, AuditList } from '../api/audits';
 import { answerQueue, CARDS, CURRENT_PATH, L_cur, L_fin, NOW } from '../test/audits';
@@ -20,6 +20,7 @@ import { press, startClock, tick } from '../test/clock';
 import { reply, sample } from '../test/contract';
 import { renderWithProviders } from '../test/render';
 import { answer, json, requests } from '../test/server';
+import { answerSetList } from '../test/sets';
 import { cssVar, parseBlocks } from '../theme/tokens';
 import { words } from '../words';
 
@@ -86,6 +87,9 @@ function row(id: number): Record<string, string[]> {
   const cells = within(found).getAllByRole('cell');
   return Object.fromEntries(cells.map((cell) => [cell.dataset.label ?? '', lines(cell)]));
 }
+
+// Список наборов для отбора экран читает при открытии (Ч3.12г): ответ — каждому тесту.
+beforeEach(() => answerSetList());
 
 afterEach(() => {
   vi.useRealTimers();

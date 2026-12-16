@@ -9,12 +9,12 @@
 переменные отображением или списком; правила читают обе (замер compose 5.7.0, decisions Ч1.5а).
 
 Запуск — внутри собранного образа: `python -m ai_geo_audit.ops.stack_rules < config.json`; с
-флагом `--prod` — ещё три боевых правила над выводом основного файла с боевым наложением (A89,
+флагом `--prod` — ещё пять боевых правил над выводом основного файла с боевым наложением (A89,
 `stack_prod`), за ним `--growth N` — запас роста копий worker для `db-connections` (A925, предел
 одновременных аудитов из файла сервера); код 0 — нарушений нет, 1 — нарушения, 2 — отказ.
-Правила учёток хранилищ — `stack_creds` (A177, A178), соединений к базе — `stack_pools` (A511).
-Предел мягкой остановки api правило `stop-grace` берёт из настроек uvicorn — `server_settings()`
-(A88), предел шага worker — из договора очереди, а не из своей копии числа.
+Правила учёток хранилищ — `stack_creds` (A177, A178), соединений к базе — `stack_pools` (A511),
+службы браузера — `stack_browser` (A1430). Предел мягкой остановки api правило `stop-grace` берёт
+из настроек uvicorn — `server_settings()` (A88), предел шага worker — из договора очереди.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ from pydantic import SecretStr
 from ai_geo_audit import config
 from ai_geo_audit.api.app import server_settings
 from ai_geo_audit.config import startup_checks
+from ai_geo_audit.ops import stack_browser as browser
 from ai_geo_audit.ops import stack_creds as creds
 from ai_geo_audit.ops import stack_hardening as hard
 from ai_geo_audit.ops import stack_pools as pools
@@ -71,17 +72,10 @@ ORDER = (
 )
 #: Виды полей, которые читают правила; другой вид — отказ, а не «нарушений нет».
 SHAPES: dict[str, tuple[type, ...]] = {
-    "environment": (dict, list),
-    "ports": (list,),
-    "volumes": (list,),
-    "secrets": (list,),
-    "configs": (list,),
-    "env_file": (list,),
-    "depends_on": (dict, list),
+    **dict.fromkeys(("environment", "depends_on", "networks"), (dict, list)),
+    **dict.fromkeys(("ports", "volumes", "secrets", "configs", "env_file"), (list,)),
+    **dict.fromkeys(("cap_drop", "security_opt"), (list,)),
     "healthcheck": (dict,),
-    "networks": (dict, list),
-    "cap_drop": (list,),
-    "security_opt": (list,),
 }
 
 #: Сервис и процесс сопоставляются по имени: api — `api`, migrate — `migrate`.
@@ -118,6 +112,8 @@ class Stack:
     services: dict[str, dict[str, Any]]
     env: dict[str, dict[str, object]]
     networks: dict[str, dict[str, Any]]
+    #: Тома верхнего уровня: у тома сокета службы браузера судится tmpfs с размером (A1430).
+    volumes: dict[str, dict[str, Any]]
     #: Запас роста (`--growth N`): правило пулов считает worker не меньше чем в N копиях.
     growth: int | None = None
 
@@ -126,6 +122,12 @@ def _own(service: str) -> frozenset[str]:
     """Список проверки старта процесса сервиса (по имени); у db и redis процесса нет."""
     process = _PROCESSES.get(service)
     return startup_checks.required(process) if process else frozenset()
+
+
+def _may(service: str) -> frozenset[str]:
+    """Необязательные секреты процесса сервиса: быть могут, старт их не требует."""
+    process = _PROCESSES.get(service)
+    return startup_checks.optional(process) if process else frozenset()
 
 
 def _environment(service: str, raw: object) -> dict[str, object]:
@@ -144,9 +146,10 @@ def parse(raw: object) -> Stack:
     services = raw.get("services") if isinstance(raw, dict) else None
     if not isinstance(raw, dict) or not isinstance(services, dict) or not services:
         raise InputRefusedError("ноль сервисов — правилам нечего проверять")
-    networks = raw.get("networks") or {}
-    if not isinstance(networks, dict) or not all(isinstance(n, dict) for n in networks.values()):
-        raise InputRefusedError("networks незнакомого вида")
+    tops = {key: raw.get(key) or {} for key in ("networks", "volumes")}
+    for key, found in tops.items():
+        if not isinstance(found, dict) or not all(isinstance(n, dict) for n in found.values()):
+            raise InputRefusedError(f"{key} незнакомого вида")
     env: dict[str, dict[str, object]] = {}
     for name, service in services.items():
         if not isinstance(service, dict):
@@ -161,7 +164,7 @@ def parse(raw: object) -> Stack:
             "в environment нет ни одной ссылки ${…} — похоже на вывод без --no-interpolate: "
             "с подстановкой правила не видят env_file"
         )
-    return Stack(raw.get("name"), services, env, networks)
+    return Stack(raw.get("name"), services, env, tops["networks"], tops["volumes"])
 
 
 def _stack_name(stack: Stack) -> Iterator[Finding]:
@@ -221,9 +224,11 @@ def _healthcheck(stack: Stack) -> Iterator[Finding]:
 def _restart(stack: Stack) -> Iterator[Finding]:
     for name, service in stack.services.items():
         policy = service.get("restart")
-        if name in ONE_SHOT and policy not in (None, "no"):
+        if name == browser.SERVICE and policy != "no":
+            yield name, None, 'у службы браузера перезапуск не "no": свежую создаёт сервер'
+        elif name in ONE_SHOT and policy not in (None, "no"):
             yield name, None, "у одноразового сервиса перезапуск не no"
-        elif name not in ONE_SHOT and policy != "unless-stopped":
+        elif name not in ONE_SHOT | {browser.SERVICE} and policy != "unless-stopped":
             yield name, None, "у долгоживущего сервиса перезапуск не unless-stopped"
 
 
@@ -344,12 +349,15 @@ def _plain_url(value: object) -> bool:
 
 
 def _secret_form(stack: Stack) -> Iterator[Finding]:
+    """Форма секрета; необязательному годится и ровно `${ИМЯ:-}` — чей он, судит foreign-secret."""
     secrets = _secret_names() | IMAGE_SECRETS
+    may = frozenset().union(*map(_may, _PROCESSES))
     for name, values in stack.env.items():
         for var in sorted(secrets & values.keys()):
             value = values[var]
             plain = var.endswith("_URL") and _plain_url(value)
-            if value in (None, "") or _STRICT_REF.fullmatch(str(value)) or plain:
+            blank = var in may and value == f"${{{var}:-}}"
+            if value in (None, "") or _STRICT_REF.fullmatch(str(value)) or plain or blank:
                 continue  # пустое у своего процесса — правило required-vars
             yield name, var, "секрет — не ${VAR:?причина}"
 
@@ -357,7 +365,7 @@ def _secret_form(stack: Stack) -> Iterator[Finding]:
 def _foreign_secret(stack: Stack) -> Iterator[Finding]:
     listed = _secret_names().union(*map(startup_checks.required, _PROCESSES.values()))
     for name, values in stack.env.items():
-        for var in sorted((listed & values.keys()) - _own(name)):
+        for var in sorted((listed & values.keys()) - _own(name) - _may(name)):
             yield name, var, "переменная из чужого списка проверки старта"
 
 
@@ -443,9 +451,10 @@ CHECKS: tuple[tuple[str, Callable[[Stack], Iterator[Finding]]], ...] = (
     ("db-roles", creds.db_roles),
     ("redis-auth", creds.redis_auth),
     ("db-connections", pools.db_connections),
+    *browser.CHECKS,
 )
 RULES = tuple(code for code, _ in CHECKS)
-#: Боевой набор (A89, флаг `--prod`): основной и три правила наложения.
+#: Боевой набор (A89, флаг `--prod`): основной и пять правил наложения.
 PROD_CHECKS = CHECKS + prod_rules.CHECKS
 PROD_RULES = tuple(code for code, _ in PROD_CHECKS)
 

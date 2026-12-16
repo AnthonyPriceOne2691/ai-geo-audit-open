@@ -305,3 +305,16 @@ async def test_a764_a_page_unit_is_absent_at_ok_and_named_by_the_list() -> None:
     )
     found = [await refused_by(*BASE, OWNER, *rows) for rows in cases]
     assert found == [CKP + "unit", CKP + "numbers", None]
+
+
+async def test_a1493_a_result_and_a_page_in_months_are_taken() -> None:
+    """A1493, итог и вывод страницы: сырые вставки с единицей `months` приняты; единица вне
+    перечня, `years`, — отказ проверкой единицы своей таблицы."""
+    months, years = {"unit": "months"}, {"unit": "years"}
+    cases = (
+        [result(**months), page(**months)],
+        [result(**years)],
+        [result(**months), page(**years)],
+    )
+    found = [await refused_by(*BASE, OWNER, *rows) for rows in cases]
+    assert found == [None, CK + "unit", CKP + "unit"]

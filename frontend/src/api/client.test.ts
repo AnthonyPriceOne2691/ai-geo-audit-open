@@ -659,3 +659,79 @@ describe('F48: перенаправление — весь ряд 3xx и тол�
     expect([error.kind, error.status, error.message]).toEqual([kind, code, text]);
   });
 });
+
+describe('A1408, A1410, A1415: ключ запроса и поля отказа создания', () => {
+  const PATH = '/api/audits';
+  const refused = (status: number, kind: string, extra: Record<string, unknown>) =>
+    json(status, { detail: 'Аудит не создан', kind, retry: false, ...extra });
+
+  it('A1408: ключ в опциях — заголовок Idempotency-Key; без ключа заголовка нет', async () => {
+    answer('POST', PATH, json(201, { id: 1 }));
+    await postJson(PATH, {}, anyBody, { key: 'k1' });
+    await postJson(PATH, {}, anyBody);
+    expect(requests().map((r) => r.headers.get('idempotency-key'))).toEqual(['k1', null]);
+  });
+
+  it('A1410: причины audit-refused — как пришли, по порядку; field — имя поля или null', async () => {
+    const reasons = [
+      { field: 'domain', text: 'домен — без схемы' },
+      { field: null, text: '<b>общее</b>' },
+    ];
+    answer('POST', PATH, refused(400, 'audit-refused', { reasons }));
+    expect((await failure(postJson(PATH, {}, anyBody))).reasons).toEqual(reasons);
+  });
+
+  it.each<[string, unknown]>([
+    ['причина без текста', [{ field: 'domain' }]],
+    ['field — не строка и не null', [{ field: 3, text: 'т' }]],
+    ['причина — не объект', ['т']],
+  ])('A1410: reasons — %s: причин нет', async (_, reasons) => {
+    answer('POST', PATH, refused(400, 'audit-refused', { reasons }));
+    expect((await failure(postJson(PATH, {}, anyBody))).reasons).toEqual([]);
+  });
+
+  it('отказ без audit и отказ без формы — номера нет', async () => {
+    answer('POST', PATH, refused(422, 'invalid', {}));
+    const error = await failure(postJson(PATH, {}, anyBody));
+    answer('POST', PATH, () => new Response('<h1>502</h1>', { status: 502 }));
+    const proxy = await failure(postJson(PATH, {}, anyBody));
+    expect([error.auditId, proxy.auditId]).toEqual([null, null]);
+  });
+
+  it.each<[unknown, number | null]>([
+    [17, 17],
+    [1, 1],
+    [2 ** 53, null],
+    [0, null],
+    [1.5, null],
+    ['17', null],
+  ])('A1415: same-audit, audit.id %s — номер %s', async (id, expected) => {
+    answer('POST', PATH, refused(409, 'same-audit', { audit: { id, domain: 'example.test' } }));
+    expect((await failure(postJson(PATH, {}, anyBody))).auditId).toBe(expected);
+  });
+
+  it('A1415: audit без id, audit не объект — номера нет', async () => {
+    answer('POST', PATH, refused(409, 'same-audit', { audit: { domain: 'example.test' } }));
+    const without = await failure(postJson(PATH, {}, anyBody));
+    answer('POST', PATH, refused(409, 'same-audit', { audit: 17 }));
+    const scalar = await failure(postJson(PATH, {}, anyBody));
+    expect([without.auditId, scalar.auditId]).toEqual([null, null]);
+  });
+
+  it('A1417: код удачи в опциях — 201 как есть; 200 того же тела — «ответил не сервис» с кодом', async () => {
+    answer('POST', PATH, json(201, { id: 1 }));
+    expect(await postJson(PATH, {}, anyBody, { expect: 201 })).toEqual({ id: 1 });
+    answer('POST', PATH, json(200, { id: 1 }));
+    const error = await failure(postJson(PATH, {}, anyBody, { expect: 201 }));
+    expect([error.kind, error.status, error.message]).toEqual([
+      'not-service',
+      200,
+      words.api.notService,
+    ]);
+  });
+
+  it('без кода удачи в опциях — любой 2xx того вида', async () => {
+    answer('POST', PATH, json(200, { id: 1 }));
+    expect(await postJson(PATH, {}, anyBody)).toEqual({ id: 1 });
+  });
+});

@@ -251,15 +251,19 @@ RAISED = {
     "sc_video_indexed": None,
     "logs_ai_bots": None,
 }
+#: Колонки жизни Ч3.4 у ждущего прежнего аудита.
+LIFE = {"beat_at": None, "returns": 0, "hung": False, "resume_at": None}
 
 
 async def test_a464_steps_and_marks_come_with_0008_and_go_with_its_downgrade() -> None:
     """A464: `alembic upgrade 0007` с пустой схемы, аудит № 1 сырой вставкой (с набором, версией и
     редакцией); `upgrade head` — голова `dbtools.HEAD`, таблица `audit_steps`, у № 1
-    `ignore_robots` ложно, три отметки, четыре колонки захвата Ч3.3а, прогноз Ч3.7 и три колонки
-    паузы Ч3.5а — NULL, других новых колонок нет; `alembic check` — код 0; откат на `0007` снимает
-    `audit_steps`, отметки, колонки захвата, прогноз и паузу, № 1 остаётся с колонками Ч3.1;
-    снова `upgrade head` — код 0, голова — `dbtools.HEAD`. Голова — в `finally`."""
+    `ignore_robots` ложно, три отметки, четыре колонки захвата Ч3.3а, прогноз Ч3.7, три колонки
+    паузы Ч3.5а и стратегии скорости Ч4.8б — NULL, колонки жизни Ч3.4 — счёт 0, пометки, отметки и
+    срока нет, других новых колонок нет; `alembic check` — код 0; откат на `0007` снимает
+    `audit_steps`, отметки, колонки захвата, прогноз, паузу, стратегии и жизнь, № 1 остаётся с
+    колонками Ч3.1; снова `upgrade head` — код 0, голова — `dbtools.HEAD`. Голова — в
+    `finally`."""
     await dbtools.empty_schema(dbtools.own_url())
     try:
         below = dbtools.alembic("upgrade", "0007")
@@ -276,8 +280,8 @@ async def test_a464_steps_and_marks_come_with_0008_and_go_with_its_downgrade() -
     runs = {"до 0007": below, "вверх": up, "check": check, "вниз": down, "снова вверх": again}
     assert {what: run.returncode for what, run in runs.items() if run.returncode} == {}
     marks = {column: value for column, value in raised.items() if column not in CH31}
-    raised_too = RAISED | dict.fromkeys(CLAIM_COLUMNS) | dict.fromkeys(PAUSE_COLUMNS)
-    raised_too |= {"forecast_seconds": None}
+    raised_too = RAISED | dict.fromkeys(CLAIM_COLUMNS) | dict.fromkeys(PAUSE_COLUMNS) | LIFE
+    raised_too |= {"forecast_seconds": None, "speed_strategies": None}
     assert (head, "audit_steps" in made, marks) == (dbtools.HEAD, True, raised_too)
     assert (down_head, "audit_steps" in left, set(kept), kept.get("id")) == ("0007", False, CH31, 1)
     assert head_again == dbtools.HEAD

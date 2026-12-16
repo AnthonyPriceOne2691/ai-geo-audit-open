@@ -19,7 +19,13 @@ import pytest
 
 HERE = Path(__file__).resolve().parent
 #: Помощники, которые грузит `deploy_fakes` при импорте.
-HELPERS = ("deploy_fakes.py", "deploy_records.py", "envguard.py", "params_sample.py")
+HELPERS = (
+    "deploy_fakes.py",
+    "deploy_records.py",
+    "envguard.py",
+    "iptables_model.py",
+    "params_sample.py",
+)
 LOAD = (
     "import sys; sys.path.insert(0, sys.argv[1]); import deploy_fakes; print(deploy_fakes.SCRIPT)"
 )
@@ -34,8 +40,8 @@ def test_deploy_fakes_load_script_from_mutants_layout(tmp_path: Path) -> None:
     # основной файл compose: из worker в нём помощник при импорте берёт срок ожидания стека
     shutil.copy(envguard.ROOT / "docker-compose.yml", root / "docker-compose.yml")
     (root / "deploy").mkdir()
-    for script in ("deploy.py", "worker_copies.py"):  # модуль копий скрипт берёт из своей папки
-        shutil.copy(envguard.ROOT / "deploy" / script, root / "deploy" / script)
+    for script in (envguard.ROOT / "deploy").glob("*.py"):  # свои модули скрипт берёт из папки
+        shutil.copy(script, root / "deploy" / script.name)
     for name in HELPERS:
         shutil.copy(HERE / name, tests / name)
     argv = [sys.executable, "-I", "-c", LOAD, str(tests)]

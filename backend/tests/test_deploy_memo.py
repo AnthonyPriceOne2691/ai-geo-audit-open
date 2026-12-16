@@ -105,6 +105,26 @@ def test_memo_deploy_steps_and_their_commands_parse() -> None:
         assert len(rest) - len(flags) - valued == len(positional), line
 
 
+def worker_labels(text: str) -> set[str]:
+    """Метки, которыми команда отбирает контейнеры."""
+    return set(re.findall(r"--filter label=([\w.=-]+)", text))
+
+
+def test_a213_memo_exits_of_an_up_are_only_of_the_copies() -> None:
+    """A213, К7: выходы копий при `up` отбираются теми же метками, что копии в блоке перезапуска, —
+    разовый контейнер `up` с той же меткой сервиса в счёт не идёт; о втором сеансе до `up` говорит
+    шаг выката: после `up` выходов уже не снять."""
+    text = MEMO.read_text(encoding="utf-8")
+    title = "Наблюдение после выката — копии worker"
+    part = text.split(f"## {title}\n", 1)[1].split("\n## ", 1)[0]
+    listed = worker_labels(memo.command(text, "observe-worker-exits"))
+    assert worker_labels(part) == listed
+    assert {"com.docker.compose.service=worker", "com.docker.compose.oneoff=False"} < listed
+    assert "cat ~/worker-exits.txt" in part and "grep '^worker '" not in part
+    steps = " ".join(text.split("## Выкат по шагам\n", 1)[1].split("\n## ", 1)[0].split())
+    assert "до `up` во втором сеансе" in steps and f"раздел «{title}»" in steps
+
+
 def password(tmp_path: Path, content: str) -> subprocess.CompletedProcess[str]:
     """Блок смены пароля памятки — как его запустит ведущая: тело here-doc на входе
     `python3 -I -`, каталог — корень сервиса с файлом сервера."""
@@ -194,3 +214,30 @@ def test_memo_restore_recipe_refuses_unfilled_placeholder() -> None:
     """Место в команде рецепта без значения — отказ разбора, а не команда с `<…>`."""
     with pytest.raises(memo.MemoError, match="не заполнено: <копия> в restore-load"):
         memo.recipe(MEMO.read_text(encoding="utf-8"), {})
+
+
+def test_a199_to_a210_memo_proxy_steps_are_in_order_and_wait_for_the_owner() -> None:
+    """Памятка прокси: пароль, сертификат, установка, пробы, затем снятие открытого текста — пробы с
+    паролем идут, пока он на месте; откат — одной командой; на сервер — словом владельца и после
+    зелёного стенда. Срок сертификата до тревог никто не сторожит: памятка велит сверять его раз в
+    неделю и называет порог проб. Снятие открытого текста — своим блоком: вставленное вместе с
+    установкой, оно стёрло бы пароль раньше, чем владелец его заберёт. Действия и флаги — скрипта
+    выката."""
+    text = MEMO.read_text(encoding="utf-8")
+    part = text.split("## Прокси хоста\n", 1)[1].split("\n## ", 1)[0]
+    run = re.findall(r"^python3 -I deploy/deploy\.py (.+)$", part, re.MULTILINE)
+    steps = ["proxy password", "cert", "proxy install", "verify --proxy", "proxy forget-password"]
+    assert run == [*steps, "proxy rollback"]
+    blocks = [body for body in part.split("```")[1::2] if "proxy forget-password" in body]
+    assert [body.count("deploy.py") for body in blocks] == [1]
+    commands = importlib.import_module("proxy_commands")
+    assert {row.split()[1] for row in run if row.startswith("proxy ")} == set(commands.ACTIONS)
+    head = " ".join(part.split("```", 1)[0].split())
+    assert "только словом владельца и после зелёного стенда прокси в джобе `stack`" in head
+    days = importlib.import_module("proxy_probes").CERT_DAYS
+    assert (
+        f"раз в неделю: срок сертификата больше никто не сторожит, меньше {days} дней"
+        in " ".join(part.split())
+    )
+    for flag in ("--replace", "--allow-directory-hooks", "--allow-shared-cli", "--account"):
+        assert flag in part

@@ -30,6 +30,11 @@ CATEGORIES: Final = frozenset({"Cf", "Zl", "Zp", "Cn"})
 SAFE: Final = "!$&'()*+,;=:@/?%[]"
 PERCENT: Final = re.compile("%[0-9a-fA-F]{2}")
 PAGE_LIMIT: Final = 2048
+#: Адрес страницы целиком, как дан: хост и путь с запросом — каждый до `PAGE_LIMIT`. Разбор стоит
+#: дороже длины адреса, поэтому длина — до него.
+ADDRESS_LIMIT: Final = 2 * PAGE_LIMIT
+#: Знаков в метке канона — не больше.
+LABEL_LIMIT: Final = 63
 #: Начало сообщения `nameprep` → причина; иное сообщение — «не разобран».
 NAMEPREP: Final = (("Invalid character", "FORBIDDEN"), ("Violation of BIDI requirement", "BIDI"))
 
@@ -116,7 +121,7 @@ def canon_label(label: str) -> str:
     if not label:
         raise RefusedError(Reason.EMPTY_LABEL)
     ascii_label = label.lower() if label.isascii() else to_ascii(label)
-    if len(ascii_label) > 63:
+    if len(ascii_label) > LABEL_LIMIT:
         raise RefusedError(Reason.LONG_LABEL)
     if ascii_label.startswith("xn--"):
         judge_ace(ascii_label)
@@ -124,12 +129,15 @@ def canon_label(label: str) -> str:
 
 
 def to_ascii(label: str) -> str:
-    """ToASCII метки своими шагами: `nameprep` дал ASCII — он, иначе `xn--` и punycode."""
+    """ToASCII метки своими шагами: `nameprep` дал ASCII — он, иначе `xn--` и punycode. Длиннее 63
+    знаков — отказ до punycode: он короче метки не бывает, а стоит «знаки × разные знаки»."""
     try:
         prepared = idna.nameprep(label)
     except UnicodeError as error:
         name = next((n for prefix, n in NAMEPREP if str(error).startswith(prefix)), "UNPARSED")
         raise RefusedError(Reason[name]) from None
+    if len(prepared) > LABEL_LIMIT:
+        raise RefusedError(Reason.LONG_LABEL)
     if prepared.isascii():
         return prepared
     return "xn--" + prepared.encode("punycode").decode("ascii")
@@ -180,19 +188,34 @@ def strip_www(labels: list[str]) -> tuple[list[str], bool]:
     return stripped, stripped is not labels
 
 
-def page_path(raw: object, canon: str) -> str | PageRefusal:
+def page_host(url: str) -> str | None:
+    """Хост адреса каноном меток, `www` на месте; адреса разборщик не берёт или хост длиннее
+    имени домена (253) — `None` (Ч4.5: куда ведёт главная)."""
+    try:
+        _parts, host, _port = parse(url, bare=False)
+        name = ".".join(canon_labels(strip_dot(host)[0]))
+    except RefusedError:
+        return None
+    return name if len(name) <= 253 else None
+
+
+def page_path(raw: object, canon: str | None) -> str | PageRefusal:
     """Путь с запросом страницы домена `canon` или причина отказа; хост — тем же нормализатором,
-    что домен; процентная форма сведена; длина — на каноне."""
+    что домен; процентная форма сведена; длина — на каноне, а адрес длиннее `ADDRESS_LIMIT` отказан
+    до разбора. `None` — домен негоден: чужую страницу от своей не отличить, остальное судится так
+    же."""
     if type(raw) is not str:
         return PageRefusal.NOT_TEXT
     if CONTROL.search(raw) or SURROGATE.search(raw):
         return PageRefusal.CONTROL
+    if len(raw) > ADDRESS_LIMIT:
+        return PageRefusal.TOO_LONG
     try:
         parts, host, _port = parse(raw.strip(" \t"), bare=False)
         labels, _www = strip_www(canon_labels(strip_dot(host)[0]))
     except RefusedError as refused:
         return PageRefusal.__members__.get(refused.args[0].name, PageRefusal.UNPARSED)
-    if ".".join(labels) != canon:
+    if canon is not None and ".".join(labels) != canon:
         return PageRefusal.FOREIGN
     path = (parts.path or "/") + ("?" + parts.query if parts.query else "")
     path = PERCENT.sub(lambda match: match.group(0).upper(), quote(path, safe=SAFE))

@@ -1,8 +1,9 @@
-"""Журнал и предел правок (Ч2.3) — крючок записи справочника и наборов.
+"""Журнал и предел правок — крючок записи справочника и наборов (Ч2.3), настроек и ключей
+(Ч1.12б).
 
 Крючок зовётся писателем после записи до фиксации, в той же транзакции: строка журнала с автором
 ложится вместе с правкой — нет строки, нет правки. Предел — не больше `LIMIT` записанных правок за
-`WINDOW` на учётку: счёт по журналу семи действий правок под замком строки учётки
+`WINDOW` на учётку: счёт по журналу действий правок `ACTIONS` под замком строки учётки
 (`FOR NO KEY UPDATE`), иначе две правки разом прочли бы один счёт. Сверх предела —
 `TooManyChangesError` с секундами до выхода из окна той записи, после которой правка пройдёт.
 Предпросмотр и исход без записи крючка не зовут — не считаются и журнала не пишут.
@@ -10,28 +11,37 @@
 Замок строки, а не advisory-замок с ключом учётки: страж ключей (`test_lock_keys.py`) пускает
 только `(:key)` из реестра `locks` (decisions Ч2.3). Время записи и окна — часы сервиса, как у
 журнала входа.
+
+Правка настройки и ключа — `committed`: работа в свежей сессии одной транзакцией, запись `noted`
+внутри неё, отказы транзакции — видами договора. Порядок замков один у всех правок: сперва замок
+предмета, потом строка учётки — иначе две правки одного человека встали бы навстречу.
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Final
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ai_geo_audit.access import journal
 from ai_geo_audit.access.models import AuditRecord, JournalAction, User
+from ai_geo_audit.api.contract import Refusal
 from ai_geo_audit.reference import store
 from ai_geo_audit.sets import writes
+from ai_geo_audit.settings import changes
 from ai_geo_audit.storage.engine import get_engine
 from ai_geo_audit.storage.hooks import HookRefusedError
 
 #: Предел правок на учётку за окно — слово владельца 2026-12-14, п. 2.
 LIMIT: Final = 60
 WINDOW: Final = timedelta(hours=1)
+#: Работа одной транзакцией в сессии `committed`.
+type Work[T] = Callable[[AsyncSession], Awaitable[T]]
 #: Действия правок — их записи считает предел.
 ACTIONS: Final = (
     JournalAction.reference_changed,
@@ -41,6 +51,9 @@ ACTIONS: Final = (
     JournalAction.set_published,
     JournalAction.set_archived,
     JournalAction.set_described,
+    JournalAction.setting_changed,
+    JournalAction.key_set,
+    JournalAction.key_dropped,
 )
 
 
@@ -53,7 +66,7 @@ class TooManyChangesError(HookRefusedError):
 
 
 def fresh_session() -> AsyncSession:
-    """Свежая сессия записи и чтения маршрутов Ч2.3: функции справочника и наборов отказывают
+    """Свежая сессия записи и чтения маршрутов правок: функции справочника и наборов отказывают
     сессии в начатой транзакции."""
     return AsyncSession(get_engine("api"), expire_on_commit=False)
 
@@ -125,3 +138,44 @@ def set_hook(
         )
 
     return after
+
+
+async def noted(
+    session: AsyncSession,
+    user_id: int,
+    action: JournalAction,
+    subject: str,
+    details: Mapping[str, object],
+) -> None:
+    """Строка журнала о записанной правке настройки или ключа: предел, затем запись."""
+    now = datetime.now(UTC)
+    await within_limit(session, user_id, now)
+    await journal.write(
+        session,
+        at=now,
+        author=journal.account(user_id),
+        action=action,
+        subject=subject,
+        details=details,
+    )
+
+
+async def committed[T](work: Work[T]) -> T:
+    """Итог `work` в свежей сессии одной транзакцией; отказ и сбой — откат выходом из сессии. Замка
+    не дождались — `busy`, предел правок — `too-many-changes`, сбой фиксации — `unavailable`:
+    запись могла пройти, повтор того же значения безопасен. Прочее уходит вызывающему."""
+    async with fresh_session() as session:
+        try:
+            done = await work(session)
+        except TooManyChangesError as limit:
+            headers = {"Retry-After": str(limit.retry_after)}
+            raise Refusal("too-many-changes", headers=headers) from limit
+        except DBAPIError as failure:
+            if not changes.waited_out(failure):
+                raise
+            raise Refusal("busy") from failure
+        try:
+            await session.commit()
+        except Exception as failure:
+            raise Refusal("unavailable") from failure
+    return done

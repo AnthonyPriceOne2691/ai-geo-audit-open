@@ -36,6 +36,7 @@ OWNER = [
     "WEB_PORT",
     "FRONT_SUBNET",
     "WEB_ADDRESS",
+    "WORKER_SUBNET",
     "NEIGHBOR_HEALTH_URLS",
     "ALERT_TELEGRAM_BOT_TOKEN",
     "ALERT_TELEGRAM_CHAT_ID",
@@ -47,14 +48,17 @@ OWNER = [
     "AUDIT_PARALLEL_MAX",
     "AUDIT_SCORE_WEIGHTS",
     "AUDIT_SCORE_MIDDLE_SHARE",
+    "AUDIT_PROFILE_HOSTS",
     "CRAWL_ECONOMY_PAUSE_SECONDS",
     "CRAWL_PAGE_HREFS_MAX",
     "AUDIT_FORECAST_URGENT_BASE_SECONDS",
     "AUDIT_FORECAST_URGENT_PAGE_MS",
     "AUDIT_FORECAST_ECONOMY_BASE_SECONDS",
     "AUDIT_FORECAST_ECONOMY_PAGE_MS",
+    "REPORT_STOPLIST_HOST_FILE",
+    "PAGESPEED_API_KEY",
 ]
-DEPLOY = ["BACKEND_IMAGE", "WEB_IMAGE"]
+DEPLOY = ["BACKEND_IMAGE", "WEB_IMAGE", "BROWSER_IMAGE"]
 #: Имена файла сервера, которые читает только скрипт, не compose.
 SCRIPT_ONLY = {"SITE_DOMAIN", "NEIGHBOR_HEALTH_URLS"}
 OWNER_FILE = "ALERT_TELEGRAM_BOT_TOKEN=1234567:owner-token-x\nALERT_TELEGRAM_CHAT_ID=-1004567\n"
@@ -119,7 +123,7 @@ def test_a182_server_block_names_and_marks_in_the_sample() -> None:
     block = sample_block(SAMPLE.read_text(encoding="utf-8"))
     by_mark = {mark: [n for n, (m, _) in block.items() if m == mark] for mark in MARKS}
     assert by_mark == dict(zip(MARKS, (CREATED, OWNER, DEPLOY), strict=True))
-    assert [block[name][1] for name in DEPLOY] == ["", ""]
+    assert [block[name][1] for name in DEPLOY] == [""] * len(DEPLOY)
 
 
 def test_a182_server_block_covers_every_compose_variable() -> None:
@@ -148,7 +152,7 @@ def test_a182_env_init_creates_the_server_file_by_the_marks(ctx: Any) -> None:
     assert re.fullmatch(r"[0-9a-f]{64}", got["JWT_SECRET"])
     assert len({got[name] for name in (*PASSWORDS, "JWT_SECRET")}) == 5
     assert [got[name] for name in OWNER] == [tool.PLACEHOLDER] * len(OWNER)
-    assert [got[name] for name in DEPLOY] == ["", ""]
+    assert [got[name] for name in DEPLOY] == [""] * len(DEPLOY)
     assert got["KEYS_MASTER_KEY_HOST_FILE"] == str(ctx.paths.etc / "master.key")
     assert ctx.runner.calls == []
 
@@ -232,7 +236,7 @@ def test_a182_dangling_link_in_place_of_the_server_file_is_refused_at_once(
 
 def test_a182_server_block_ends_at_the_first_line_outside_comments(ctx: Any) -> None:
     """A182, мелочь 1 третьей проверяющей: блок «сервер» кончается первой строкой не-комментарием —
-    `LATER_SETTING=1` и `# LATER_EXAMPLE=x` после него в файл сервера не идут: имён 21, не 22."""
+    `LATER_SETTING=1` и `# LATER_EXAMPLE=x` после него в файл сервера не идут: имён 22, не 23."""
     sample = ctx.paths.service / ".env.example"
     text = sample.read_text(encoding="utf-8")
     sample.write_text(text + "\nLATER_SETTING=1\n# LATER_EXAMPLE=x\n", encoding="utf-8")

@@ -13,7 +13,7 @@ from typing import Self
 import httpx
 from pydantic import Field, ValidationInfo, field_validator, model_validator
 
-from ai_geo_audit.config._base import Settings
+from ai_geo_audit.config._base import RESPONSE_CAP_MAX, SITEMAP_FILES_MAX, Settings
 
 #: Своё имя робота — знаки имени группы robots.txt (RFC 9309, §2.2.1), до 64.
 _BOT_NAME = re.compile(r"[A-Za-z_-]{1,64}")
@@ -38,6 +38,8 @@ class CrawlSettings(Settings):
     bot_info_url: str = Field("", validation_alias="CRAWL_BOT_INFO_URL")
     #: Попыток чтения robots.txt.
     robots_attempts: int = Field(3, validation_alias="CRAWL_ROBOTS_ATTEMPTS")
+    #: Попыток запроса страницы (Ч4.5): последняя пишет строку по своему исходу.
+    page_attempts: int = Field(3, validation_alias="CRAWL_PAGE_ATTEMPTS")
     #: Шаг паузы между попытками: пауза — шаг × номер попытки.
     robots_retry_seconds: float = Field(2, validation_alias="CRAWL_ROBOTS_RETRY_SECONDS")
     #: Пауза между страницами сайта в срочном режиме.
@@ -56,6 +58,8 @@ class CrawlSettings(Settings):
     sitemap_max_urls: int = Field(50_000, validation_alias="CRAWL_SITEMAP_MAX_URLS")
     #: Чтение карт целиком (Ч4.3б).
     sitemap_seconds: float = Field(300, validation_alias="CRAWL_SITEMAP_SECONDS")
+    #: Бюджет копий страниц на аудит, МиБ (Ч4.5): сверх него страница — без копии.
+    copy_budget_mib: int = Field(1024, validation_alias="CRAWL_COPY_BUDGET_MIB")
     #: Разных текстов `href` страницы (Ч4.3в), ссылок — половина; пусто — не задан.
     page_hrefs_max: str | None = Field(None, validation_alias="CRAWL_PAGE_HREFS_MAX")
 
@@ -89,7 +93,7 @@ class CrawlSettings(Settings):
     def _bot_info_url_is_https(cls, value: str) -> str:
         return _bot_info_url_checked(value)
 
-    @field_validator("robots_attempts")
+    @field_validator("robots_attempts", "page_attempts")
     @classmethod
     def _attempts_in_bounds(cls, value: int) -> int:
         return _attempts_checked(value)
@@ -135,6 +139,11 @@ class CrawlSettings(Settings):
     def _sitemap_seconds_in_bounds(cls, value: float) -> float:
         return _sitemap_seconds_checked(value)
 
+    @field_validator("copy_budget_mib")
+    @classmethod
+    def _copy_budget_in_bounds(cls, value: int, info: ValidationInfo) -> int:
+        return _copy_budget_checked(value, info.data)
+
     @field_validator("page_hrefs_max")
     @classmethod
     def _hrefs_valid(cls, value: str | None) -> str | None:
@@ -147,9 +156,9 @@ class CrawlSettings(Settings):
 
 
 def _cap_checked(value: int) -> int:
-    """Потолок ответа — от 64 КБ до 100 МБ."""
-    if not 65_536 <= value <= 104_857_600:
-        raise ValueError(f"от 65536 до 104857600 байт, а не {value}")
+    """Потолок ответа — от 64 КиБ до 16 МиБ: верх держит память копии worker (Ч4.1б, К5)."""
+    if not 65_536 <= value <= RESPONSE_CAP_MAX:
+        raise ValueError(f"от 65536 до {RESPONSE_CAP_MAX} байт, а не {value}")
     return value
 
 
@@ -205,7 +214,7 @@ def _is_https_page(value: str) -> bool:
 
 
 def _attempts_checked(value: int) -> int:
-    """Попыток чтения robots.txt — от 1 до 5."""
+    """Попыток чтения robots.txt и запроса страницы — от 1 до 5."""
     if not 1 <= value <= 5:
         raise ValueError(f"от 1 до 5, а не {value}")
     return value
@@ -257,7 +266,7 @@ def _page_not_below(page: float, deadline: float) -> float:
 
 def _sitemap_count_checked(value: int, field: str | None) -> int:
     """Файлов карты за чтение и адресов страниц — каждое в своих краях (по имени поля)."""
-    low, high = (1, 1024) if field == "sitemap_max_files" else (1_000, 500_000)
+    low, high = (1, SITEMAP_FILES_MAX) if field == "sitemap_max_files" else (1_000, 500_000)
     if not low <= value <= high:
         raise ValueError(f"от {low} до {high}, а не {value}")
     return value
@@ -267,6 +276,17 @@ def _sitemap_seconds_checked(value: float) -> float:
     """Чтение карт целиком — от 10 до 3600 с; `nan` не проходит ни одно сравнение — отказ."""
     if not 10 <= value <= 3600:
         raise ValueError(f"от 10 до 3600 с, а не {_decimal(value)}")
+    return value
+
+
+def _copy_budget_checked(value: int, fields: Mapping[str, object]) -> int:
+    """Бюджет копий аудита — от 1 до 102400 МиБ и не меньше потолка ответа, если тот годен: иначе
+    без копии осталась бы и первая страница."""
+    if not 1 <= value <= 102_400:
+        raise ValueError(f"от 1 до 102400 МиБ, а не {value}")
+    cap = fields.get("max_response_bytes")
+    if isinstance(cap, int) and value * 1024 * 1024 < cap:
+        raise ValueError(f"не меньше CRAWL_MAX_RESPONSE_BYTES ({cap} байт), а не {value} МиБ")
     return value
 
 

@@ -24,6 +24,7 @@ const WORDS_F = {
     clicks: 'кликов',
     count: 'шт.',
     number: '',
+    months: 'мес.',
   },
 };
 
@@ -95,7 +96,7 @@ export const NOT_LOADED_F: Reference = { revision: null, checks: [], words: WORD
 /** Путь справочника договора — литералом: порчу пути тест видит промахом. */
 export const REFERENCE_PATH = '/api/reference';
 
-/** Ответ справочника: тесты `App` со входом называют его — раздел справочника стоит в рамке (F30). */
+/** Ответ справочника: тесты `App` со входом называют его — справочник — страница рамы (F30). */
 export function answerReference(body: Reference = NOT_LOADED_F): void {
   answer('GET', REFERENCE_PATH, json(200, body));
 }

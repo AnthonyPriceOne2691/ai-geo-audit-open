@@ -13,7 +13,7 @@ from typing import Any
 import params_sample
 import pytest
 import test_checks_score
-from checks_sample import F5, registry
+from checks_sample import BY_CODE, F5, StubSupplier, registry
 from reference_sample import insert_all
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from test_audits_claim import take
@@ -126,3 +126,20 @@ async def test_blocks_share_rows_and_go_in_the_order_of_their_first_place(
         ),
         ["zeta", "alpha"],
     )
+
+
+async def test_rules_and_model_error_is_counted_but_not_scored(committed: AsyncEngine) -> None:
+    """Сверх примеров: у строки `96` «правила + модель» записана «Ошибка» — в счёте итогов она
+    «Ошибка», а в оценке блока и сайта и в «проверено N из M» её нет (Ч5.5, п. 1); `91` «ОК» — в
+    оценке."""
+    number = await audit_a(committed)
+    for code, supplier in {
+        "91": FOUR["91"],
+        "96": StubSupplier([("/p1", {"ok": False})]),
+    }.items():
+        await write(committed, number, JOB_A, await judged(committed, number, code, supplier))
+    assert await written() == {"91": Status.OK, "96": Status.ERROR}
+    found = await summed(committed, number)
+    assert found.counts == dict.fromkeys(Status, 0) | {Status.OK: 1, Status.ERROR: 1}
+    assert (found.site, found.site.words) == (Score(100, 1, 12), "проверено 1 из 12")
+    assert found.blocks[BY_CODE["96"]["block"]] == Score(None, 0, 1)

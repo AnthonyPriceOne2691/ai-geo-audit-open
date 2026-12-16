@@ -1,5 +1,5 @@
 """Задача аудита (Ч3.3б; A515 (2), A525–A528 через `SimpleWorker`): воркер rq без форка в процессе
-теста (L323), задача — по имени строкой; этапы — подмена `stages.STAGES`. Тесты синхронные: у
+теста (L323), задача — по имени строкой; этапы — подмена `stage_list.STAGES`. Тесты синхронные: у
 задачи свой `asyncio.run`; аудиты — сырые вставки с фиксацией, чтения — новыми соединениями
 (`test_audits_claim`). Звонок задачи — шпион поверх настоящего `ring`: в миг звонка читает аудиты
 другим соединением."""
@@ -39,10 +39,10 @@ from ai_geo_audit.audits.status import change_status
 from ai_geo_audit.queue.contract import FAILED_TTL_SECONDS, RUN_AUDIT, SERIALIZER, audit_queue
 from ai_geo_audit.queue.ring import ring
 from ai_geo_audit.storage.engine import build_engine
-from ai_geo_audit.worker import jobs, stages, stop
+from ai_geo_audit.worker import jobs, stage_list, stages, stop
 from ai_geo_audit.worker.stages import Ended, Work
 
-pytestmark = pytest.mark.usefixtures("committed", "redis_url")
+pytestmark = pytest.mark.usefixtures("hang_dump", "committed", "redis_url")
 
 TASK = "ai-geo-audit:task"
 #: N — умолчание аудитов одновременно первого набора условных значений (автоприменение).
@@ -63,8 +63,12 @@ READERS: dict[bytes, Callable[[Redis, bytes], list[Any]]] = {
 
 @pytest.fixture(autouse=True)
 def task_on_test_db(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Движок задачи — в тестовую базу; флаг остановки чистый до и после теста."""
-    monkeypatch.setattr(config, "storage", config.StorageSettings(database_url=dbtools.own_url()))
+    """Движок задачи — в тестовую базу, сообщения об остановке — в Redis теста; флаг остановки
+    чистый до и после теста."""
+    storage = config.StorageSettings(
+        database_url=dbtools.own_url(), redis_url=redistools.current_url()
+    )
+    monkeypatch.setattr(config, "storage", storage)
     stop._requested.clear()
     yield
     stop._requested.clear()
@@ -251,9 +255,9 @@ def test_a525_a_job_that_lost_its_audit_rings_and_the_second_is_taken(
 def test_a526_a_stage_failure_leaves_no_text_in_the_base_redis_or_log(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A526 (1): «b» бросает исключение с меткой — «остановлен сбоем», причина «этап b: сбой
-    ValueError»; метки нет в базе, Redis (с распаковкой `rq:results:*`) и журнале; задача rq — без
-    сбоя; ждущий взят следующим звонком."""
+    """A526 (1): «b» бросает исключение с меткой, продолжений больше нет (Ч3.4: счёт 2) —
+    «остановлен сбоем», причина «этап b: сбой ValueError»; метки нет в базе, Redis (с распаковкой
+    `rq:results:*`) и журнале; задача rq — без сбоя; ждущий взят следующим звонком."""
     mark = secrets.token_hex(16)
     failed: list[int] = []
 
@@ -263,7 +267,7 @@ def test_a526_a_stage_failure_leaves_no_text_in_the_base_redis_or_log(
             raise ValueError(mark)
         return Ended.DONE
 
-    seed(audit("first"), audit("second", minute=1))
+    seed(audit("first", returns=2), audit("second", minute=1))
     listed(monkeypatch, a=done, b=fails_once)
     ring(client())
     with caplog.at_level(logging.INFO):
@@ -492,7 +496,7 @@ def test_a527_a_stop_after_a_returns_the_audit_at_the_boundary_with_b(
 def test_a528_the_empty_battle_list_fails_the_audit_in_words() -> None:
     """A528 (1): боевой список этапов пуст; аудит ждёт; звонок — по В5 «остановлен сбоем»,
     причина «этапов аудита ещё нет»."""
-    assert stages.STAGES == ()
+    assert stage_list.STAGES == ()
     seed(audit("first"))
     ring(client())
     burst()

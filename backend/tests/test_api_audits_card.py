@@ -16,7 +16,7 @@ from api_probes import PASS, build, client, use_database
 from authtools import accounts, hashes  # noqa: F401 -- фикстуры по именам
 from passtools import signing  # noqa: F401 -- фикстура по имени: секрет `S`
 from sqlalchemy.ext.asyncio import AsyncEngine
-from test_api_audits_list import CREATED, freeze, row, started_at_read
+from test_api_audits_list import CREATED, USER, freeze, row, started_at_read
 from test_audits_models import BASE, insert_committed
 from test_sets_models import NAME
 
@@ -31,7 +31,7 @@ async def api(
 ) -> AsyncIterator[httpx.AsyncClient]:
     use_database(monkeypatch, dbtools.own_url())
     app = build()
-    app.dependency_overrides[access.working_user] = lambda: None
+    app.dependency_overrides[access.working_user] = lambda: USER
     async with client(app) as found:
         found.headers[access.TOKEN_HEADER] = PASS
         yield found
@@ -66,8 +66,9 @@ async def test_a962_the_card_is_the_item_with_its_own_fields(
             "finished_at": None,
             "duration": {"fact": None, "forecast": took},
             "after_hang": False,
+            "waits_for": None,
             "pause_reason": None,
-            "actions": [],
+            "actions": ["pause"],
             "set": {"id": 10, "name": NAME, "version": 1},
             "page_limit": 300,
             "queries": ["q"],

@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import crawl_seed as seed
 import params_sample
 import pytest
 from robots_fakes import ROBOTS, START, Reply, crawl_env, install_site
@@ -104,3 +105,24 @@ def test_unset_economy_pause_is_refused_by_name_and_the_urgent_mode_needs_none(
         pause_for(ECONOMY)
     assert "CRAWL_ECONOMY_PAUSE_SECONDS" in str(refused.value)
     assert pause_for(URGENT) == 0.25
+
+
+@pytest.mark.usefixtures("committed", "redis_url")
+@pytest.mark.parametrize("mode", [ECONOMY, URGENT], ids=["economy", "urgent"])
+async def test_a1717_pause_between_pages_follows_mode_delay_and_slowdown(
+    monkeypatch: pytest.MonkeyPatch, mode: AuditMode
+) -> None:
+    """A1717: аудит в режиме `mode`, robots.txt с `Crawl-delay: 2`, главная ссылается на шесть
+    страниц, `/p1`…`/p3` отвечают 429. Пауза после каждой страницы, кроме последней, —
+    `pause_for` с режимом аудита, `Crawl-delay` и действующей ступенью замедления: ступень 0 до
+    третьего 429 подряд, дальше 1; отсыпано ровно то, что дал `pause_for`; клиент страниц —
+    один на обход аудита."""
+    audit = await seed.queued_audit(limit=10, mode=mode.value)
+    many = {f"/p{n}": seed.Page(replies=(seed.TOO_MANY,)) for n in (1, 2, 3)}
+    robots = "User-agent: *\nCrawl-delay: 2\n"
+    site = seed.site(monkeypatch, seed.flat(6) | many, robots=(robots,))
+    await seed.run_stage(audit)
+    steps = [0, 0, 0, 1, 1, 1]
+    assert site.paces == [(mode.value, 2.0, step) for step in steps]
+    assert site.slept == [pause_for(mode, 2.0, slowdown=step) for step in steps]
+    assert site.clients == 1

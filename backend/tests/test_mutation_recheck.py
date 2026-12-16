@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import envguard
@@ -322,16 +324,258 @@ def test_a1807_failure_left_by_a_neighbour_is_not_a_kill(tmp_path: Path) -> None
     ], out
 
 
-def test_code_1_without_a_named_test_is_not_a_kill(tmp_path: Path) -> None:
-    """К3: процесс ребёнка кончился кодом 1, а упавшего теста отчёт не назвал — не `killed`."""
-    where = tree(tmp_path, {FN: [("test_add", 0.01)]})
-    calc = where / "mutants" / "src" / "pkg" / "calc.py"
-    calc.write_text(
-        CALC.replace("        return a + 2\n", "        os._exit(1)\n"), encoding="utf-8"
-    )
+EXITS = """
+
+def test_before():
+    x_add(1)
+
+
+def test_x():
+    {body}
+
+
+def test_after():
+    x_add(1)
+"""
+#: Сторож `hang_dump` тестов воркера: срок вышел — стеки и `_exit(1)` из потока, мимо pytest.
+HANGS = "import faulthandler; faulthandler.dump_traceback_later(0.3, exit=True); "
+HANGS += "[time.sleep(0.05) for _ in range(100) if x_add(1) != 2]; "
+HANGS += "faulthandler.cancel_dump_traceback_later()"
+ORDER = [("test_before", 0.01), ("test_x", 0.02), ("test_after", 0.03)]
+
+
+@pytest.mark.parametrize("body", ["x_add(1) == 2 or os._exit(1)", HANGS], ids=["exit", "hang"])
+def test_process_exit_inside_a_test_is_its_failure(tmp_path: Path, body: str) -> None:
+    """К3: процесс ребёнка кончился кодом 1 посреди теста — упал начатый и не конченный;
+    страж чистоты и повтор — те же тесты до него: `killed`."""
+    where = with_tests(tree(tmp_path, {FN: ORDER}), EXITS.format(body=body))
     code, seen, _, out = recheck(where, KILLED)
-    said = [status.startswith("код 1 без упавшего теста") for status, _ in seen]
-    assert (code, said) == (0, [True]), out
+    assert (code, seen) == (0, [("killed", KILLED)]), out
+
+
+@pytest.mark.parametrize(
+    ("body", "said"),
+    [
+        ("x_add(1); os.environ['MUTANT_UNDER_TEST'] == 'fail' or os._exit(1)", "страж чистоты"),
+        ("x_add(1); ONCE.exists() or (ONCE.write_text('1'), os._exit(1))", "повтор порчи"),
+    ],
+    ids=["without-the-mutant-too", "once"],
+)
+def test_process_exit_is_judged_like_a_failure(tmp_path: Path, body: str, said: str) -> None:
+    """К4: процесс кончается и без порчи или один раз — не `killed`, как у упавшего теста."""
+    where = with_tests(tree(tmp_path, {FN: ORDER}), EXITS.format(body=body))
+    code, seen, _, out = recheck(where, ALIVE)
+    assert (code, [status.startswith(said) for status, _ in seen]) == (0, [True]), (seen, out)
+    assert f"{T}test_x" in seen[0][0], seen
+
+
+EXIT_AT_THE_END = """import os
+
+
+def pytest_unconfigure():
+    if "__mutmut_" in os.environ.get("MUTANT_UNDER_TEST", ""):
+        os._exit(1)
+"""
+
+
+def test_code_1_after_the_last_test_is_not_a_kill(tmp_path: Path) -> None:
+    """К3, L308: все тесты кончились, код 1 дала уборка сессии — упавшего теста нет: не `killed`."""
+    where = tree(tmp_path, {FN: [("test_add", 0.01)]})
+    (where / "mutants" / "tests" / "conftest.py").write_text(EXIT_AT_THE_END, encoding="utf-8")
+    code, seen, _, out = recheck(where, ALIVE)
+    assert (code, seen) == (0, [("код 1 без упавшего теста (не назван)", ALIVE)]), out
+
+
+#: Тест запускает подпроцесс и висит под порчей; номер подпроцесса — в `PID_LOG`.
+LEAVES_A_PROCESS = """
+
+def test_p():
+    import subprocess
+    if x_add(1) == 2:
+        return
+    slept = subprocess.Popen(["sleep", "60"])
+    Path(os.environ["PID_LOG"]).write_text(str(slept.pid))
+    {after}
+"""
+
+
+def gone(pid: int) -> bool:
+    """Процесса нет: снятого подбирает init, на это — до 5 с."""
+    for _ in range(100):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    os.kill(pid, signal.SIGKILL)
+    return False
+
+
+#: Родитель после `fork` медлит: ребёнок успевает запустить подпроцесс раньше, чем его возьмут.
+SLOW_PARENT = """import os
+import time
+
+if os.environ.get("MUTANT_UNDER_TEST") == "list_all_tests":
+    fork = os.fork
+
+    def forked():
+        pid = fork()
+        if pid:
+            time.sleep(1)
+        return pid
+
+    os.fork = forked
+"""
+
+
+@pytest.mark.parametrize(
+    ("after", "conftest", "status"),
+    [
+        ("time.sleep(60)", "", "timeout"),
+        ("os._exit(1)", "", "killed"),
+        ("os._exit(1)", SLOW_PARENT, "killed"),
+    ],
+    ids=["wall", "exit", "slow-parent"],
+)
+def test_processes_of_a_mutant_end_with_it(
+    tmp_path: Path, after: str, conftest: str, status: str
+) -> None:
+    """Тест под порчей запустил подпроцесс: вышел срок стены или процесс ребёнка кончился сам —
+    снята вся группа, подпроцесса нет. Группу ребёнок заводит и сам: родитель мог не успеть."""
+    where = tree(tmp_path, {FN: [("test_p", 0.0)]}, "timeout_multiplier = 1.0\n")
+    pid = tmp_path / "pid.txt"
+    with_tests(where, LEAVES_A_PROCESS.format(after=after))
+    (where / "mutants" / "tests" / "conftest.py").write_text(conftest, encoding="utf-8")
+    code, seen, _, out = recheck(where, KILLED, PID_LOG=str(pid))
+    assert (code, seen) == (0, [(status, KILLED)]), out
+    assert gone(int(read(pid)))
+
+
+#: Уборка родителя — не мгновенная: второй SIGTERM приходит посреди неё.
+AT_EXIT = """import atexit
+import os
+import time
+from pathlib import Path
+
+
+def sweep():
+    time.sleep(0.6)
+    Path(os.environ["PID_LOG"] + ".swept").write_text("убрано")
+
+
+if os.environ.get("MUTANT_UNDER_TEST") == "list_all_tests":
+    atexit.register(sweep)
+"""
+
+
+#: SIGTERM приходит сразу после `fork` порчи — до того, как родитель взял её группу под присмотр.
+#: Порча до первого теста спит: иначе она упала бы сама — каталог отчёта родитель уже убрал.
+AT_FORK = """
+
+if os.environ.get("MUTANT_UNDER_TEST") == "list_all_tests":
+    import signal
+    fork = os.fork
+
+    def forked():
+        pid = fork()
+        if pid:
+            Path(os.environ["PID_LOG"]).write_text(str(pid))
+            os.kill(os.getpid(), signal.SIGTERM)
+        return pid
+
+    os.fork = forked
+
+
+def pytest_sessionstart(session):
+    if "__mutmut_" in os.environ.get("MUTANT_UNDER_TEST", ""):
+        time.sleep(30)
+"""
+#: SIGTERM приходит посреди сбора тестов без порчи.
+AT_COLLECTION = """
+
+
+def pytest_collection(session):
+    if os.environ.get("MUTANT_UNDER_TEST") == "list_all_tests":
+        import signal
+        Path(os.environ["PID_LOG"]).write_text("0")
+        os.kill(os.getpid(), signal.SIGTERM)
+"""
+#: Тест в сессии родителя ловит `caught`: `Exception` сигнал не ловит — тест спал бы дальше, —
+#: `BaseException` ловит и глотает.
+SWALLOWS = """
+
+def test_p():
+    if os.environ["MUTANT_UNDER_TEST"] != "fail":
+        return
+    Path(os.environ["PID_LOG"]).write_text("0")
+    for _ in range(1200):
+        try:
+            time.sleep(0.05)
+        except {caught}:
+            {then}
+    x_add(1)
+"""
+
+
+@pytest.mark.parametrize(
+    ("body", "conftest", "ended"),
+    [
+        (LEAVES_A_PROCESS.format(after="time.sleep(60)"), AT_EXIT, 143),
+        (LEAVES_A_PROCESS.format(after="time.sleep(60)"), AT_EXIT + AT_FORK, 143),
+        (LEAVES_A_PROCESS.format(after="pass"), AT_EXIT + AT_COLLECTION, 143),
+        (SWALLOWS.format(caught="Exception", then="pass"), AT_EXIT, 143),
+        (SWALLOWS.format(caught="BaseException", then="break"), AT_EXIT, 143),
+    ],
+    ids=["mutant", "at-fork", "collection", "link-guard", "link-guard-swallowed"],
+)
+def test_sigterm_ends_the_run_and_cleans_up(
+    tmp_path: Path, body: str, conftest: str, ended: int
+) -> None:
+    """Внешний `timeout` шлёт SIGTERM, и дважды: порча — в своей группе, и снимает её прогонщик, с
+    подпроцессом теста; сессия pytest в самом родителе тоже кончается. Уборка на выход родителя
+    (копии баз, A281) идёт."""
+    where = with_tests(tree(tmp_path, {FN: [("test_p", 0.0)]}), body)
+    (where / "mutants" / "tests" / "conftest.py").write_text(conftest, encoding="utf-8")
+    pid = tmp_path / "pid.txt"
+    environ = {key: value for key, value in os.environ.items() if key != "MUTANT_UNDER_TEST"}
+    environ |= {"RUN_LOG": str(tmp_path / "run.log"), "PID_LOG": str(pid)}
+    runner = subprocess.Popen(
+        [sys.executable, "-B", str(RUNNER), str(tmp_path / "seen.tsv"), KILLED],
+        cwd=where,
+        env=environ,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        for _ in range(600):
+            if read(pid):
+                break
+            time.sleep(0.05)
+        runner.terminate()
+        time.sleep(0.3)
+        runner.terminate()
+        code = runner.wait(timeout=20)
+    finally:
+        runner.kill()
+    assert (code, read(Path(f"{pid}.swept"))) == (ended, "убрано")
+    assert int(read(pid)) == 0 or gone(int(read(pid)))
+
+
+SENDS_ITSELF_SIGTERM = """
+
+def test_t():
+    import signal
+    if x_add(1) != 2:
+        os.kill(os.getpid(), signal.SIGTERM)
+"""
+
+
+def test_child_takes_sigterm_as_a_plain_process(tmp_path: Path) -> None:
+    """Обработчик и задержка SIGTERM — только у родителя: тест под порчей, что шлёт сигнал себе,
+    кончает ребёнка им, как под mutmut."""
+    where = with_tests(tree(tmp_path, {FN: [("test_t", 0.01)]}), SENDS_ITSELF_SIGTERM)
+    code, seen, _, out = recheck(where, KILLED)
+    assert (code, seen) == (0, [("код -15", KILLED)]), out
 
 
 #: Фикстура модуля с `params`: pytest группирует тесты по параметру, и порядок — не порядок доводов.

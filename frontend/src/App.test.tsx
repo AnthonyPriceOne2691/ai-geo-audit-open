@@ -1,25 +1,22 @@
-// A855: временная рамка до рамы — главная страница после входа начинается с экрана «Аудиты», под
-// ним заглушка с именем сервиса, выбором схемы и проверкой связи; без пропуска — вход, список не
-// спрошен. Порядок экранов — порядком в документе: тест краснеет утверждением о нём, а не ошибкой
-// импорта (L170). Тексты — литералами спеки (L36, L317).
-// A1661, A1694: разделы «Справочник проверок» и под ним «Наборы проверок» — под «Аудитами», над
-// заглушкой; без пропуска не спрошены.
+// A855: после входа начальная страница приложения — экран «Аудиты» в раме Ч1.11; без пропуска — вход,
+// список не спрошен. A1661, A1694: «Справочник проверок» и «Наборы проверок» — свои страницы рамы со
+// своими пунктами меню; данные страницы спрошены, когда она открыта. Тексты — литералами спек (L36,
+// L317).
 import { QueryClient } from '@tanstack/react-query';
 import { cleanup, render, screen, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { App } from './App';
 import { QueuePage } from './audits/QueuePage';
-import { SERVICE_NAME } from './brand';
 import { answerQueue, L_cur } from './test/audits';
-import { reply, sample } from './test/contract';
 import { answerSections } from './test/frame';
 import { REFERENCE_F, REFERENCE_PATH } from './test/reference';
 import { renderWithProviders } from './test/render';
-import { answer, requests } from './test/server';
+import { requests } from './test/server';
 import { signIn } from './test/session';
 import { CATALOG_PATH, listPath } from './test/sets';
-import { words } from './words';
+import { address, menu, openAt, pageTitle } from './test/shell';
 
 const TITLE = 'Аудиты';
 const REFERENCE = 'Справочник проверок';
@@ -28,6 +25,9 @@ const EMPTY = 'Сейчас ничего не идёт и не ждёт';
 const LIST = 'GET /api/audits?view=current&page=1&limit=100';
 const ORDER = ['21', '23', '25', '17', '19', '12', '9', '11', '15', '16'];
 
+/** Меню рамы забирает место: таблица шире него прокручивается в себе, а не срезана карточкой. */
+const scrolls = (table: HTMLElement): boolean =>
+  table.closest('.mantine-TableScrollContainer-scrollContainer') !== null;
 const tick = (ms = 30): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 const listRequests = (): string[] =>
   requests()
@@ -49,14 +49,17 @@ async function queueRows(): Promise<string[][]> {
     );
 }
 
-// На заглушке — проверка связи, над ней — разделы рамки: тест, который рисует `App`, называет их
+// Страницы сборки читают «Аудиты», справочник и наборы: тест, который рисует `App`, называет их
 // ответы (F30).
 beforeEach(() => {
-  answer('GET', '/api/health', reply(sample('health-ok')));
-  answerSections();
+  answerSections(REFERENCE_F);
 });
 
-describe('A855: экран «Аудиты» на главной странице до рамы', () => {
+afterEach(() => {
+  openAt('/');
+});
+
+describe('A855: экран «Аудиты» — начальная страница приложения', () => {
   it('A855: без пропуска — вход, запросов `/api/audits` нет', async () => {
     render(<App />);
     expect(screen.getByRole('heading', { level: 1, name: 'Вход' })).toBeInTheDocument();
@@ -64,27 +67,22 @@ describe('A855: экран «Аудиты» на главной странице
     expect(listRequests()).toEqual([]);
   });
 
-  it('A855: с пропуском и пустым `current` — «Аудиты» первым, над заглушкой', async () => {
-    const address = window.location.href;
+  it('A855: с пропуском и пустым `current` — «Аудиты» в раме, список спрошен один раз, прочие страницы — нет', async () => {
     answerQueue();
     signIn();
     render(<App />);
-    await screen.findByRole('heading', { level: 1, name: SERVICE_NAME });
-    expect(screen.getAllByRole('heading')[0]?.textContent).toBe(TITLE);
-    // Заглушка — после экрана целиком: не в нём и не вокруг него.
-    const stub = screen.getByRole('main');
-    expect((await queue()).compareDocumentPosition(stub)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(within(stub).getByRole('heading', { level: 1 }).textContent).toBe(SERVICE_NAME);
-    expect(within(stub).getByRole('radiogroup', { name: words.scheme.label })).toBeInTheDocument();
-    expect(within(stub).getByRole('status')).toBeInTheDocument();
     expect(await within(await queue()).findByText(EMPTY)).toBeInTheDocument();
+    expect(pageTitle()).toBe(TITLE);
+    expect(screen.getAllByRole('heading', { name: TITLE })).toHaveLength(1);
+    expect(scrolls(within(await queue()).getByRole('table'))).toBe(true);
+    expect(screen.getByRole('main')).toContainElement(await queue());
     await tick();
     expect(listRequests()).toEqual([LIST]);
-    const menus = ['navigation', 'menu', 'menubar'].filter(
-      (role) => screen.queryAllByRole(role).length > 0,
-    );
-    expect(menus).toEqual([]);
-    expect(window.location.href).toBe(address);
+    expect(requests(REFERENCE_PATH)).toEqual([]);
+    expect(requests(CATALOG_PATH)).toEqual([]);
+    // Наборы читает отбор «Набор» самих «Аудитов» (Ч3.12г1); раздел наборов не открыт — каталога нет.
+    expect(requests(listPath())).toHaveLength(1);
+    expect(address()).toBe('/');
   });
 
   it('A855: с пропуском и `L_cur` — те же строки, что у экрана «Аудиты» (A802)', async () => {
@@ -114,51 +112,47 @@ describe('A855: экран «Аудиты» на главной странице
   });
 });
 
-describe('A1661, A1694: разделы справочника и наборов на главной странице до меню', () => {
-  it('A1661 К12, A1694 К15: без пропуска — вход, запросов справочника и наборов нет', async () => {
-    render(<App />);
-    expect(screen.getByRole('heading', { level: 1, name: 'Вход' })).toBeInTheDocument();
-    await tick();
+describe('A1661, A1694: справочник и наборы — страницы рамы', () => {
+  it('A1661 К12, A1694 К15: без пропуска по адресу страницы — вход, запросов справочника и наборов нет', async () => {
+    for (const path of ['/reference', '/sets']) {
+      openAt(path);
+      render(<App />);
+      expect(screen.getByRole('heading', { level: 1, name: 'Вход' })).toBeInTheDocument();
+      await tick();
+      expect(address()).toBe(path);
+      cleanup();
+    }
     expect(requests(REFERENCE_PATH)).toEqual([]);
     expect(requests(CATALOG_PATH)).toEqual([]);
     expect(requests(listPath())).toEqual([]);
   });
 
-  it('A1661 К12: с пропуском — раздел справочника над заглушкой; меню и смены адреса нет', async () => {
-    const address = window.location.href;
-    answerSections(REFERENCE_F);
+  it('A1661 К12, A1694 К15: с пропуском — меню из трёх страниц; пункт открывает свою, данные спрошены по одному разу', async () => {
+    const user = userEvent.setup();
     signIn();
     render(<App />);
-    const section = await screen.findByRole('region', { name: REFERENCE });
-    await within(section).findByRole('table');
-    const stub = screen.getByRole('main');
-    expect(within(stub).getByRole('heading', { level: 1 }).textContent).toBe(SERVICE_NAME);
-    expect(section.compareDocumentPosition(stub)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(stub.contains(section)).toBe(false);
-    const titles = screen.getAllByRole('heading', { level: 2 }).map((title) => title.textContent);
-    expect(titles.slice(0, 2)).toEqual([TITLE, REFERENCE]);
+    await within(await queue()).findByText(EMPTY);
+    expect(menu()).toEqual([TITLE, REFERENCE, SETS]);
+    for (const [title, path] of [
+      [REFERENCE, '/reference'],
+      [SETS, '/sets'],
+    ] as const) {
+      await user.click(screen.getByRole('link', { name: title }));
+      const section = await screen.findByRole('region', { name: title });
+      expect(scrolls(await within(section).findByRole('table'))).toBe(true);
+      expect(screen.getByRole('main')).toContainElement(section);
+      expect(screen.queryByRole('region', { name: TITLE })).toBeNull();
+      expect(pageTitle()).toBe(title);
+      expect(screen.getAllByRole('heading', { name: title })).toHaveLength(1);
+      expect(address()).toBe(path);
+    }
     expect(requests(REFERENCE_PATH)).toHaveLength(1);
-    const menus = ['navigation', 'menu', 'menubar'].filter(
-      (role) => screen.queryAllByRole(role).length > 0,
-    );
-    expect(menus).toEqual([]);
-    expect(window.location.href).toBe(address);
-  });
-
-  it('A1694 К15: с пропуском — «Аудиты», под ними «Справочник проверок», «Наборы проверок», затем заглушка', async () => {
-    answerSections(REFERENCE_F);
-    signIn();
-    render(<App />);
-    const reference = await screen.findByRole('region', { name: REFERENCE });
-    const sets = await screen.findByRole('region', { name: SETS });
-    await within(sets).findByRole('table');
-    const stub = screen.getByRole('main');
-    const titles = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent);
-    expect(titles.slice(0, 3)).toEqual([TITLE, REFERENCE, SETS]);
-    expect(reference.compareDocumentPosition(sets)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(sets.compareDocumentPosition(stub)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(stub.contains(sets)).toBe(false);
     expect(requests(CATALOG_PATH)).toHaveLength(1);
-    expect(requests(listPath())).toHaveLength(1);
+    // Первую страницу наборов читают двое: отбор «Набор» у «Аудитов» (Ч3.12г1) и раздел наборов.
+    expect(requests(listPath())).toHaveLength(2);
+    // Возврат на «Аудиты» читает наборы отбора заново: новый набор встаёт в отбор без перезагрузки.
+    await user.click(screen.getByRole('link', { name: TITLE }));
+    await within(await queue()).findByText(EMPTY);
+    expect(requests(listPath())).toHaveLength(3);
   });
 });

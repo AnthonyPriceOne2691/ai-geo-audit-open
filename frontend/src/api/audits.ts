@@ -70,8 +70,16 @@ export interface AuditList {
   queue: AuditQueue;
 }
 
-/** Запрос списка: вид, страница от 1, размер страницы от 1 до 100. */
-export interface ListQuery {
+/** Отборы списка: статусы открытого вида, режим и номер набора — любой его версии. Невыбранный —
+ *  пустой список или `null`. */
+export interface AuditFilters {
+  status: readonly AuditStatus[];
+  mode: AuditMode | null;
+  set: number | null;
+}
+
+/** Запрос списка: вид, страница от 1, размер страницы от 1 до 100 и отборы. */
+export interface ListQuery extends Partial<AuditFilters> {
   view: AuditView;
   page: number;
   limit: number;
@@ -105,7 +113,7 @@ const isBoolean: Check = (value) => typeof value === 'boolean';
 
 // Время договора — ISO 8601 в UTC до секунд, с `Z`: строка равна записи своего же момента. Так
 // отпадают и даты, которых нет в календаре (30 февраля), и доли секунды, и лишние знаки.
-const isMoment: Check = (value) => {
+export const isMoment = (value: unknown): value is string => {
   const time = Date.parse(String(value));
   return !Number.isNaN(time) && `${new Date(time).toISOString().slice(0, 19)}Z` === value;
 };
@@ -156,9 +164,13 @@ const isList = shape({
 /** Ответ `GET /api/audits` по договору — или нет (A800). */
 export const isAuditList = (body: unknown): body is AuditList => isList(body);
 
-/** Путь запроса из разобранных значений: строку собирает `URLSearchParams`. */
-export function listPath({ view, page, limit }: ListQuery): string {
+/** Путь запроса из разобранных значений: строку собирает `URLSearchParams`. Невыбранный отбор
+ *  параметра не даёт: пустой сервер отвергает. */
+export function listPath({ view, page, limit, status, mode, set }: ListQuery): string {
   const query = new URLSearchParams({ view, page: String(page), limit: String(limit) });
+  for (const code of status ?? []) query.append('status', code);
+  if (mode) query.append('mode', mode);
+  if (set) query.append('set', String(set));
   return `/api/audits?${query.toString()}`;
 }
 

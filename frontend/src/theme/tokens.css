@@ -72,6 +72,8 @@
      этого, лишнее — «…» (A810). */
   --audit-tier-label-size: 11px;
   --audit-site-width: 260px;
+  /* Экран «Аудиты»: ширина списков «Режим» и «Набор» в ряду отборов (A1907). */
+  --audit-choice-width: 240px;
 }
 
 :root[data-mantine-color-scheme='light'] {

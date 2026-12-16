@@ -23,6 +23,7 @@ from typing import Any
 
 import deploy_records as rec
 import envguard
+import iptables_model
 import params_sample
 import pytest
 import yaml
@@ -50,6 +51,8 @@ def base_images() -> dict[str, str]:
 
 #: Сброс compose `!reset` в разборе файла: при слиянии файлов значение снимается (пробы Г и Д).
 RESET = "<!reset>"
+#: Метка вместо ключа PageSpeed в файле владельца.
+SPEED_LABEL = "speed-label-from-owner"
 
 
 class ComposeLoader(yaml.SafeLoader):
@@ -196,9 +199,11 @@ def stack_wait(copies: int) -> float:
     return float(copies * stop + start + interval)
 
 
-#: Подъём всего стека — с пределом по копиям набора фикстуры; ответ подставки — при любом пределе.
+#: Подъём стека — с пределом по копиям набора фикстуры, сервисы — списком без `browser`: его
+#: поднимает путь сброса с ключом (К9); ответ подставки — при любом пределе.
+STACK_NAMES = ("api", "db", "migrate", "redis", "web", "worker")
 UP_STACK = ("up", "-d", "--no-build", "--wait", "--wait-timeout")
-UP_STACK += (f"{stack_wait(params_sample.ONE.parallel_default):g}",)
+UP_STACK += (f"{stack_wait(params_sample.ONE.parallel_default):g}", *STACK_NAMES)
 #: Канарейка (6в-4, A190): `curl -q -K -`, настройки — в stdin; `-q` первым доводом (проба П4б).
 #: Ответ по ключу «curl» — код `curl` и вывод: тело ответа, перевод строки и код ответа
 #: (`write-out`, проба П4 2026-12-08). По умолчанию Telegram принял сообщение.
@@ -232,7 +237,7 @@ def without_images(argv: tuple[str, ...], env: dict[str, str] | None) -> bool:
     без подстановок."""
     ours = argv[:4] == ("docker", "compose", "--project-name", "ai-geo-audit")
     given = env or {}
-    has = bool(given.get("BACKEND_IMAGE")) and bool(given.get("WEB_IMAGE"))
+    has = all(given.get(name) for name in ("BACKEND_IMAGE", "WEB_IMAGE", "BROWSER_IMAGE"))
     return ours and "--no-interpolate" not in argv and not has
 
 
@@ -256,8 +261,9 @@ def answer_key(argv: tuple[str, ...]) -> str | None:
         return "compose start db"
     if ours and argv[-8:] == UP_BASE:
         return "compose up db redis"
-    if ours and argv[-6:-1] == UP_STACK[:-1] and argv[-1].isdigit():
-        return "compose up"
+    names = len(STACK_NAMES)
+    if ours and argv[-names - 6 : -names - 1] == UP_STACK[:5] and argv[-names - 1].isdigit():
+        return "compose up" if argv[-names:] == STACK_NAMES else None
     if ours and "run" in argv and "ai_geo_audit.ops.config_check" not in argv:
         # Разовый старт 6в-1 и разовый migrate кончаются одним словом: различие — по составу.
         return "run migrate" if argv[-5:] == RUN_MIGRATE else None
@@ -314,6 +320,10 @@ def journal_answer(journal: list[dict[str, object]], argv: tuple[str, ...]) -> t
     ]
     lines = [str(e[rec.RAW]) if rec.RAW in e else json.dumps(e, ensure_ascii=False) for e in found]
     return 0, "".join(line + "\n" for line in lines)
+
+
+#: Команды правил хоста и юнитов (Ч4.1в).
+HOST_COMMANDS = {("iptables-save",), ("iptables-restore",), ("systemctl",)}
 
 
 class FakeRunner:
@@ -385,6 +395,8 @@ class FakeRunner:
         #: Журнал машины — записи journald по порядку (`rec.journal_entry`, `rec.dropped_entry`);
         #: `journalctl` отвечает из того состояния, в котором его зовут (L314, L344).
         self.journal: list[dict[str, object]] = []
+        #: Правила хоста и юниты systemd (Ч4.1в): модель таблицы `filter`; стены ещё нет.
+        self.host = iptables_model.Host()
         self.become(lines)
 
     def become(self, lines: list[str]) -> None:
@@ -407,6 +419,8 @@ class FakeRunner:
             return tool.Result(1, "", rec.NO_IMAGES)
         if argv[:1] == ("journalctl",):
             return tool.Result(*journal_answer(self.journal, argv), "")
+        if argv[:1] in HOST_COMMANDS:
+            return self.on_host(argv, stdin)
         if argv[:1] == ("git",):
             key = (
                 GIT_READS.get(argv[4:])
@@ -449,6 +463,21 @@ class FakeRunner:
         if answer_key(argv) == "pg_restore":
             return self.read_whole(stdin)
         return self.machine(argv)
+
+    def on_host(self, argv: tuple[str, ...], stdin: Any) -> Any:
+        """Правила хоста и юниты (Ч4.1в): чтение и набор — только таблицей `filter`, без очистки
+        чужого (`--noflush`); ответ по ключу сильнее модели."""
+        if answer := self.answers.get(argv[0]):
+            return tool.Result(*answer, "")
+        if argv == ("iptables-save", "-t", "filter"):
+            return tool.Result(0, self.host.save(), "")
+        if argv == ("iptables-restore", "--noflush", "--wait", "10"):
+            code, err = self.host.restore(stdin.decode())
+            return tool.Result(code, "", err)
+        if argv[0] == "systemctl":
+            code, out = self.host.systemctl(argv)
+            return tool.Result(code, out, "")
+        raise AssertionError("команда хоста без записи: " + " ".join(argv))
 
     def ours_env(self, ids: tuple[str, ...]) -> Any:
         """Окружение, Id образа и исход наших контейнеров (`verify`) — по Id из `envs`."""
@@ -602,10 +631,14 @@ def server_values(**over: str) -> dict[str, str]:
         "WEB_PORT": "18100",
         "FRONT_SUBNET": "198.51.100.0/28",
         "WEB_ADDRESS": "198.51.100.2",
+        "WORKER_SUBNET": iptables_model.SUBNET,
         "NEIGHBOR_HEALTH_URLS": URLS,
         **params_sample.ONE.env(),
+        "REPORT_STOPLIST_HOST_FILE": "/etc/ai-geo-audit/stoplist.txt",
+        "PAGESPEED_API_KEY": SPEED_LABEL,
         "BACKEND_IMAGE": "",
         "WEB_IMAGE": "",
+        "BROWSER_IMAGE": "",
     } | over
 
 
@@ -650,14 +683,27 @@ class FakeSpace:
 
 
 def tree_roles(ctx: Any) -> None:
-    """Скрипт ролей в дереве клона — его `up` даёт на вход `psql -f -` (проба 9 6в-2а)."""
+    """Скрипт ролей в дереве клона — его `up` даёт на вход `psql -f -` (проба 9 6в-2а); каталог
+    службы браузера клона — туда `up` кладёт профиль seccomp из образа (К9)."""
     (ctx.paths.service / ROLES_SQL).parent.mkdir(parents=True)
     (ctx.paths.service / ROLES_SQL).write_bytes((ROOT / ROLES_SQL).read_bytes())
+    tool.browser_up.seccomp_path(ctx.paths).parent.mkdir(parents=True, exist_ok=True)
+
+
+def wall_up(ctx: Any) -> None:
+    """Шаг правил хоста пройден (Ч4.1в): стена стоит, запись подсети — в своём каталоге `etc`."""
+    ctx.runner.host.stand()
+    ctx.paths.etc.mkdir(parents=True, exist_ok=True)
+    state = {"resolvers": [], "subnet": iptables_model.SUBNET}
+    (ctx.paths.etc / "wall.json").write_text(json.dumps(state), encoding="utf-8")
 
 
 def make_ctx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     """Контекст скрипта: корни — во временном каталоге, исполнитель, проба и свободное место —
-    подставные; настоящий запуск процессов запрещён (L38)."""
+    подставные; настоящий запуск процессов запрещён (L38). Исполнитель знает и службу браузера
+    (`browser_fakes`: сброс и профили выката), том `render-state` — во временном каталоге."""
+    # Модуль браузера стоит на `FakeRunner` этого модуля: импорт — при вызове, без круга.
+    from browser_fakes import DeployRunner, browser_server
 
     def no_process(*_args, **_kwargs):
         raise AssertionError("настоящий процесс в тесте ядра скрипта выката")
@@ -667,12 +713,13 @@ def make_ctx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     paths = tool.Paths(srv / "ai-geo-audit", srv / "ai-geo-audit-backups", etc / "ai-geo-audit")
     paths.service.mkdir(parents=True)
     shutil.copy(ROOT / ".env.example", paths.sample)  # образец клона: блок «сервер» читает и check
-    runner = FakeRunner(rec.server_machine() + rec.ours())
+    runner = DeployRunner(rec.server_machine() + rec.ours())
     ctx = tool.Context(paths, runner, FakeProbe(), io.StringIO(), os.getuid())
     ctx.space = FakeSpace()
     ctx.journal = lambda: True  # сокет journald есть (проба Д 6в-3)
     ctx.storage = lambda: True  # хранилище journald постоянное (проба П3 6в-4)
     runner.on_up = lambda: stack_up(ctx)
+    browser_server(ctx, monkeypatch, tmp_path / "render-state")
     return ctx
 
 
@@ -681,7 +728,7 @@ def check_like(ctx, after: list[str] | None = None) -> tool.Comparison:
     проектов (контейнеры и коды их адресов) до и после; между снимками машина может перейти в
     состояние `after`."""
     with tool.session(ctx, "check") as rep:
-        env = tool.server_env(ctx, may_be_empty=frozenset({"BACKEND_IMAGE", "WEB_IMAGE"}))
+        env = tool.server_env(ctx, may_be_empty=frozenset(tool.IMAGES))
         urls = env.values["NEIGHBOR_HEALTH_URLS"]
         before = tool.neighbor_snapshot(ctx, urls)
         if after is not None:
@@ -702,6 +749,7 @@ SUPERUSER = "e5" * 24
 VERIFY_IMAGES = {
     "BACKEND_IMAGE": "ghcr.io/example-owner/ai-geo-audit-backend@sha256:" + "bb" * 32,
     "WEB_IMAGE": "ghcr.io/example-owner/ai-geo-audit-web@sha256:" + "cc" * 32,
+    "BROWSER_IMAGE": "ghcr.io/example-owner/ai-geo-audit-browser@sha256:" + "dd" * 32,
 }
 
 
@@ -742,13 +790,20 @@ def with_copies(services: dict[str, Any], copies: int | None) -> dict[str, Any]:
     return services
 
 
+#: Значение переменной без значения в файле compose — в контейнере: его дал процесс compose (ключ
+#: поколения browser, К8).
+PROCESS_VALUE = "c3" * 32
+
+
 def values_config(values: dict[str, str], copies: int | None = None) -> str:
     """Ответ `config --format json` с подстановками: окружение — карта, `$` в значениях удвоен
     (проба Г 2026-12-04T08:28Z, compose 5.7.1); `copies` — наложение копий worker."""
     services = {}
     for name, item in stack_files().items():
         env = {k: substituted(str(v), values) for k, v in item["environment"].items()}
-        doubled = {k: v.replace("$", "$$") for k, v in env.items()}
+        doubled: dict[str, str | None] = {k: v.replace("$", "$$") for k, v in env.items()}
+        # Без значения в файле — из окружения процесса compose: у `config` его нет (вывод).
+        doubled |= {k: None for k, v in item["environment"].items() if v is None}
         image = substituted(item["image"], values)
         services[name] = item | {"image": image, "environment": doubled}
     services = with_copies(services, copies)
@@ -772,7 +827,9 @@ def ours_line(name: str, values: dict[str, str], *, exit_code: int = 0, **env: s
     по ссылке конфига; `env` — переменные контейнера не как в конфиге."""
     service = name.removeprefix("ai-geo-audit-").rsplit("-", 1)[0]
     item = stack_files()[service]
-    have = {k: substituted(str(v), values) for k, v in item["environment"].items()} | env
+    have = {k: substituted(str(v), values) for k, v in item["environment"].items()}
+    have |= {k: PROCESS_VALUE for k, v in item["environment"].items() if v is None}
+    have |= env
     status = "exited" if service == "migrate" else "running"
     image = "sha256:" + rec.cid(substituted(item["image"], values))
     rows = [*IMAGE_ENV, *(f"{k}={v}" for k, v in have.items())]
@@ -822,7 +879,7 @@ def raised(ctx: Any, values: dict[str, str], read: dict[str, str] | None = None)
     loop = {WEB_TARGET: [{"HostIp": "127.0.0.1", "HostPort": port}]}
     copies = [
         (service, number)
-        for service in ("api", "web", "db", "redis", "migrate", "worker")
+        for service in ("api", "web", "db", "redis", "migrate", "worker", "browser")
         for number in range(1, (workers if service == "worker" else 1) + 1)
     ]
     for service, number in copies:

@@ -4,7 +4,7 @@
 import { focusManager, type QueryClient, useQueryClient } from '@tanstack/react-query';
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, onTestFinished } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { App } from '../App';
 import { SERVICE_NAME } from '../brand';
@@ -18,7 +18,8 @@ import { KEY, ME_A, ME_PATH, refusedFor, S, S2, signIn } from '../test/session';
 const HEALTH = '/api/health';
 const HEALTHY = reply(sample('health-ok'));
 const BAD_GATEWAY = sample('proxy-bad-gateway');
-const ENDED = 'Сеанс закончился — войдите снова';
+// Причина «ended» — словами спеки Ч1.10б (A1601, A1605): «Вход», а не «Сеанс», как у примеров Ч1.10а.
+const ENDED = 'Вход закончился — войдите снова';
 const RETRY = 'Повторить';
 // Строк спеки у них нет: заголовок входа и ожидание «кто я» — литералы слов экрана; слова клиента
 // и блока связи — литералы подписанной спеки клиента (F26, F29, F31).
@@ -29,14 +30,14 @@ const NOT_SERVICE =
   'Ответил не сервис: вместо данных пришло другое — проверьте, что адрес /api ведёт к сервису';
 const SERVER_OK = 'Сервер отвечает';
 
-// Область состояния — внутри главной области страницы: разделы над заглушкой со своими областями
-// состояния (справочник) — вне её.
+// Область состояния — внутри главной области страницы.
 const status = (): string | null =>
   within(screen.getByRole('main')).getByRole('status').textContent;
 const retry = (): HTMLElement => screen.getByRole('button', { name: RETRY });
 const login = (): HTMLElement | null => screen.queryByRole('heading', { level: 1, name: TITLE });
-const app = (): Promise<HTMLElement> =>
-  screen.findByRole('heading', { level: 1, name: SERVICE_NAME });
+/** Приложение на экране — имя сервиса: у заглушки — заголовок, у рамы Ч1.11 — шапка. На входе,
+ *  проверке входа и смене пароля его нет. */
+const app = (): Promise<HTMLElement> => screen.findByText(SERVICE_NAME);
 const token = (seen: Seen): string | null => seen.headers.get('x-access-token');
 const tick = (ms = 30): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 const hang = (): Promise<Response> => new Promise<Response>(() => undefined);
@@ -94,7 +95,7 @@ function otherTab(newValue: string | null): void {
   window.dispatchEvent(new StorageEvent('storage', init));
 }
 
-// Тест, что рисует заглушку, называет ответ здоровья, а `App` со входом — и разделов рамки (F30).
+// Тест, что рисует заглушку, называет ответ здоровья, а `App` со входом — и страниц рамы (F30).
 beforeEach(() => {
   answer('GET', HEALTH, HEALTHY);
   answerSections();
@@ -128,12 +129,41 @@ describe('A696–A698: старт с пропуском и без него', () 
     expect(requests()).toHaveLength(0);
   });
 
-  it('A698: старт с S, «кто я» — 403 signed-out: вход с причиной «Сеанс закончился — войдите снова», ключ снят', async () => {
+  it('A698: старт с S, «кто я» — 403 signed-out: вход с причиной «Вход закончился — войдите снова», ключ снят', async () => {
     signIn(reply(sample('signed-out')));
     render(<App />);
     await waitFor(() => expect(status()).toBe(ENDED));
     expect(login()).toBeInTheDocument();
     expect(localStorage.getItem(KEY)).toBeNull();
+  });
+});
+
+describe('сверх спеки: «кто я» занято — повтор не раньше срока ответа', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('503 busy, Retry-After 60: до срока «Повторить» не нажимается и запроса нет; после — ровно один запрос, и приложение на экране', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    signIn(reply(sample('busy')));
+    render(<App />);
+    await waitFor(() => expect(status()).toBe('Сервис занят — повторите через минуту'));
+    await waitFor(() => expect(retry()).not.toHaveAttribute('data-loading'));
+    answer('GET', ME_PATH, json(200, ME_A));
+    expect(retry()).toBeDisabled();
+    act(() => retry().click());
+    await act(() => vi.advanceTimersByTimeAsync(58_000));
+    expect(retry()).toBeDisabled();
+    expect(requests(ME_PATH)).toHaveLength(1);
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(retry()).toBeEnabled();
+    await user.click(retry());
+    await app();
+    expect(requests(ME_PATH)).toHaveLength(2);
   });
 });
 
@@ -203,7 +233,7 @@ describe('A700, A701: потеря пропуска — кэш пуст', () => 
     await waitFor(() => expect(status()).toBe(ENDED));
     expect(requests(HEALTH).map(token)).toEqual(['t1']);
     expect(withData(client())).toEqual([]);
-    expect(screen.queryByRole('heading', { name: SERVICE_NAME })).toBeNull();
+    expect(screen.queryByText(SERVICE_NAME)).toBeNull();
     expect(localStorage.getItem(KEY)).toBeNull();
   });
 
@@ -224,7 +254,7 @@ describe('A700, A701: потеря пропуска — кэш пуст', () => 
     expect(requests(ME_PATH).map(token)).toEqual(['t1', 't2']);
   });
 
-  it('A701: в другой вкладке 403 снял ключ — вход с причиной «Сеанс закончился — войдите снова», кэш пуст', async () => {
+  it('A701: в другой вкладке 403 снял ключ — вход с причиной «Вход закончился — войдите снова», кэш пуст', async () => {
     const client = signedInApp();
     await app();
     act(() => otherTab(null));
@@ -288,7 +318,7 @@ describe('сверх спеки: полная очистка хранилища 
     window.dispatchEvent(new StorageEvent('storage', { key: null, storageArea: localStorage }));
   };
 
-  it('сверх спеки: вошёл, другая вкладка очистила хранилище (key: null) — вход с причиной «Сеанс закончился — войдите снова», кэш пуст', async () => {
+  it('сверх спеки: вошёл, другая вкладка очистила хранилище (key: null) — вход с причиной «Вход закончился — войдите снова», кэш пуст', async () => {
     const client = signedInApp();
     await app();
     act(() => otherTabCleared());
@@ -307,8 +337,7 @@ describe('сверх спеки: полная очистка хранилища 
 
 describe('A702: возврат во вкладку', () => {
   it('A702: вошёл; уход из вкладки и возврат — «кто я» перечитан одним запросом, здоровье не перезапрошено', async () => {
-    signIn();
-    render(<App />);
+    signedInApp();
     await waitFor(() => expect(status()).toBe(SERVER_OK));
     act(() => focusManager.setFocused(false));
     act(() => focusManager.setFocused(true));

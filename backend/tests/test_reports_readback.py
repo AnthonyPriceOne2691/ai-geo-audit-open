@@ -6,16 +6,22 @@
 
 from __future__ import annotations
 
+import io
+import random
 import re
+import struct
+import zipfile
+import zlib
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from urllib.parse import quote
 
 import pytest
 import reports_sample as sample
-from hang_guard import no_hang, watch_of
+from hang_guard import body_watched, no_hang, watch_of
 
 from ai_geo_audit.reports.data import ReportData
+from ai_geo_audit.reports.numbers import verify
 from ai_geo_audit.reports.readback import inspect
 from ai_geo_audit.reports.stoplist import parse
 from ai_geo_audit.reports.xls import build
@@ -237,3 +243,97 @@ def test_planted_in_part_name_not_printed() -> None:
     body = sample.rewritten(build(sample.full()), f"xl/{PLANTED}.xml", lambda _: b"<x/>")
     verdict = inspect(body, parse(sample.STOPLIST))
     assert (verdict.ok, verdict.reason) == (False, f"{FOUND} — имя части архива")
+
+
+#: Разметка, которой писатель не пишет: по спеке XML она в части законна, а суд текста её не видит.
+FOREIGN = {
+    "комментарий": f"<!-- {PLANTED} -->",
+    "инструкция обработки": f"<?x {PLANTED}?>",
+    "комментарий без записи": "<!-- ! -->",
+}
+
+
+@pytest.mark.parametrize("markup", FOREIGN)
+@pytest.mark.parametrize("name", [SHEET, "docProps/app.xml", "[Content_Types].xml"])
+def test_foreign_markup_in_any_part_not_released(name: str, markup: str) -> None:
+    body = _rewritten(name, lambda part: part + FOREIGN[markup].encode())
+    verdict = inspect(body, parse(sample.STOPLIST))
+    assert (verdict.ok, verdict.reason) == (False, "файл не читается")
+
+
+TYPES = "[Content_Types].xml"
+MACROS = (
+    '<Override PartName="/xl/vbaProject.bin" ContentType="application/vnd.ms-office.vbaProject"/>'
+)
+
+
+def _declared(override: str) -> Callable[[bytes], bytes]:
+    return lambda part: part.replace(b"</Types>", override.encode() + b"</Types>")
+
+
+def _with_part(name: str, override: str = "") -> bytes:
+    """Книга с лишней частью `name`; `override` — её объявление в типах частей."""
+    body: bytes = sample.rewritten(_rewritten(TYPES, _declared(override)), name, lambda _: b"<x/>")
+    return body
+
+
+def _twice() -> bytes:
+    """Книга, где лист записан в архив дважды: читатели вправе взять разные записи."""
+    buffer = io.BytesIO(build(sample.full()))
+    with zipfile.ZipFile(buffer, "a") as book, pytest.warns(UserWarning, match="Duplicate name"):
+        book.writestr(SHEET, book.read(SHEET))
+    return buffer.getvalue()
+
+
+PARTS: dict[str, Callable[[], bytes]] = {
+    "часть не объявлена": lambda: _with_part("xl/externalLinks/externalLink1.xml"),
+    "связи листа": lambda: _with_part("xl/worksheets/_rels/sheet2.xml.rels"),
+    "объявлена частью чужого вида": lambda: _with_part("xl/vbaProject.bin", MACROS),
+    "объявлена, а части нет": lambda: _rewritten(
+        TYPES, _declared(MACROS.replace("vnd.ms-office.vbaProject", "xml"))
+    ),
+    "имя части дважды": _twice,
+}
+
+
+@pytest.mark.parametrize("case", PARTS)
+def test_parts_off_the_declared_list_not_released(case: str) -> None:
+    verdict = inspect(PARTS[case](), parse(sample.STOPLIST))
+    assert (verdict.ok, verdict.reason) == (False, "файл не читается")
+
+
+def test_broken_compression_of_a_part_not_released() -> None:
+    """Первый байт сжатых данных листа испорчен: вида блока `11` в deflate нет, и отказ приходит от
+    `zlib`, а не от разбора архива."""
+    body = bytearray(build(sample.full()))
+    with zipfile.ZipFile(io.BytesIO(body)) as book:
+        at = book.getinfo(SHEET).header_offset
+    name, extra = struct.unpack("<HH", body[at + 26 : at + 30])
+    body[at + 30 + name + extra] = 0xFF
+    with zipfile.ZipFile(io.BytesIO(body)) as book, pytest.raises(zlib.error):
+        book.read(SHEET)
+    verdict = inspect(bytes(body), parse(sample.STOPLIST))
+    assert (verdict.ok, verdict.reason) == (False, "файл не читается")
+
+
+@pytest.mark.parametrize("check", ["inspect", "verify"])
+@body_watched
+def test_a_large_sheet_is_read_by_chunks_and_each_is_asked_about(check: str) -> None:
+    """Сверх примеров: `before_read` зовётся перед каждым куском архива — и внутри одного листа:
+    не реже раза на 64 КиБ файла."""
+    draw = random.Random(7)
+
+    def asked(count: int) -> tuple[int, int]:
+        data, calls = sample.full(), []
+        [row, *_] = data.pages
+        rows = [replace(row, path=f"/{draw.randbytes(1000).hex()}") for _ in range(count)]
+        body = build(replace(data, pages=iter(rows)))
+        if check == "inspect":
+            inspect(body, parse(sample.STOPLIST), before_read=lambda: calls.append(None))
+        else:
+            verify(body, data, before_read=lambda: calls.append(None))
+        return len(body), len(calls)
+
+    (small, few), (large, many) = asked(1), asked(1500)
+    assert large - small > 1 << 20
+    assert many - few >= (large - small) >> 16

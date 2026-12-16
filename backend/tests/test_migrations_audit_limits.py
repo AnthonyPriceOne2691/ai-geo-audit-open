@@ -13,7 +13,7 @@ from typing import Any
 import asyncpg
 import dbtools
 from params_sample import ONE, Sample
-from test_audits_models import AUDIT, BASE, insert_rows
+from test_audits_models import AUDIT, BASE, LIFE, insert_rows
 
 #: Ревизия ограничений аудита и ревизия до неё — литералами: следующая ревизия их не сдвигает.
 LIMITS, BEFORE_LIMITS = "0011", "0010"
@@ -28,8 +28,13 @@ DEFAULTS = (
 )
 ROWS = "SELECT * FROM audits ORDER BY id"
 #: Колонки аудита ревизий после ограничений — у прежних строк NULL: прогноз срока (Ч3.7) и
-#: пауза (Ч3.5а).
-LATER = dict.fromkeys(("forecast_seconds", "pause_reason", "paused_by", "paused_role"))
+#: пауза (Ч3.5а), стратегии скорости (Ч4.8б); у колонок жизни аудита (Ч3.4) счёт — 0, пометки нет.
+LATER = (
+    dict.fromkeys(
+        ("forecast_seconds", "pause_reason", "paused_by", "paused_role", "speed_strategies")
+    )
+    | LIFE
+)
 #: Как Postgres печатает общие ограничения ревизии.
 PAGE_LIMIT = "CHECK ((page_limit >= 1))"
 PAGES = "CHECK ((cardinality(priority_pages) >= 1))"
@@ -123,7 +128,7 @@ async def test_a911_a_fresh_base_has_the_value_free_limits() -> None:
 async def test_a912_the_stand_base_comes_to_the_fresh_schema_and_keeps_its_rows() -> None:
     """A912: прежние ограничения числами набора, умолчание лимита, два аудита;
     `upgrade head` — прежних ограничений нет, общие стоят, умолчания нет: каталог тот же, что у
-    новой базы; строки аудитов те же, значение за значением, а колонки поздних ревизий — NULL."""
+    новой базы; строки аудитов те же, значение за значением, а колонки поздних ревизий — пустые."""
     try:
         expected = await fresh()
         before = await stand_rows()

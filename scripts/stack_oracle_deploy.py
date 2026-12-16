@@ -143,7 +143,7 @@ DEPLOY_STEPS: list[tuple[str, str, Callable[[Run], str], bool]] = [
     ("A186 A189", "скрипт выката: снимок соседа и разбор конфига", step_deploy_on_stack, False),
     ("A185 A183", "живой deploy.py check: столкновение и чистые значения", step_live_check, False),
     (
-        "A401 A188 A194 A190 A213",
+        "A401 A188 A194 A190 A213 A199 A200 A201 A202 A203 A204 A205 A206 A207 A208 A210",
         "живой подъём: четыре up и семь verify",
         step_live_up_on_core,
         False,

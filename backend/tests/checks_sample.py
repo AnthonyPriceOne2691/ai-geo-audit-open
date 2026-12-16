@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Collection, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
@@ -17,7 +17,7 @@ from reference_sample import SAMPLE_V2, row
 
 from ai_geo_audit.checks.grade import Bound, grade
 from ai_geo_audit.checks.rows import CheckRow, Threshold
-from ai_geo_audit.checks.rules import Judge, Level, Rule
+from ai_geo_audit.checks.rules import Judge, Level, PageSet, Rule
 from ai_geo_audit.checks.verdict import Basis, Finding, Status
 from ai_geo_audit.reference.models import Coverage, Importance, Method, Scope, Unit
 
@@ -147,13 +147,16 @@ def _bots(facts: Facts, _: Limits) -> Finding:
 @dataclass(frozen=True, slots=True)
 class StubSupplier:
     """Поставщик П: страницы области потоком — пары «страница — факты или None», исключение в
-    потоке бросается на своём месте; факты сайта; приоритетные страницы."""
+    потоке бросается на своём месте; факты сайта; приоритетные страницы. `asked` — наборы страниц,
+    которые у него просили, по порядку (A1155)."""
 
     stream: Sequence[tuple[str, Facts | None] | Exception] = ()
     site_facts: Facts | None = None
     priority_pages: tuple[str, ...] = ()
+    asked: list[PageSet] = field(default_factory=list)
 
-    def pages(self, row: CheckRow) -> Iterator[tuple[str, Facts | None]]:
+    def pages(self, row: CheckRow, pages: PageSet) -> Iterator[tuple[str, Facts | None]]:
+        self.asked.append(pages)
         for item in self.stream:
             if isinstance(item, Exception):
                 raise item

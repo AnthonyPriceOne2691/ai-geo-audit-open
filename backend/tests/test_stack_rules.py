@@ -16,6 +16,7 @@ from typing import Any
 
 import params_sample
 import pytest
+from browser_sample import SOCKET, STATE, TMPFS, browser, mount
 from pydantic import Field, SecretStr
 from test_config_audit import FORECAST
 
@@ -52,7 +53,10 @@ WORKER_KEYS = (
     "AUDIT_SCORE_WEIGHTS",
     "AUDIT_SCORE_MIDDLE_SHARE",
     *FORECAST,
+    "AUDIT_PROFILE_HOSTS",
 )
+#: Необязательный секрет worker: старт его не требует (A1062).
+SPEED_KEY = "PAGESPEED_API_KEY"
 
 
 HEALTH = {"interval": "5s", "timeout": "3s", "retries": 12, "start_period": "10s"}
@@ -103,8 +107,13 @@ CODES = (
     "db-roles",
     "redis-auth",
     "db-connections",
+    "browser-isolation",
+    "render-volumes",
+    "browser-limits",
 )
 TRUSTED = "API_TRUSTED_PROXIES"
+#: Сеть без адреса машины у моста (Ч4.1в).
+NO_HOST = {"com.docker.network.bridge.inhibit_ipv4": "true"}
 
 Found = set[tuple[str, str | None, str | None]]
 
@@ -116,22 +125,37 @@ def hardened(name: str, *nets: str) -> dict[str, Any]:
 
 
 def valid() -> dict[str, Any]:
-    """Верный стек: db, redis, migrate, api, web и worker Ч3.2б; секреты — только
-    `${VAR:?причина}`; права урезаны, сети — data, front и edge (A86, A87)."""
+    """Верный стек: db, redis, migrate, api, web, worker Ч3.2б и browser Ч4.7а; секреты — только
+    `${VAR:?причина}`; права урезаны, сети — data, front, edge и out: worker — в data и out (A86,
+    A87, A530). У browser сетей нет; том сокета — у неё и у worker (у worker — только для чтения),
+    том `render-state` — только у worker; тома верхнего уровня — с томом сокета на tmpfs с размером
+    (A1430)."""
     stack = plain()
     nets = {"db": ("data",), "redis": ("data",), "migrate": ("data",), "api": ("data", "front")}
     for name, service in stack["services"].items():
         service.update(hardened(name, *nets[name]))
     stack["services"]["web"] = copy.deepcopy(WEB)
     stack["services"]["worker"] = copy.deepcopy(WORKER)
+    stack["services"]["worker"]["volumes"] = [mount(SOCKET, read_only=True), mount(STATE)]
+    stack["services"]["browser"] = browser()
+    stack["volumes"] = {
+        "db-data": {"name": "ai-geo-audit_db-data"},
+        SOCKET: {"name": "ai-geo-audit_render-socket", "driver_opts": dict(TMPFS)},
+        STATE: {"name": "ai-geo-audit_render-state"},
+    }
     stack["networks"] = {
-        "data": {"internal": True, "name": "ai-geo-audit_data"},
+        "data": {"internal": True, "driver_opts": NO_HOST, "name": "ai-geo-audit_data"},
         "front": {
             "internal": True,
             "ipam": {"config": [{"subnet": "${FRONT_SUBNET:?подсеть front}"}]},
             "name": "ai-geo-audit_front",
         },
         "edge": {"name": "ai-geo-audit_edge"},
+        "out": {
+            "enable_ipv6": False,
+            "ipam": {"config": [{"subnet": "${WORKER_SUBNET:?подсеть worker}"}]},
+            "name": "ai-geo-audit_out",
+        },
     }
     return stack
 
@@ -256,7 +280,8 @@ PORT = [{"host_ip": "127.0.0.1", "published": "8080", "target": 80}]
 #: Воркер (Ч3.2б) в форме вывода compose 5.7.1 (проба 2 среза 1): копий — умолчание одновременных
 #: набора фикстуры (наложение копий выката), срок остановки —
 #: ровно порог `stop-grace` (предел шага 60 с и закрытие пулов 10 с), адреса — свои.
-#: Ключи одновременных и паузы экономного режима — пустой подстановкой, как в compose.
+#: Ключи одновременных и паузы экономного режима — пустой подстановкой, как в compose; так же —
+#: необязательный секрет, ключ замера скорости (A1062).
 WORKER = {
     "image": BACKEND,
     "command": ["python", "-m", "ai_geo_audit.worker"],
@@ -275,11 +300,11 @@ WORKER = {
         "DATABASE_URL": "${WORKER_DATABASE_URL:?адрес базы}",
         "REDIS_URL": "${WORKER_REDIS_URL:?адрес очереди}",
         "KEYS_MASTER_KEY_FILE": "/run/secrets/master_key",
-        **keys(*WORKER_KEYS, params_sample.PAUSE, params_sample.HREFS),
+        **keys(*WORKER_KEYS, params_sample.PAUSE, params_sample.HREFS, SPEED_KEY),
     },
     "secrets": [{"source": "master_key", "target": "/run/secrets/master_key"}],
     "healthcheck": {"test": ["CMD", "python", "-m", "ai_geo_audit.worker.health"]},
-    **hardened("worker", "data"),
+    **hardened("worker", "data", "out"),
 }
 PG_NO_HOST = {"test": ["CMD-SHELL", "pg_isready -U a"]}
 PG_SOCKET = {"test": "pg_isready -h /var/run/postgresql"}
@@ -527,17 +552,18 @@ def test_a72_violation_names_code_service_variable_without_value(
 def test_a73_a87_a88_rule_codes_are_a71_a72_a87_and_stop_grace_in_order() -> None:
     """A73, A87, A88 и A179, вторая строка: перечень кодов модуля поимённо и по порядку —
     шестнадцать кодов A71 и A72, семь кодов A87, `stop-grace` из A88, затем `db-roles` и
-    `redis-auth` «Учёток хранилищ» и `db-connections` Ч3.2б; всего 27."""
+    `redis-auth` «Учёток хранилищ», `db-connections` Ч3.2б и `browser-isolation`,
+    `render-volumes`, `browser-limits` Ч4.7а; всего 30."""
     assert sr.RULES == CODES
 
 
 def test_a73_a87_summary_names_services_and_rules(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A73, A87: верный стек — код 0, «сервисов 6, правил 27», нарушений 0."""
+    """A73, A87: верный стек — код 0, «сервисов 7, правил 30», нарушений 0."""
     code, out = run(monkeypatch, capsys, json.dumps(valid()))
     assert code == 0
-    assert out.strip() == "итог: сервисов 6, правил 27, нарушений 0"
+    assert out.strip() == "итог: сервисов 7, правил 30, нарушений 0"
 
 
 def test_a73_web_waits_for_api_by_health_or_the_order_is_red(
@@ -807,7 +833,7 @@ def test_a88_stop_grace_line_names_the_term_and_the_need(
     assert out.splitlines() == [
         "stop-grace: сервис api — stop_grace_period 29 с, нужно не меньше 30 с",
         "stop-grace: сервис db — stop_grace_period нет — у докера 10 с, нужно не меньше 60 с",
-        "итог: сервисов 6, правил 27, нарушений 2",
+        "итог: сервисов 7, правил 30, нарушений 2",
     ]
 
 
@@ -858,7 +884,7 @@ WORKER_SPOILS = [
         put(svc("worker"), "networks", {"default": None}),
         "segments",
         None,
-        "обычная сеть: выход наружу — только у web",
+        "обычные сети: default; положено: out",
     ),
     (
         "6-port",

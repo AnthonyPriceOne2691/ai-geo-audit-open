@@ -46,7 +46,8 @@ class JournalAction(StrEnum):
     """Действие записи журнала: в базе — значение, слова для людей — у `access.journal`.
     Вход и неудачный вход пишет Ч1.8б; выход — Ч1.9а, смену пароля и неудачную смену — Ч1.9б;
     правку справочника и шаги наборов — Ч2.3.
-    Паузу, снятие, отмену, повтор, отмену очереди и выключатель «Пауза для Юзеров» — Ч3.5а."""
+    Паузу, снятие, отмену, повтор, отмену очереди и выключатель «Пауза для Юзеров» — Ч3.5а; правку
+    настроек и ключей, перешифровку и неверный пароль перед сменой ключа — Ч1.12б."""
 
     account_created = "account_created"
     password_reset = "password_reset"  # noqa: S105 -- код действия  # pragma: allowlist secret
@@ -68,6 +69,11 @@ class JournalAction(StrEnum):
     audit_retried = "audit_retried"
     queue_cancelled = "queue_cancelled"
     user_pause_changed = "user_pause_changed"
+    setting_changed = "setting_changed"
+    key_set = "key_set"
+    key_dropped = "key_dropped"
+    keys_rekeyed = "keys_rekeyed"
+    password_confirm_failed = "password_confirm_failed"  # noqa: S105 -- код действия  # pragma: allowlist secret
 
 
 class User(Base):

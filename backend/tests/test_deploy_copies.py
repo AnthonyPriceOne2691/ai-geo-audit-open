@@ -17,6 +17,7 @@ import params_sample
 import pytest
 from deploy_fakes import (
     ROOT,
+    STACK_NAMES,
     compose_file,
     copies_tool,
     copies_written,
@@ -34,6 +35,8 @@ from test_deploy_verify import fresh, verify
 KEY, GROWTH = "AUDIT_PARALLEL_DEFAULT", "AUDIT_PARALLEL_MAX"
 #: Правило оценки версии 0 — у worker и api, пустой подстановкой.
 SCORE = ("AUDIT_SCORE_WEIGHTS", "AUDIT_SCORE_MIDDLE_SHARE")
+#: Площадки профилей бренда — так же.
+PROFILES = "AUDIT_PROFILE_HOSTS"
 SAMPLES = [params_sample.ONE, params_sample.TWO]
 RAISE = ("up", "-d", "--no-build", "--wait", "--wait-timeout")
 WORKER = "ai-geo-audit-worker-{}"
@@ -59,9 +62,15 @@ def overlay_head(made: Any) -> tuple[str, ...]:
 
 
 def raise_calls(made: Any) -> list[tuple[tuple[str, ...], float]]:
-    """Вызовы подъёма стека `up -d --wait` — команда целиком и срок исполнителя."""
+    """Вызовы подъёма стека `up -d --wait` — команда целиком и срок исполнителя; службы — стека
+    без browser (К9)."""
     calls = zip(made.runner.calls, made.runner.timeouts, strict=True)
-    return [(argv, limit) for (argv, _env), limit in calls if argv[-6:-1] == RAISE]
+    tail = len(STACK_NAMES)
+    return [
+        (argv, limit)
+        for (argv, _env), limit in calls
+        if argv[-tail - 6 : -tail - 1] == RAISE and argv[-tail:] == STACK_NAMES
+    ]
 
 
 def compose_calls(made: Any) -> list[tuple[str, ...]]:
@@ -72,8 +81,8 @@ def test_a933_compose_takes_the_audit_keys_with_an_empty_default() -> None:
     """A933 (часть compose): ключи параметров аудита в файлах compose — подстановкой с пустым
     умолчанием `${ИМЯ:-}`, без `:?`: файл сервера без этих ключей compose разбирает, `config`,
     `ps` и `logs` работают, а «не задан» судит старт процесса. api получает шесть ключей
-    параметров — с одновременными, их отдаёт список, — worker — копии и запас роста; оба — два
-    ключа правила оценки и четыре ключа срока (A1732)."""
+    параметров — с одновременными, их отдаёт список, — worker — копии, запас роста и площадки
+    профилей бренда; оба — два ключа правила оценки и четыре ключа срока (A1732)."""
     found = {
         name: {k: v for k, v in item["environment"].items() if k.startswith("AUDIT_")}
         for name, item in stack_files().items()
@@ -82,7 +91,7 @@ def test_a933_compose_takes_the_audit_keys_with_an_empty_default() -> None:
     api += ("AUDIT_COMPETITORS_MAX", KEY, GROWTH, *SCORE, *FORECAST)
     assert {name: keys for name, keys in found.items() if keys} == {
         "api": {key: f"${{{key}:-}}" for key in api},
-        "worker": {key: f"${{{key}:-}}" for key in (KEY, GROWTH, *SCORE, *FORECAST)},
+        "worker": {key: f"${{{key}:-}}" for key in (KEY, GROWTH, *SCORE, *FORECAST, PROFILES)},
     }
 
 
@@ -186,7 +195,7 @@ def test_a924_the_raise_limit_grows_with_the_copies(
         assert up(made, *GOOD)[0] == 0
         [(argv, limit)] = raise_calls(made)
         expect = tool.wait_timeout(worker, copies)
-        assert (float(argv[-1]), limit) == (expect, expect + 30)
+        assert (float(argv[-len(STACK_NAMES) - 1]), limit) == (expect, expect + 30)
         limits.append(expect)
     assert limits[0] < limits[1]
 

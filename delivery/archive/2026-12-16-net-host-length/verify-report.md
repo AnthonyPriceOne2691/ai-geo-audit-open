@@ -1,0 +1,119 @@
+# Verify report — длинное имя сайта в ссылке: битый адрес до разбора
+
+**Date:** 2026-12-16
+**Verifier:** agent:lead-session — приёмка нового режима: тесты, CI и одно чтение риска; чтение —
+третья проверяющая (находка её).
+
+**asserts_reviewed_by:** n/a (все 22 утверждения ведут к примеру A2055 спеки; дайджест — ниже)
+
+**Commit:**
+- Вершина проверки — `05bc19bb`; основа — `e6067414` (#85).
+- Код — `e2235d18` и `7d05098a`: `backend/src/ai_geo_audit/net/url_parts.py`. Тесты — `81ee4623`,
+  `33b5c3c8` и `05bc19bb`: `test_net_url_parts.py`, `test_crawl_links.py`.
+
+Класс S, `kind: bugfix`: спека — `spec.md`, задачи — `tasks.md`, журнал гипотез — `diagnosis.md`.
+
+## Повтор и правка
+
+- Красное — архивы коммитов тестов, два файла целиком, 2026-12-16: `81ee4623` (09:43:27Z) — 12 из 87,
+  все двенадцать — A2055; `33b5c3c8` (09:43:36Z) — 4 из 92, все четыре — метка вне ASCII.
+- Зелёное — архив `e2235d18` — 87 из 87 (09:43:31Z), архив `05bc19bb` — 92 из 92 (09:51:05Z).
+- Ручные порчи `url_parts.py` на архиве `05bc19bb`, 09:50:15–09:51:05Z, — 16 из 16 убиты, контроль без
+  порчи — зелёный: края пределов 2048 и 63, срез краёв и TAB, схема, начало и конец имени, проверка
+  основы и ссылки по отдельности, `split_url`, точки, метка ASCII, учётка в метке. Две из них —
+  конец имени на «?» и «#» и учётка — первый набор тестов не различал: случаи дописаны в `05bc19bb`.
+- Цена, проба на коде с правкой: ссылка с именем в 80 000 знаков — 0,001 с вместо 2,7 с.
+
+## Проверки
+
+- Хуки: стадия pre-commit — Passed на каждом коммите; стадия pre-push — `dead-code`,
+  `baseline-ratchet`, `new-dependency`, `root-guard`, `secrets-baseline-test` — Passed.
+- Гейт `delivery_check --diff-base e6067414` — 0 ошибок, 0 предупреждений.
+- Доктор контура — DEAD 0. Скан текста ветки — совпадения только в строке автора коммитов.
+- Соседи, что зовут эти функции, чистыми тестами: чтение карт — 74, запрос страницы — 54, факты
+  страницы — 25, все зелёные. Полный набор с базой — в CI запроса.
+
+## Исполнение рисковых путей
+
+- `backend/src/ai_geo_audit/net/url_parts.py`: `split_url`, `join_url` и `clean_url` исполнены тестами
+  A2055 и `page_links` целиком на архиве `05bc19bb` — 92 из 92 at=2026-12-16T09:51:05Z.
+
+## Ревью рисковых мест
+
+- **безопасность** — вход чужой: разметка страницы, карта сайта, `Location`. Своя регулярка имени обязана
+  мерить тот же кусок, что `urlsplit`: тест сверяет их случайными адресами, третья сверила на 1 637 433
+  адресах — расхождений 0. Регулярка линейна: адрес в 2 млн знаков — до 0,06 с.
+- **интеграция** — ответ функций для прежних годных адресов тот же: имя до 2048 знаков, метка ASCII любой
+  длины, длинные путь, запрос, якорь и учётка судятся отдельными случаями.
+- **производительность** — остаток назван в спеке: страница дорогих имён до предела — до 4 с.
+
+## Verdict
+
+- [x] READY FOR HANDOFF — чтение риска третьей проверяющей: «да» на `7fefd56d`, с добавкой про метку,
+  2026-12-16T09:55:23Z; спеку подписала ведущая, 2026-12-16T09:52:30Z. Полный набор с базой — в CI
+  запроса.
+
+## Assertion digest (ревью ожиданий, не кода)
+
+База: `e6067414` · сгенерировано `assert_digest.sh`
+
+Новых/изменённых утверждений: **22**, из них без ссылки на пример спеки:
+**0**. Вопрос к каждому непривязанному один: **откуда взято ожидаемое
+значение — из спеки или придумано под реализацию?**
+
+```
+A2055	assert page_links(html, PAGE) == expected
+A2055	assert [length for length in lengths if length > 2048] == []
+A2055	assert split_url(url) is None
+A2055	assert clean_url(url) is None
+A2055	assert join_url("https://site.example/", url) is None
+A2055	assert join_url(url, "x") is None
+A2055	assert [length for length in folded if length > HOST_EDGE] == []
+A2055	assert split_url(f"https://{edge}/x") == urlsplit(f"https://{edge}/x")
+A2055	assert join_url("https://site.example/", f"//{edge}/x") == f"https://{edge}/x"
+A2055	assert split_url(f"https://{edge}a/x") is None
+A2055	assert split_url(f"https://{LONG_HOST[:HOST_EDGE]}/") is not None
+A2055	assert max(folded) == HOST_EDGE
+A2055	assert read(f"https:{url}") is not None
+A2055	assert join_url("https://site.example/", url) is not None
+A2055	assert split_url(url) == judged(url, 3)
+A2055	assert clean_url(f"https://www{dot}{label(64)}{dot}example/") is None
+A2055	assert clean_url(f"https://user:x@{label(64)}{dot}example:443/") is None
+A2055	assert encoded == []
+A2055	assert encoded == [two]
+A2055	assert clean_url(f"https://{label(63)}.example/") is None
+A2055	assert encoded == [f"{label(63)}.example"]
+A2055	assert clean_url(f"https://{host}/") == f"https://{host}/"
+```
+
+Примеры спеки (`delivery/active/spec.md`): A2055.
+
+✅ **Каждое утверждение ведёт к примеру спеки** (A2055), а примеры человек
+подписал до кода (`human_ok_spec`). Подпись под дайджестом здесь
+**не требуется**: она уже стоит, заранее и на числах. Пиши в verify-report
+`asserts_reviewed_by: n/a (все утверждения ведут к одобренным примерам)`.
+
+asserts_without_example: 0
+
+## Harness metrics (this shipment)
+
+<!-- generated by scripts/delivery_metrics.py --base e6067414 -->
+
+| Metric | Value |
+|---|---|
+| files_touched / loc_diff | 3 code (+5 outside breakers §3.4) / +200/-4 (net +196) |
+| commits | 7 |
+| time_to_accepted_spec | n/a — счётчик видит подпись только в коммите сдачи; подпись — 2026-12-16T09:52:30Z |
+| rework_after_done | 0 (handoff not declared yet) |
+| harness_hardened | no |
+| implement_retries | 1 — добавка `7d05098a`: предел метки вне ASCII, предложение третьей после первого чтения |
+| verify_fails_before_green | 0 — проверка на машине без красного; CI до сдачи не шёл, первый прогон — в запросе |
+| est_token_or_cost | n/a — расход сессии поставка не считает |
+
+MANUAL-поля заполняет агент/человек на handoff. Если `verify_fails_before_green >= 2` при `harness_hardened: no` — по §9.2 добавь oracle/breaker/hook в этой же поставке.
+
+## Убрано исполнителем
+
+- снято: архивы красного и зелёного, копия порч;
+- после слияния: рабочая копия с веткой, запасная ветка переноса, временные ссылки и бандлы прежних
+  вершин.

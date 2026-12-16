@@ -21,7 +21,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
 from ai_geo_audit import config
-from ai_geo_audit.config import master_key
+from ai_geo_audit.config import master_key, watch_limits
 
 #: Значения-заглушки в `.env.example` начинаются с этой метки.
 PLACEHOLDER = "CHANGE_ME"
@@ -62,7 +62,8 @@ _CHAT_ID = re.compile(r"-?[0-9]+")
 #: только api. Ключи параметров аудита — у читателей: api судит ввод аудита и отдаёт в списке число
 #: одновременных, worker по нему берёт аудиты (A900). Умолчание и предел одновременных и правило
 #: оценки версии 0 нужны обоим: без них чтение настройки отказывает на первом запросе, а не на
-#: старте. Пауза экономного режима и предел разных `href` страницы — только worker: их читает обход.
+#: старте. Пауза экономного режима и предел разных `href` страницы — только worker: их читает обход;
+#: площадки профилей бренда — тоже только worker: их читает правило 18.3.
 #: Команде учёток — адреса базы и очереди, оба из списка api (L138): тревога «новый Админ» идёт в
 #: исходящие Redis. Ключи прогноза срока (Ч3.7) — у обоих: api пишет прогноз при создании и отдаёт
 #: даты, worker берёт срок обхода (A1732).
@@ -106,6 +107,7 @@ _NEEDS: dict[Process, frozenset[str]] = {
             "AUDIT_SCORE_MIDDLE_SHARE",
             "CRAWL_ECONOMY_PAUSE_SECONDS",
             "CRAWL_PAGE_HREFS_MAX",
+            "AUDIT_PROFILE_HOSTS",
         }
     )
     | _FORECAST,
@@ -113,12 +115,21 @@ _NEEDS: dict[Process, frozenset[str]] = {
     "reference": frozenset({"DATABASE_URL"}),
     "accounts": frozenset({"DATABASE_URL", "REDIS_URL"}),
 }
+#: Секреты, которые у процесса могут быть и могут не быть: старт их не требует — без ключа
+#: PageSpeed воркер работает, а замера скорости нет. Правила стека принимают такой секрет пустой
+#: подстановкой `${ИМЯ:-}` и только у его процесса.
+_MAY: dict[Process, frozenset[str]] = {"worker": frozenset({"PAGESPEED_API_KEY"})}
 
 
 def required(process: Process) -> frozenset[str]:
     """Имена, которые проверка старта требует от процесса; по ним правила стека раздают
     переменные сервисам compose (`ai_geo_audit.ops.stack_rules`)."""
     return _NEEDS[process]
+
+
+def optional(process: Process) -> frozenset[str]:
+    """Необязательные секреты процесса — для правил стека; проверка старта их не читает."""
+    return _MAY.get(process, frozenset())
 
 
 class ConfigError(RuntimeError):
@@ -268,6 +279,14 @@ def _unset(process: Process, *given: config.Settings) -> list[Problem]:
     ]
 
 
+def _silent(process: Process) -> list[Problem]:
+    """Настройки обхода, с которыми этап молчал бы дольше порогов сторожа (Ч3.4): сторож снял бы
+    живой аудит. Только воркеру — обход идёт у него."""
+    if process != "worker":
+        return []
+    return [Problem(found.names, found.why) for found in watch_limits.too_silent(config.crawl)]
+
+
 def _chat(value: str) -> Problem | None:
     """Номер чата тревог в бою (A192): задан, без заглушки, целое; значения в причине нет."""
     purpose = "номер чата тревог"
@@ -309,7 +328,7 @@ def problems(
         "ALERT_TELEGRAM_CHAT_ID": _chat(pair.chat_id),
     }
     found = [p for name, p in checks.items() if name in required(process) and p is not None]
-    return found + _unset(process, config.audit, config.crawl)
+    return found + _unset(process, config.audit, config.crawl) + _silent(process)
 
 
 def check_startup(process: Process, found: list[Problem] | None = None) -> None:

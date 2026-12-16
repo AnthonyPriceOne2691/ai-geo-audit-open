@@ -21,9 +21,10 @@ NBSP: Final = chr(0xA0)
 
 
 def describe(finding: Finding, *, unit: Unit | None = None, tally: Tally | None = None) -> str:
-    """Основание словами: замер, доля страниц, ключевая страница, найденное или причина (A736)."""
+    """Основание словами: замер, доля страниц, ключевая страница, найденное или причина (A736);
+    единица замера — вывода, если она у него есть, иначе `unit` строки (пара П6 спеки Ч5.4)."""
     if finding.basis is Basis.MEASURE:
-        return _measure(finding, unit)
+        return _measure(finding, unit if finding.unit is None else finding.unit)
     if finding.basis is Basis.SHARE and tally is not None and finding.threshold is not None:
         return _share(tally, finding.threshold)
     if finding.basis is Basis.KEY_PAGE:

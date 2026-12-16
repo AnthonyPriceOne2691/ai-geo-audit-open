@@ -32,11 +32,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from ai_geo_audit.audits.claim import JOB_ID, claim
 from ai_geo_audit.audits.hold import hold
 from ai_geo_audit.audits.models import Audit, AuditStatus
+from ai_geo_audit.audits.ready import ready
 from ai_geo_audit.audits.status import change_status
 from ai_geo_audit.queue.contract import JOB_NAMES
 from ai_geo_audit.queue.ring import ring
 from ai_geo_audit.storage.engine import build_engine, task_engine
-from ai_geo_audit.worker import stages
+from ai_geo_audit.worker import stage_list, stages
 
 log = logging.getLogger("ai_geo_audit.worker")
 
@@ -98,7 +99,7 @@ class AuditJob(Job):
 
 def run_audit(*args: object, **kwargs: object) -> None:
     """Задача аудита: отказы до базы (Р2), работа в цикле (Р3), исход потолка (Р6), звонок (Р9).
-    Звонят после фиксации: «в очереди» — всегда, иначе — если есть ждущие."""
+    Звонят после фиксации: «в очереди» — всегда, иначе — если есть ждущий, которому пора."""
     if args or kwargs:
         raise JobRefusedError(NO_ARGUMENTS)
     job = get_current_job()
@@ -117,7 +118,7 @@ def run_audit(*args: object, **kwargs: object) -> None:
 async def _audit(job_id: str, taken: list[int]) -> bool:
     """Захват, исполнитель и решение о звонке — в цикле задачи, движок свой (Р3). Номер взятого
     аудита — в `taken`: его берёт исход потолка вне цикла (Р6)."""
-    listed = stages.STAGES
+    listed = stage_list.STAGES
     first = listed[0].name if listed else None
     async with task_engine() as engine:
         try:
@@ -128,7 +129,7 @@ async def _audit(job_id: str, taken: list[int]) -> bool:
                 return False
             taken.append(claimed.number)
             work = stages.Work(engine, claimed.number, job_id)
-            outcome = await stages.execute(work, time.monotonic())
+            outcome = await stages.execute(work, time.monotonic(), listed)
             return outcome is stages.Outcome.QUEUED or await _waiting(engine)
         except JobTimeoutException:
             raise
@@ -138,10 +139,10 @@ async def _audit(job_id: str, taken: list[int]) -> bool:
 
 
 async def _waiting(engine: AsyncEngine) -> bool:
-    """Есть ли ждущие аудиты — после фиксации, своим запросом (Р9)."""
+    """Есть ли ждущий, которому пора (Ч3.4), — после фиксации, своим запросом (Р9). Остальных
+    позовёт конец того аудита, что держит их сайт, а после срока продолжения — сторож."""
     async with AsyncSession(engine) as session:
-        query = select(exists().where(Audit.status == AuditStatus.QUEUED))
-        return bool((await session.execute(query)).scalar())
+        return bool((await session.execute(select(exists().where(ready())))).scalar())
 
 
 async def _ceiling(job_id: str, taken: list[int]) -> bool:
@@ -162,11 +163,12 @@ async def _ceiling(job_id: str, taken: list[int]) -> bool:
 
 
 async def _write_ceiling(engine: AsyncEngine, number: int, job_id: str) -> None:
-    """«Остановлен сбоем», причина — по этапу из строки; замок строки — не дольше
-    `CEILING_LOCK_SECONDS`; `hold` не держит — откат, записи нет."""
+    """«Остановлен сбоем» и сообщение инженеру, причина — по этапу из строки; замок строки — не
+    дольше `CEILING_LOCK_SECONDS`; `hold` не держит — откат, записи нет."""
     async with AsyncSession(engine, expire_on_commit=False) as session:
         limit = text("SELECT set_config('lock_timeout', :value, true)")
         await session.execute(limit, {"value": f"{CEILING_LOCK_SECONDS}s"})
+        beat = await stages.last_beat(session, number)
         held = await hold(session, number, job_id)
         if not held.holds:
             await session.rollback()
@@ -176,6 +178,7 @@ async def _write_ceiling(engine: AsyncEngine, number: int, job_id: str) -> None:
         await session.execute(update(Audit).where(Audit.id == number).values(reason=reason))
         await change_status(session, audit, AuditStatus.FAILED)
         await session.commit()
+    await stages.tell_stopped(number, reason, beat)
 
 
 def _ring(connection: Redis) -> None:

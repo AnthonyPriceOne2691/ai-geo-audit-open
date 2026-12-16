@@ -700,6 +700,17 @@ def test_a900_worker_without_the_parallel_ceiling_names_it(
     assert found == [sc.Problem("AUDIT_PARALLEL_MAX", sc.UNSET)]
 
 
+def test_a1481_worker_without_the_profile_places_names_the_key(
+    monkeypatch: pytest.MonkeyPatch, master_key: str
+) -> None:
+    """A1481: бой, площадки профилей бренда не заданы — старт worker отказывает с именем ключа; api
+    их не читает и стартует."""
+    params_sample.unset(monkeypatch, "AUDIT_PROFILE_HOSTS")
+    env = full_env(master_key)
+    assert prod(monkeypatch, "worker", **env) == [sc.Problem("AUDIT_PROFILE_HOSTS", sc.UNSET)]
+    assert prod(monkeypatch, "api", **env) == []
+
+
 def test_a900_each_process_names_only_its_own_keys(
     monkeypatch: pytest.MonkeyPatch, master_key: str
 ) -> None:
@@ -783,3 +794,16 @@ def test_a1732_api_and_worker_need_forecast_keys_at_start(
     assert prod(monkeypatch, "reference", **env) == []
     assert prod(monkeypatch, "accounts", **env) == []
     assert prod(monkeypatch, "migrate", **env | {"DATABASE_URL": DSN_MIGRATE}) == []
+
+
+def test_a1062_worker_starts_without_the_speed_key(
+    monkeypatch: pytest.MonkeyPatch, master_key: str
+) -> None:
+    """A1062: бой, ключа PageSpeed нет, пусто или заглушка образца — worker стартует без отказа.
+    Необязательный секрет назван только у worker: по этому списку его пускают правила compose."""
+    name = "PAGESPEED_API_KEY"
+    for given in ({}, {name: ""}, {name: "CHANGE_ME"}):
+        assert prod(monkeypatch, "worker", **full_env(master_key) | given) == []
+    may = {process: sc.optional(process) for process in typing.get_args(sc.Process)}
+    assert {process: listed for process, listed in may.items() if listed} == {"worker": {name}}
+    assert all(name not in sc.required(process) for process in may)

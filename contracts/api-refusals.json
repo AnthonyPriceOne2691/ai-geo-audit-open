@@ -169,6 +169,68 @@
         "kind": "too-many-changes",
         "retry": true
       }
+    },
+    {
+      "id": "too-many-sets",
+      "when": "вошедший, действующих наборов 201 — GET /api/audit-form",
+      "status": 409,
+      "headers": {"content-type": "application/json"},
+      "body": {
+        "detail": "Действующих наборов больше 200 — форма их не покажет: лишние отправляет в архив Руководитель или Админ в разделе наборов",
+        "kind": "too-many-sets",
+        "retry": false
+      }
+    },
+    {
+      "id": "audit-refused",
+      "when": "вошедший создаёт аудит без домена и с режимом fast — POST /api/audits",
+      "status": 400,
+      "headers": {"content-type": "application/json"},
+      "reasons_item_keys": ["field", "text"],
+      "body": {
+        "detail": "укажите домен; режим — срочный или экономный — выберите режим",
+        "kind": "audit-refused",
+        "retry": false,
+        "reasons": [
+          {"field": "domain", "text": "укажите домен"},
+          {"field": "mode", "text": "режим — срочный или экономный — выберите режим"}
+        ]
+      }
+    },
+    {
+      "id": "same-audit",
+      "when": "вошедший создаёт аудит, а аудит № 1 того же домена, языка и страны ждёт очереди — POST /api/audits",
+      "status": 409,
+      "headers": {"content-type": "application/json"},
+      "detail_pattern": "^Такой же аудит уже идёт — № [1-9][0-9]*, «[^«»]+», [^ ;]+; дождитесь его конца( или отмените его)?$",
+      "body": {
+        "detail": "Такой же аудит уже идёт — № 1, «в очереди», example.org; дождитесь его конца",
+        "kind": "same-audit",
+        "retry": false,
+        "audit": {"id": 1, "status": "queued", "domain": "example.org"}
+      }
+    },
+    {
+      "id": "pause-off",
+      "when": "вошедший Юзер ставит аудит № 1 на паузу, а пауза Юзерам выключена — POST /api/audits/1/pause",
+      "status": 409,
+      "headers": {"content-type": "application/json"},
+      "body": {
+        "detail": "Пауза для Юзеров выключена — обратитесь к Руководителю",
+        "kind": "pause-off",
+        "retry": false
+      }
+    },
+    {
+      "id": "in-progress",
+      "when": "запрос с тем же Idempotency-Key ещё не кончен дольше 5 с — POST /api/audits/1/pause",
+      "status": 409,
+      "headers": {"content-type": "application/json", "retry-after": "5"},
+      "body": {
+        "detail": "Этот запрос ещё выполняется — повторите через несколько секунд",
+        "kind": "in-progress",
+        "retry": true
+      }
     }
   ],
   "proxy": [
@@ -179,6 +241,14 @@
       "headers": {"content-type": "application/json"},
       "body": {"detail": "Запрос слишком большой — можно не больше 1 МБ", "kind": "too-large",
                "retry": false}
+    },
+    {
+      "id": "proxy-rate-limited",
+      "when": "через прокси хоста: больше 10 запросов в секунду с адреса сверх запаса 40 — GET /api/health",
+      "status": 429,
+      "headers": {"content-type": "application/json", "retry-after": "2"},
+      "body": {"detail": "Слишком много запросов — подождите немного", "kind": "rate-limited",
+               "retry": true}
     },
     {
       "id": "proxy-bad-gateway",

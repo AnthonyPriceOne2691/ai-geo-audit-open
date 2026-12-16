@@ -15,7 +15,7 @@ import time
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from urllib.parse import urlsplit, urlunsplit
 
 import api_probes as probes
@@ -29,6 +29,7 @@ import uvicorn
 from pydantic import ValidationError
 
 from ai_geo_audit import config
+from ai_geo_audit.access import attempts
 from ai_geo_audit.config import startup_checks as sc
 from ai_geo_audit.logs import setup as log_setup
 
@@ -356,9 +357,10 @@ async def test_a37_session_returns_its_connection_idle(monkeypatch: pytest.Monke
 
 async def test_a37_shutdown_closes_the_process_engine(monkeypatch: pytest.MonkeyPatch) -> None:
     """A37: область `lifespan` прямо в приложение: `startup`, `GET` закрытой пробы чтения с
-    тестовым пропуском, `shutdown` (проба 1): оба `complete`; до `shutdown` одно соединение
-    `ai-geo-audit:api`, не позже 2 с после — ни одного. Без `dispose_engine()` в lifespan
-    соединение пула остаётся `idle` и через 2 с — тест красный."""
+    тестовым пропуском, `shutdown` (проба 1): оба `complete`; до `shutdown` соединения
+    `ai-geo-audit:api` есть, и все — `idle`: их одно или два — запрос и проход сторожа (Ч3.4) берут
+    пул независимо; не позже 2 с после — ни одного. Без `dispose_engine()` в lifespan соединение
+    пула остаётся `idle` и через 2 с — тест красный."""
     probes.use_database(monkeypatch, dbtools.own_url())
     app = probes.build()
     incoming: asyncio.Queue[dict[str, str]] = asyncio.Queue()
@@ -379,12 +381,12 @@ async def test_a37_shutdown_closes_the_process_engine(monkeypatch: pytest.Monkey
     await asyncio.wait_for(started.wait(), 5)
     async with probes.client(app) as http:
         read = await http.get(probes.DB_READ, headers={"X-Access-Token": probes.PASS})
-    before = await api_connections(lambda found: found == ["idle"])
+    before = await api_connections(lambda found: set(found) == {"idle"})
     await incoming.put({"type": "lifespan.shutdown"})
     await asyncio.wait_for(running, 5)
     after = await api_connections(lambda found: found == [])
     assert sent == ["lifespan.startup.complete", "lifespan.shutdown.complete"]
-    assert (read.status_code, before, after) == (200, ["idle"], [])
+    assert (read.status_code, set(before), after) == (200, {"idle"}, [])
 
 
 def login_connections(name: str, done: Callable[[int], bool]) -> int:
@@ -402,19 +404,43 @@ def login_connections(name: str, done: Callable[[int], bool]) -> int:
 async def test_shutdown_closes_the_login_redis_client(
     monkeypatch: pytest.MonkeyPatch, redis_url: str
 ) -> None:
-    """Ч1.9б, критерий 9, без номера: клиента Redis входа заводит запуск приложения, закрывает
-    остановка. Адрес Redis теста — с именем клиента; после запуска `PING` клиента приложения — на
-    настоящем Redis одно соединение с этим именем, не позже 2 с после остановки — ни одного. Без
-    `aclose()` в lifespan соединение живёт до конца процесса — тест красный."""
+    """Ч1.9б, критерий 9, без номера: клиентов Redis — входа и сторожа (Ч3.4) — заводит запуск
+    приложения, закрывает остановка. Адрес Redis теста — с именем клиента; после запуска `PING`
+    клиента входа и первого прохода сторожа — на настоящем Redis два соединения с этим именем, не
+    позже 2 с после остановки — ни одного. Без закрытия любого из двух соединение живёт до конца
+    процесса — тест красный."""
     name = f"ai-geo-audit-login-test-{redistools.session_db()}"
     named = urlunsplit(urlsplit(redis_url)._replace(query=f"client_name={name}"))
     probes.use_database(monkeypatch, dbtools.own_url(), redis=named)
     app = probes.build()
     async with app.router.lifespan_context(app):
         pong = await app.state.login_redis.ping()
-        before = login_connections(name, lambda count: count == 1)
+        before = login_connections(name, lambda count: count == 2)
     after = login_connections(name, lambda count: count == 0)
-    assert (pong, before, after) == (True, 1, 0)
+    assert (pong, before, after) == (True, 2, 0)
+
+
+async def test_a981_shutdown_closes_the_ring_client_even_after_a_failed_close(
+    monkeypatch: pytest.MonkeyPatch, redis_url: str
+) -> None:
+    """Ч3.9в1, К8: клиента звонка очереди заводит запуск приложения, закрывает остановка — и когда
+    закрытие клиента входа упало: сбой виден, соединений с этим именем на Redis нет. До остановки
+    их два: звонка и сторожа (Ч3.4)."""
+    name = f"ai-geo-audit-ring-test-{redistools.session_db()}"
+    named = urlunsplit(urlsplit(redis_url)._replace(query=f"client_name={name}"))
+    probes.use_database(monkeypatch, dbtools.own_url(), redis=named)
+
+    async def failing() -> None:
+        raise RuntimeError("подмена: клиент входа не закрылся")
+
+    monkeypatch.setattr(attempts, "redis_client", lambda url: SimpleNamespace(aclose=failing))
+    app = probes.build()
+    with pytest.raises(RuntimeError, match="клиент входа не закрылся"):
+        async with app.router.lifespan_context(app):
+            pong = app.state.queue_redis.ping()
+            before = await asyncio.to_thread(login_connections, name, lambda count: count == 2)
+    after = login_connections(name, lambda count: count == 0)
+    assert (pong, before, after) == (True, 2, 0)
 
 
 PASS = {"X-Access-Token": probes.PASS}
@@ -427,9 +453,11 @@ OPEN_IN_DEVELOPMENT = [
     "/api/openapi.json",
     "/api/redoc",
 ]
-#: Пути схемы `create_app()` (A51, правило списков): список и карточка аудитов Ч3.9, прогноз формы
-#: Ч3.7, маршруты входа Ч1.9, здоровье и 14 маршрутов Ч2.3 на 13 путях — строки PR Ч2.3 и Ч3.7.
+#: Пути схемы `create_app()` (A51, правило списков): форма создания Ч3.11, список и карточка аудитов
+#: Ч3.9, прогноз формы Ч3.7, маршруты входа Ч1.9, здоровье, 14 маршрутов Ч2.3 на 13 путях и семь
+#: маршрутов Ч1.12б: настройки и ключи.
 SCHEMA_PATHS = [
+    "/api/audit-form",
     "/api/audits",
     "/api/audits/{id}",
     "/api/auth/login",
@@ -439,6 +467,9 @@ SCHEMA_PATHS = [
     "/api/auth/renew",
     "/api/forecast",
     "/api/health",
+    "/api/keys",
+    "/api/keys/{name}",
+    "/api/keys/{name}/drop",
     "/api/reference",
     "/api/reference/changes",
     "/api/reference/checks/{code}",
@@ -452,6 +483,10 @@ SCHEMA_PATHS = [
     "/api/sets/{set_id}/discard",
     "/api/sets/{set_id}/draft",
     "/api/sets/{set_id}/publish",
+    "/api/settings",
+    "/api/settings/audit-locales",
+    "/api/settings/audits-parallel",
+    "/api/settings/score-rule",
 ]
 PROD_PATHS = (
     "/api/openapi.json",

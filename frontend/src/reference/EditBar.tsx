@@ -15,7 +15,9 @@ const SAY = words.reference;
 function Preview({ lines }: { lines: readonly string[] }) {
   return (
     <Paper withBorder mt="sm" p="sm">
-      <Title order={3}>{SAY.preview}</Title>
+      <Title order={2} size="h3">
+        {SAY.preview}
+      </Title>
       <List mt="xs">
         {lines.map((line, at) => (
           <List.Item key={at}>{line}</List.Item>

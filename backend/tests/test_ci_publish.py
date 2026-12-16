@@ -1,7 +1,8 @@
 """Файл публикации `.github/workflows/publish.yml` (6в-5; A180, первая строка): разобранный YAML
 судят правила, каждое — список нарушений словами; порча копии называет правило. Публикует одна
-джоба, только на push в main: вход в реестр токеном прогона → оракул с публикацией проверенных
-образов → репетиция по реестру на скачанных по дайджесту → выход из реестра при любом исходе.
+джоба, только на push в main: профиль seccomp образа browser → вход в реестр токеном прогона →
+оракул с публикацией проверенных образов → репетиция по реестру на скачанных по дайджесту → выход
+из реестра при любом исходе.
 Пересборки и push мимо оракула нет, метка — SHA коммита, запись в реестр — только у этой джобы,
 действия — по полному хешу, слов выката на сервер нет. Тесты читают файлы дерева и в сеть не
 ходят."""
@@ -24,7 +25,10 @@ REHEARSAL_ENV = {
     "PUBLISHED_SHA": "${{ github.sha }}",
     "BACKEND_DIGEST": "${{ steps.oracle.outputs.backend_digest }}",
     "WEB_DIGEST": "${{ steps.oracle.outputs.web_digest }}",
+    "BROWSER_DIGEST": "${{ steps.oracle.outputs.browser_digest }}",
 }
+#: Профиль seccomp службы browser (A1912): команда — та же, что у джоб `quality.yml`.
+PROFILE = 'bash deploy/browser/seccomp.sh "$RUNNER_TEMP/seccomp-source.json"'
 #: Образ в реестр — только из оракула: сборка, метка и push в `run:` — мимо проверенного.
 REBUILD = re.compile(r"\bdocker\s+(?:build|buildx|push|tag|image\s+(?:tag|push))\b|\s--build\b")
 #: Слова выката на сервер.
@@ -85,6 +89,17 @@ def order_problems(workflow: dict[Any, Any]) -> list[str]:
     return problems
 
 
+def profile_problems(workflow: dict[Any, Any]) -> list[str]:
+    """A1912: профиль seccomp собирает ровно один шаг и до оракула — без файла профиля образ
+    browser не собирается."""
+    found = [str(s.get("run", "")).strip() for _, s in contract.placed_steps(workflow)]
+    if found.count(PROFILE) != 1:
+        return [f"профиль seccomp: шагов {found.count(PROFILE)}, а не один"]
+    if ORACLE in found and found.index(PROFILE) > found.index(ORACLE):
+        return ["профиль seccomp: после оракула, а не до него"]
+    return []
+
+
 def logout_problems(workflow: dict[Any, Any]) -> list[str]:
     """Последний шаг — выход из реестра и себе, и root, при любом исходе: токен прогона не
     остаётся в конфиге клиента докера ни после зелёной джобы, ни после красной."""
@@ -124,6 +139,7 @@ def publish_check(text: str) -> list[str]:
         *trigger_problems(workflow),
         *permission_problems(workflow),
         *order_problems(workflow),
+        *profile_problems(workflow),
         *logout_problems(workflow),
         *text_problems(workflow),
         *contract.uses_problems(text, workflow),
@@ -137,6 +153,13 @@ def test_a180_publish_workflow_keeps_the_contract() -> None:
     assert publish_check(PUBLISH.read_text(encoding="utf-8")) == []
 
 
+def test_a1912_profile_command_is_the_one_of_the_quality_jobs() -> None:
+    """A1912: команда профиля — слово в слово та, что у `quality.yml`: образ публикации и образ
+    запроса собираются с одним профилем."""
+    runs = [run.strip() for _, run in contract.runs(contract.load(contract.QUALITY))]
+    assert {run for run in runs if "seccomp.sh" in run} == {PROFILE}
+
+
 def test_a180_quality_never_publishes() -> None:
     """A180: на запросе на слияние публикации нет — у `quality.yml` нет ни `ORACLE_PUBLISH`, ни
     права записи пакетов."""
@@ -144,13 +167,14 @@ def test_a180_quality_never_publishes() -> None:
     assert "ORACLE_PUBLISH" not in text and "packages" not in text
 
 
-def test_a180_script_tests_run_on_the_server_python_minor() -> None:
-    """A180, первая строка (правка 6а-2): тесты скрипта на минимальной версии Python — джоба
-    `tests` на миноре `requires-python`, он же версия сервера."""
+@pytest.mark.parametrize("job", ["tests-shard", "tests"])
+def test_a180_script_tests_run_on_the_server_python_minor(job: str) -> None:
+    """A180, первая строка (правка 6а-2): тесты скрипта на минимальной версии Python — доли набора
+    `tests-shard` и их сумма `tests` на миноре `requires-python`, он же версия сервера."""
     workflow = contract.load(contract.QUALITY)
     found = {
         str(step.get("with", {}).get("python-version"))
-        for _, step in contract.placed_steps({"jobs": {"tests": workflow["jobs"]["tests"]}})
+        for _, step in contract.placed_steps({"jobs": {job: workflow["jobs"][job]}})
         if "actions/setup-python" in str(step.get("uses", ""))
     }
     assert found == {contract.python_minor()} == {"3.12"}
@@ -161,18 +185,21 @@ LOGOUT_STEP = (
     "      - name: Выход из реестра\n        if: always()\n        run: |\n"
     "          docker logout ghcr.io\n          sudo docker logout ghcr.io\n"
 )
+#: Шаг профиля целиком — для порч «профиля нет» и «профиль после оракула» (A1912).
+PROFILE_STEP = f"      - name: Профиль seccomp службы browser (К6)\n        run: {PROFILE}\n"
 PUBLISH_COPIES = [
+    ("профиля нет", PROFILE_STEP, "", "профиль seccomp: шагов 0, а не один"),
     (
         "пересборка перед push",
         "      - name: Оракул стека",
         "      - run: docker build --tag x .\n      - name: Оракул стека",
-        "пересборка или push мимо оракула: jobs/publish/steps/3/run",
+        "пересборка или push мимо оракула: jobs/publish/steps/4/run",
     ),
     (
         "push мимо оракула",
         "      - name: Репетиция по реестру",
         "      - run: docker push ghcr.io/x/y\n      - name: Репетиция по реестру",
-        "пересборка или push мимо оракула: jobs/publish/steps/4/run",
+        "пересборка или push мимо оракула: jobs/publish/steps/5/run",
     ),
     (
         "публикация на запросе на слияние",
@@ -191,7 +218,7 @@ PUBLISH_COPIES = [
         "плавающая метка",
         "PUBLISHED_SHA: ${{ github.sha }}",
         "PUBLISHED_SHA: latest",
-        "плавающая метка: jobs/publish/steps/4/env/PUBLISHED_SHA",
+        "плавающая метка: jobs/publish/steps/5/env/PUBLISHED_SHA",
     ),
     (
         "право записи у файла",
@@ -209,7 +236,7 @@ PUBLISH_COPIES = [
         "токен из секретов",
         "REGISTRY_TOKEN: ${{ github.token }}",
         "REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
-        "секреты: jobs/publish/steps/2/env/REGISTRY_TOKEN",
+        "секреты: jobs/publish/steps/3/env/REGISTRY_TOKEN",
     ),
     (
         "публикация без оракула",
@@ -221,7 +248,7 @@ PUBLISH_COPIES = [
         "выкат на сервер",
         "      - name: Репетиция по реестру",
         "      - run: ssh server true\n      - name: Репетиция по реестру",
-        "выкат на сервер: jobs/publish/steps/4/run",
+        "выкат на сервер: jobs/publish/steps/5/run",
     ),
     (
         "выхода из реестра нет",
@@ -252,3 +279,13 @@ def test_a180_publish_copies_are_red_and_named(case: str, old: str, new: str, na
     text = PUBLISH.read_text(encoding="utf-8")
     assert text.count(old) == 1, f"{case}: в publish.yml нет места порчи {old!r}"
     assert named in "\n".join(publish_check(text.replace(old, new)))
+
+
+def test_a1912_profile_after_the_oracle_is_red() -> None:
+    """A1912, копия: тот же шаг профиля, но после оракула, — красный: образ browser собирается в
+    шаге оракула."""
+    text = PUBLISH.read_text(encoding="utf-8")
+    after = "      - name: Репетиция по реестру"
+    assert (text.count(PROFILE_STEP), text.count(after)) == (1, 1)
+    moved = text.replace(PROFILE_STEP, "").replace(after, PROFILE_STEP + after)
+    assert "профиль seccomp: после оракула, а не до него" in publish_check(moved)

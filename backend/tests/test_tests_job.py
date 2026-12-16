@@ -1,4 +1,5 @@
-"""Контракт джобы `tests` (A106–A110): служба базы, покрытие с привязкой, игнор; мутации — доли
+"""Контракт джобы `tests` (A106–A110): служба базы, покрытие с привязкой, игнор; набор — доли
+`tests-shard`, `tests` — их сумма (A1887, A1888, A1894); мутации — доли
 `mutation-shard` и джоба суммы `mutation` (A289), порчи TS — записями `ts` тех же долей и своей
 суммой в той же джобе (A386, A890).
 
@@ -45,6 +46,143 @@ def uses(job: dict[str, Any], action: str, index: int = 0) -> dict[str, Any]:
     return found[index] if len(found) > index else {}
 
 
+#: Доли набора (A1888): число — в матрице, в доводе доли и у суммы.
+SHARDS = [1, 2, 3, 4, 5]
+SHARD_STEP = "Тесты с покрытием (доля)"
+SUM_STEP = "Тесты с покрытием (сумма долей)"
+HEAD_LINE = "git rev-parse HEAD > coverage.json.head"
+SHARD_RUN = """\
+out=../reports/tests/shards
+mkdir -p "$out"
+python3 ../scripts/tests_shards.py files "$SHARD/5" --args ../reports/tests/files.args
+uv run --no-sync pytest -m "not chromium and not stand" --cov --cov-report= \\
+  --tests-report="$out/report-$SHARD.json" @../reports/tests/files.args
+mv .coverage "$out/coverage-$SHARD"
+git rev-parse HEAD > "$out/head-$SHARD"
+"""
+SUM_RUN = f"""\
+uv run --no-sync pytest -m "not chromium and not stand" --collect-only -q \\
+  --tests-report=../reports/tests/full.json
+python3 ../scripts/tests_shards.py sum --full ../reports/tests/full.json \\
+  --shards ../reports/tests/shards --count 5 --result "$RESULT" --head "$(git rev-parse HEAD)"
+uv run --no-sync coverage combine --keep ../reports/tests/shards/coverage-*
+uv run --no-sync coverage json -o coverage.json
+{HEAD_LINE}
+"""
+
+
+#: Ключи шагов, которые судят: сверх них — условие, право упасть молча (L91) или свой `shell`, у
+#: которого нет `-e`, и красная команда шаг не останавливает.
+RUN_KEYS = {"name", "working-directory", "env", "run"}
+
+
+#: Тесты `chromium` (Ч4.7а1): набор их снимает, эти шаги джобы `tests` — единственное их место.
+#: Тело каждого — целиком: с `--collect-only`, `-k` или «| cat» шаг зелёный, а тесты не шли.
+CHROMIUM_RUNS = {
+    "Профиль seccomp службы browser (К6)": (
+        'bash deploy/browser/seccomp.sh "$RUNNER_TEMP/seccomp-source.json"'
+    ),
+    "Образ службы browser и образ тестов chromium": """\
+docker build -t ai-geo-audit-browser:ci -f deploy/browser/Dockerfile .
+docker build -t ai-geo-audit-browser-test:ci --build-arg BROWSER_IMAGE=ai-geo-audit-browser:ci \\
+  -f backend/tests/browser/Dockerfile .
+""",
+    "Тесты chromium (A1434, A1435)": """\
+docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \\
+  --security-opt seccomp=deploy/browser/seccomp.json --read-only \\
+  --tmpfs /tmp:rw,size=512m --shm-size 512m --pids-limit 512 --init \\
+  ai-geo-audit-browser-test:ci python -m pytest -p no:cacheprovider --noconftest \\
+  -p run_summary -m chromium tests/test_render_service.py
+""",
+}
+
+
+def own_shell(workflow: dict[Any, Any], job: dict[str, Any]) -> bool:
+    """Оболочка шагов задана сверху — `defaults` файла или джобы."""
+    return "defaults" in workflow or "defaults" in job
+
+
+def suite_shard_problems(workflow: dict[Any, Any]) -> list[str]:
+    """A1888: набор — пять долей на push и на запросе, службы — как у `tests`; доля гонит свои файлы
+    с покрытием, отчёт и данные — артефактом только после зелёного шага."""
+    jobs = workflow.get("jobs", {})
+    shard, total = jobs.get("tests-shard", {}), jobs.get("tests", {})
+    strategy, gate = shard.get("strategy", {}), step(shard, SHARD_STEP)
+    upload = uses(shard, "upload-artifact")
+    kept = upload.get("with", {})
+    limit = shard.get("timeout-minutes")
+    checks = [
+        ("if" not in shard, "доли набора: условие — не на каждом push и запросе"),
+        (limit == 20, f"доли набора: таймаут {limit!r}, ждём 20"),
+        (strategy.get("matrix") == {"shard": SHARDS}, "доли набора: долей не 5"),
+        (strategy.get("fail-fast") is False, "доли набора: fail-fast снимет соседей"),
+        (
+            bool(shard.get("services")) and shard.get("services") == total.get("services"),
+            "доли набора: службы базы и Redis не как у tests",
+        ),
+        (gate.get("run") == SHARD_RUN, "доли набора: команда доли не целиком"),
+        (gate.get("env") == {"SHARD": "${{ matrix.shard }}"}, "доли набора: номер не из матрицы"),
+        (gate.get("working-directory") == "backend", "доли набора: каталог не backend"),
+        (set(gate) == RUN_KEYS, f"доли набора: ключи шага {sorted(gate)}"),
+        (not own_shell(workflow, shard), "доли набора: своя оболочка в defaults"),
+        ("if" not in upload, "доли набора: артефакт не только у зелёной доли"),
+        (kept.get("name") == "tests-shard-${{ matrix.shard }}", "доли набора: имя артефакта"),
+        (kept.get("path") == "reports/tests/shards/", "доли набора: путь артефакта"),
+        (kept.get("if-no-files-found") == "error", "доли набора: пустой артефакт не отказ"),
+    ]
+    return [message for ok, message in checks if not ok]
+
+
+def suite_sum_problems(workflow: dict[Any, Any]) -> list[str]:
+    """A1887, A1894: `tests` — сумма долей при любом их исходе, на push и на запросе; исход долей
+    судит сценарий, покрытие сводится до «Diff coverage»."""
+    job = workflow.get("jobs", {}).get("tests", {})
+    fetch, gate = uses(job, "download-artifact"), step(job, SUM_STEP)
+    got = fetch.get("with", {})
+    names = [str(s.get("name", s.get("uses", ""))) for s in job.get("steps", [])]
+    order = [n for n in names if n.startswith(("actions/download", SUM_STEP, "Diff coverage"))]
+    checks = [
+        (job.get("needs") == "tests-shard", "сумма набора: needs не на доли"),
+        (job.get("if") == "always()", "сумма набора: без `if: always()` упавшая доля её пропустит"),
+        ("name" not in job, "сумма набора: имя обязательной проверки не tests"),
+        (got.get("pattern") == "tests-shard-*", "сумма набора: не все артефакты долей"),
+        (got.get("path") == "reports/tests/shards/", "сумма набора: путь артефактов"),
+        (got.get("merge-multiple") is True, "сумма набора: артефакты не в одном каталоге"),
+        (fetch.get("continue-on-error") is True, "сумма набора: скачивание без continue-on-error"),
+        (gate.get("run") == SUM_RUN, "сумма набора: команда суммы не целиком"),
+        (
+            gate.get("env") == {"RESULT": "${{ needs.tests-shard.result }}"},
+            "сумма набора: исход долей не из needs",
+        ),
+        (gate.get("working-directory") == "backend", "сумма набора: каталог не backend"),
+        (set(gate) == RUN_KEYS, f"сумма набора: ключи шага {sorted(gate)}"),
+        (not own_shell(workflow, job), "сумма набора: своя оболочка в defaults"),
+        (
+            set(step(job, "Diff coverage")) == {"name", "env", "run"},
+            "покрытие изменённого: у шага условие, своя оболочка или право упасть молча",
+        ),
+        (len(order) == 3 and order[1] == SUM_STEP, f"сумма набора: порядок шагов {order}"),
+    ]
+    return [message for ok, message in checks if not ok]
+
+
+def chromium_problems(workflow: dict[Any, Any]) -> list[str]:
+    """Шаги chromium — в `tests`, после суммы долей, по одному и по порядку; тело каждого — целиком,
+    и ни один не глотает красное. Файлы с меткой `chromium` сверяет `test_ci_marks.py`."""
+    job = workflow.get("jobs", {}).get("tests", {})
+    names = [str(s.get("name", "")) for s in job.get("steps", [])]
+    order, wanted = [n for n in names if n in (SUM_STEP, *CHROMIUM_RUNS)], [*CHROMIUM_RUNS]
+    problems = [f"chromium: нет шага «{name}»" for name in wanted if name not in names]
+    if not problems and order != [SUM_STEP, *wanted]:
+        problems.append(f"chromium: шаги не после суммы долей — {order}")
+    for found in (step(job, name) for name in wanted if name in names):
+        if set(found) != {"name", "run"}:
+            problems.append(f"chromium: шаг «{found['name']}» глотает красное — {sorted(found)}")
+        if found.get("run") != CHROMIUM_RUNS[found["name"]]:
+            problems.append(f"chromium: тело шага «{found['name']}» не целиком")
+    return problems
+
+
 def job_contract_problems(workflow: dict[Any, Any]) -> list[str]:
     """Нарушения контракта джобы `tests` словами: правило и место."""
     job = workflow.get("jobs", {}).get("tests")
@@ -52,10 +190,10 @@ def job_contract_problems(workflow: dict[Any, Any]) -> list[str]:
         return ["джобы tests нет"]
     service = job.get("services", {}).get("postgres", {})
     redis = job.get("services", {}).get("redis", {})
-    run = str(step(job, "Тесты с покрытием").get("run", ""))
+    run = str(step(job, SUM_STEP).get("run", ""))
     diff = step(job, "Diff coverage").get("env", {})
     checks = [
-        (job.get("timeout-minutes") == 45, f"таймаут {job.get('timeout-minutes')!r}, ждём 45"),
+        (job.get("timeout-minutes") == 10, f"таймаут {job.get('timeout-minutes')!r}, ждём 10"),
         (
             "uv lock --check" in str(step(job, "Замок свежий").get("run", "")),
             "замок: свежесть не сверяется (`uv sync --frozen` её не видит)",
@@ -82,11 +220,7 @@ def job_contract_problems(workflow: dict[Any, Any]) -> list[str]:
             " код 0 (L60)",
         ),
         (bool(step(job, "Diff base")), "нет шага Diff base"),
-        (
-            'pytest -m "not chromium" --cov --cov-report=json:coverage.json' in run,
-            "покрытие: не src и migrations",
-        ),
-        ("git rev-parse HEAD > coverage.json.head" in run, "покрытие: отчёт не привязан"),
+        (run.splitlines()[-1:] == [HEAD_LINE], "покрытие: отчёт не привязан"),
         (
             diff.get("LINT_PY_SRC") == "backend",
             f"покрытие изменённого: LINT_PY_SRC={diff.get('LINT_PY_SRC')!r}",
@@ -100,6 +234,10 @@ def job_contract_problems(workflow: dict[Any, Any]) -> list[str]:
     ]
     return (
         [message for ok, message in checks if not ok]
+        + suite_shard_problems(workflow)
+        + suite_sum_problems(workflow)
+        + chromium_problems(workflow)
+        + stats_shard_problems(workflow)
         + mutation_jobs_problems(workflow)
         + ts_shard_problems(workflow)
         + ts_sum_problems(workflow)
@@ -112,12 +250,20 @@ JOBS = {
     "gates",
     "delivery",
     "tests",
+    "tests-shard",
+    "stats-shard",
     "mutation-shard",
     "mutation",
     "stack",
     "image-scan",
     "frontend",
 }
+
+
+#: Доли порч ждут статистику, но упавшая её часть долей не снимает: доля Python назовёт номер части.
+SPLIT_STEP = "Порчи Python поделены без потерь"
+SPLIT_RUN = "python3 scripts/mutation_stats.py sum --dir reports/mutation/shards --count 12"
+SHARD_IF = "${{ !cancelled() && github.event_name == 'pull_request' }}"
 
 
 def mutation_jobs_problems(workflow: dict[Any, Any]) -> list[str]:
@@ -131,7 +277,10 @@ def mutation_jobs_problems(workflow: dict[Any, Any]) -> list[str]:
     upload, download = uses(shard, "upload-artifact"), uses(total, "download-artifact")
     checks = [
         (set(jobs) == JOBS, f"джобы {sorted(jobs)}, ждём {sorted(JOBS)}"),
-        (shard.get("if") == "github.event_name == 'pull_request'", "доли: не только на запросе"),
+        (
+            shard.get("if") == SHARD_IF,
+            "доли: не только на запросе или красная статистика их снимет",
+        ),
         (
             shard.get("strategy", {}).get("matrix", {}).get("shard") == list(range(1, 13)),
             "долей не 12",
@@ -170,6 +319,76 @@ def mutation_jobs_problems(workflow: dict[Any, Any]) -> list[str]:
         (summed.get("MUTATION_SUM") == "12", "сумма: не 12"),
         (summed.get("MIN_KILLED") == "60", "сумма: порог не 60 % — он судит здесь (A109)"),
         (set(summed) == {"MUTATION_SUM", "MIN_KILLED"}, f"сумма: лишнее в env {sorted(summed)}"),
+        (
+            step(total, SPLIT_STEP) == {"name": SPLIT_STEP, "run": SPLIT_RUN},
+            "сумма: деление порч не сверено — потерянную порчу порог не увидит",
+        ),
+        (
+            [s.get("name") for s in total.get("steps", [])][2:4]
+            == [SPLIT_STEP, "Mutation testing (сумма долей)"],
+            "сумма: сверка деления не перед порогом",
+        ),
+    ]
+    return [message for ok, message in checks if not ok]
+
+
+STATS_STEP, STATS_DIR = "Статистика порч (часть)", "reports/mutation/stats"
+STATS_RUN = """\
+mkdir -p ../reports/mutation/stats
+python3 ../scripts/tests_shards.py files "$SHARD/5" --args ../reports/mutation/files.args
+.venv/bin/python ../scripts/mutation_stats.py collect "$SHARD/5" \\
+  --tests ../reports/mutation/files.args --out ../reports/mutation/stats
+"""
+CHANGED_RUN = 'python3 scripts/mutation_stats.py changed --base "$BASE" >> "$GITHUB_OUTPUT"'
+HAS_PYTHON = "steps.code.outputs.python == 'true'"
+
+
+def stats_shard_problems(workflow: dict[Any, Any]) -> list[str]:
+    """A1920, A1925: статистика порч Python — пять частей на запросе, службы — как у `tests`; без
+    кода Python джоба выходит до установки; доли порч ждут части, берут все и отдают гейту."""
+    jobs = workflow.get("jobs", {})
+    part, shard = jobs.get("stats-shard", {}), jobs.get("mutation-shard", {})
+    strategy, gate = part.get("strategy", {}), step(part, STATS_STEP)
+    asked, kept = step(part, "Есть ли код Python"), uses(part, "upload-artifact").get("with", {})
+    fetch = uses(shard, "download-artifact")
+    got, limit = fetch.get("with", {}), part.get("timeout-minutes")
+    after = [s.get("if") for s in part.get("steps", [])[2:]]
+    judged = step(shard, "Mutation testing (доля)").get("env", {})
+    checks = [
+        (
+            part.get("if") == "github.event_name == 'pull_request'",
+            "статистика: не только на запросе",
+        ),
+        (limit == 20, f"статистика: таймаут {limit!r}, ждём 20"),
+        (strategy.get("matrix") == {"shard": SHARDS}, "статистика: частей не 5"),
+        (strategy.get("fail-fast") is False, "статистика: fail-fast снимет соседей"),
+        (
+            bool(part.get("services")) and part.get("services") == jobs["tests"].get("services"),
+            "статистика: службы базы и Redis не как у tests",
+        ),
+        (asked.get("run") == CHANGED_RUN, "статистика: код Python ищет не сценарий"),
+        (asked.get("id") == "code", "статистика: ответ о коде Python без id"),
+        (
+            len(after) == 4 and set(after) == {HAS_PYTHON},
+            f"статистика: без кода Python шаги идут {after}",
+        ),
+        (gate.get("run") == STATS_RUN, "статистика: команда части не целиком"),
+        (gate.get("env") == {"SHARD": "${{ matrix.shard }}"}, "статистика: номер не из матрицы"),
+        (gate.get("working-directory") == "backend", "статистика: каталог не backend"),
+        (set(gate) == RUN_KEYS | {"if"}, f"статистика: ключи шага {sorted(gate)}"),
+        (not own_shell(workflow, part), "статистика: своя оболочка в defaults"),
+        (kept.get("name") == "stats-shard-${{ matrix.shard }}", "статистика: имя артефакта"),
+        (kept.get("path") == f"{STATS_DIR}/", "статистика: путь артефакта"),
+        (kept.get("if-no-files-found") == "error", "статистика: пустой артефакт не отказ"),
+        (shard.get("needs") == "stats-shard", "доли: статистику не ждут"),
+        (got.get("pattern") == "stats-shard-*", "доли: не все части статистики"),
+        (got.get("path") == f"{STATS_DIR}/", "доли: путь частей"),
+        (got.get("merge-multiple") is True, "доли: части не в одном каталоге"),
+        (
+            fetch.get("continue-on-error") is True,
+            "доли: скачивание частей без continue-on-error — причину назвал бы не гейт",
+        ),
+        (judged.get("MUTATION_STATS") == STATS_DIR, "доли: гейт не знает о готовой статистике"),
     ]
     return [message for ok, message in checks if not ok]
 
@@ -209,7 +428,7 @@ def ts_shard_problems(workflow: dict[Any, Any]) -> list[str]:
         ),
         (shard.get("name") == SHARD_NAME, "доли: имя доли Python не прежнее или у TS не своё"),
         (gate.get("if") == TS, "доли TS: шаг порч не по виду"),
-        (kinds == [PY] * 4 + [TS] * 4, f"доли: условия вида у шагов {kinds}"),
+        (kinds == [PY] * 5 + [TS] * 4, f"доли: условия вида у шагов {kinds}"),
         ("MIN_KILLED" not in env, "доли TS: порог у доли — доля только считает, судит сумма TS"),
         (env.get("BUDGET_SEC") == "1800", "доли TS: бюджет не 1800 с"),
         (not (ROOT / str(env.get("LINT_PY_SRC"))).exists(), "доли TS: судят Python"),
@@ -287,16 +506,171 @@ COPIES = [
     ("A108-report-not-bound", r"\n\s*git rev-parse HEAD > coverage\.json\.head", "", "не привязан"),
     (
         "A109-mutation-always",
-        r"if: github\.event_name == 'pull_request'\n    runs-on",
+        r"if: \$\{\{ !cancelled\(\) && github\.event_name == 'pull_request' \}\}\n    runs-on",
         "if: always()\n    runs-on",
         "доли: не только на запросе",
     ),
     ("A108-diff-area", r"LINT_PY_SRC: backend\n", "LINT_PY_SRC: backend/src\n", "LINT_PY_SRC"),
-    ("A99-timeout-40", r"timeout-minutes: 45\n", "timeout-minutes: 40\n", "ждём 45"),
+    (
+        "A99-sum-timeout-40",
+        r"timeout-minutes: 10\n(?= {4}services:)",
+        "timeout-minutes: 40\n",
+        "ждём 10",
+    ),
+    (
+        "A1888-shard-timeout-45",
+        r"timeout-minutes: 20\n(?= {4}strategy:)",
+        "timeout-minutes: 45\n",
+        "ждём 20",
+    ),
+    ("A1888-four-shards", r"shard: \[1, 2, 3, 4, 5\]", "shard: [1, 2, 3, 4]", "долей не 5"),
+    ("A1888-shard-of-4", r"\$SHARD/5", "$SHARD/4", "команда доли"),
+    (
+        "A1888-fail-fast",
+        r"fail-fast: false(?=[^\n]*\n {6}matrix:\n {8}shard: \[1, 2, 3, 4, 5\])",
+        "fail-fast: true",
+        "доли набора: fail-fast",
+    ),
+    (
+        "A1888-only-pull-request",
+        r"\n {2}tests-shard:\n",
+        "\n  tests-shard:\n    if: github.event_name == 'pull_request'\n",
+        "не на каждом push",
+    ),
+    (
+        "A1888-shard-or-true",
+        r"@\.\./reports/tests/files\.args",
+        "@../reports/tests/files.args || true",
+        "команда доли",
+    ),
+    (
+        "A1888-artifact-name",
+        r"name: tests-shard-\$\{\{ matrix\.shard \}\}",
+        "name: tests-shard",
+        "имя артефакта",
+    ),
+    ("A1887-sum-no-needs", r" {4}needs: tests-shard\n", "", "сумма набора: needs"),
+    (
+        "A1887-sum-after-green",
+        r" {4}if: always\(\)\n(?= {4}runs-on)",
+        "",
+        "упавшая доля её пропустит",
+    ),
+    (
+        "A1887-sum-renamed",
+        r"\n {2}tests:\n",
+        "\n  tests:\n    name: tests (сумма)\n",
+        "имя обязательной",
+    ),
+    (
+        "A1887-result-constant",
+        r"RESULT: \$\{\{ needs\.tests-shard\.result \}\}",
+        "RESULT: success",
+        "исход долей",
+    ),
+    ("A1887-one-artifact", r"pattern: tests-shard-\*", "pattern: tests-shard-1", "все артефакты"),
+    ("A1887-count-4", r"--count 5", "--count 4", "команда суммы"),
+    (
+        "chromium-lost",
+        r"\n {6}- name: Тесты chromium \(A1434, A1435\)\n {8}run: \|\n(?: {10}[^\n]*\n)+",
+        "\n",
+        "chromium: нет шага «Тесты chromium",
+    ),
+    (
+        "chromium-profile-lost",
+        r"\n {6}- name: Профиль seccomp службы browser \(К6\)\n {8}run: .*(?=\n {6}- name: Образ)",
+        "",
+        "chromium: нет шага «Профиль seccomp",
+    ),
+    (
+        "chromium-before-sum",
+        r"(?=\n {6}# Ни одной зелёной доли)",
+        "\n      - name: Тесты chromium (A1434, A1435)\n        run: docker run browser-test\n",
+        "chromium: шаги не после суммы долей",
+    ),
+    (
+        "chromium-or-true",
+        r"-m chromium tests/test_render_service\.py",
+        "-m chromium tests/test_render_service.py || true",
+        "chromium: тело шага «Тесты chromium (A1434, A1435)» не целиком",
+    ),
+    (
+        "chromium-collect-only",
+        r"-m chromium tests/test_render_service\.py",
+        "-m chromium --collect-only tests/test_render_service.py",
+        "chromium: тело шага «Тесты chromium (A1434, A1435)» не целиком",
+    ),
+    (
+        "chromium-one-test",
+        r"-m chromium tests/test_render_service\.py",
+        "-m chromium -k a1434 tests/test_render_service.py",
+        "chromium: тело шага «Тесты chromium (A1434, A1435)» не целиком",
+    ),
+    (
+        "chromium-pipe",
+        r"-m chromium tests/test_render_service\.py",
+        "-m chromium tests/test_render_service.py | cat",
+        "chromium: тело шага «Тесты chromium (A1434, A1435)» не целиком",
+    ),
+    (
+        "chromium-with-network",
+        r"docker run --rm --network none --cap-drop ALL",
+        "docker run --rm --cap-drop ALL",
+        "chromium: тело шага «Тесты chromium (A1434, A1435)» не целиком",
+    ),
+    (
+        "chromium-image-of-another-base",
+        r" --build-arg BROWSER_IMAGE=ai-geo-audit-browser:ci",
+        "",
+        "chromium: тело шага «Образ службы browser и образ тестов chromium» не целиком",
+    ),
+    (
+        "chromium-may-fail",
+        r"(?<=- name: Тесты chromium \(A1434, A1435\)\n)",
+        "        continue-on-error: true\n",
+        "chromium: шаг «Тесты chromium (A1434, A1435)» глотает красное",
+    ),
+    (
+        "chromium-in-the-shard",
+        r'pytest -m "not chromium and not stand" --cov --cov-report=',
+        "pytest --cov --cov-report=",
+        "команда доли",
+    ),
+    (
+        "chromium-in-the-full-list",
+        r'pytest -m "not chromium and not stand" --collect-only',
+        "pytest --collect-only",
+        "команда суммы",
+    ),
+    (
+        "A1887-sum-shell-without-e",
+        r"(?<=- name: Тесты с покрытием \(сумма долей\)\n)",
+        "        shell: bash {0}\n",
+        "сумма набора: ключи шага",
+    ),
+    (
+        "A1888-shard-may-fail",
+        r"(?<=- name: Тесты с покрытием \(доля\)\n)",
+        "        continue-on-error: true\n",
+        "доли набора: ключи шага",
+    ),
+    (
+        "A1887-shell-from-defaults",
+        r"\njobs:\n",
+        "\ndefaults:\n  run:\n    shell: bash {0}\n\njobs:\n",
+        "своя оболочка в defaults",
+    ),
+    (
+        "A1894-diff-coverage-may-fail",
+        r"(?<=- name: Diff coverage\n)",
+        "        continue-on-error: true\n",
+        "покрытие изменённого: у шага",
+    ),
+    ("A1894-no-combine", r"\n[^\n]*coverage combine[^\n]*", "", "команда суммы"),
     ("A289-shard-timeout-30", r"timeout-minutes: 60\n", "timeout-minutes: 30\n", "ждём 60"),
     (
         "A289-budget-1200",
-        r'BUDGET_SEC: "3000"(?=\n {8}run:)',
+        r'BUDGET_SEC: "3000"(?=\n {10}MUTATION_STATS)',
         'BUDGET_SEC: "1200"',
         "бюджет не 3000 с",
     ),
@@ -310,13 +684,18 @@ COPIES = [
         "shard: [1, 2, 3, 4, 5, 6, 7, 8]",
         "долей не 12",
     ),
-    ("A289-fail-fast", r"fail-fast: false", "fail-fast: true", "fail-fast"),
+    (
+        "A289-fail-fast",
+        r"fail-fast: false(?= +# упавшая доля не снимает соседей: сумма)",
+        "fail-fast: true",
+        "доли: fail-fast",
+    ),
     ("A289-shard-of-8", r"\{\{ matrix\.shard \}\}/12", "{{ matrix.shard }}/8", "не k/12"),
     ("A289-sum-of-8", r'MUTATION_SUM: "12"', 'MUTATION_SUM: "8"', "сумма: не 12"),
     ("A289-sum-threshold-50", r'MIN_KILLED: "60"', 'MIN_KILLED: "50"', "сумма: порог не 60 %"),
     (
         "A289-threshold-on-shard",
-        r'(?=          BUDGET_SEC: "3000"\n {8}run:)',
+        r'(?=          BUDGET_SEC: "3000"\n {10}MUTATION_STATS)',
         '          MIN_KILLED: "60"\n',
         "порог у доли",
     ),
@@ -355,7 +734,7 @@ COPIES = [
     ("redis-ready-no-auth", r"\n {10}REDISCLI_AUTH: \S+", "", "REDISCLI_AUTH"),
     (
         "A289-step-back-in-tests",
-        r"(?=\n  # Ход 3 «Скорости CI»)",
+        r"(?=\n  # Набор — на пяти машинах)",
         "\n      - name: Mutation testing (changed files, budgeted)\n"
         "        run: bash scripts/lint/check_mutation_gate.sh\n",
         "шаг остался в tests",
@@ -365,6 +744,64 @@ COPIES = [
         r"postgres:16-alpine@sha256:[0-9a-f]{64}",
         "postgres:16-alpine",
         "образ",
+    ),
+    # Статистика порч Python (A1920, A1925): якорь — строка одной этой джобы.
+    (
+        "A1925-stats-on-push",
+        r"if: github\.event_name == 'pull_request'(?=\n {4}runs-on: \S+\n {4}timeout-minutes: 20)",
+        "if: always()",
+        "статистика: не только на запросе",
+    ),
+    (
+        "A1920-stats-four-parts",
+        r"# упавшая часть не снимает.*\n {6}matrix:\n {8}shard: \[1, 2, 3, 4, 5\]",
+        "\n      matrix:\n        shard: [1, 2, 3, 4]",
+        "статистика: частей не 5",
+    ),
+    (
+        "A1920-stats-fail-fast",
+        r"fail-fast: false(?= +# упавшая часть не снимает соседей)",
+        "fail-fast: true",
+        "статистика: fail-fast",
+    ),
+    (
+        "A1925-stats-install-always",
+        r"- name: Инструменты из замка\n {8}if: steps\.code\.outputs\.python == 'true'\n",
+        "- name: Инструменты из замка\n",
+        "статистика: без кода Python",
+    ),
+    (
+        "A1925-stats-own-question",
+        r"run: python3 scripts/mutation_stats\.py changed --base",
+        "run: python3 scripts/mutation_stats.py changed --root . --base",
+        "статистика: код Python ищет не сценарий",
+    ),
+    (
+        "A1920-stats-or-true",
+        r"(?<=--out \.\./reports/mutation/stats)\n",
+        " || true\n",
+        "статистика: команда части",
+    ),
+    (
+        "A1921-stats-empty-upload",
+        r"path: reports/mutation/stats/\n {10}if-no-files-found: error",
+        "path: reports/mutation/stats/\n          if-no-files-found: warn",
+        "статистика: пустой артефакт",
+    ),
+    ("A1921-shards-do-not-wait", r" {4}needs: stats-shard\n", "", "доли: статистику не ждут"),
+    ("A1921-one-part", r"pattern: stats-shard-\*", "pattern: stats-shard-1", "доли: не все части"),
+    (
+        "A1924-gate-without-stats",
+        r"\n {10}MUTATION_STATS: reports/mutation/stats",
+        "",
+        "доли: гейт не знает",
+    ),
+    ("A1927-sum-of-8", r"shards --count 12", "shards --count 8", "деление порч"),
+    (
+        "A1927-split-may-fail",
+        r"- name: Порчи Python поделены без потерь\n",
+        "- name: Порчи Python поделены без потерь\n        continue-on-error: true\n",
+        "сумма: деление порч",
     ),
     # Порчи TS (A386, A890): якорь — строка, единственная в тексте, или две строки целиком (L198).
     ("A890-kind-not-on-base", r"\n {8}kind: \[py\]", "", "доли TS: вид не у основы"),

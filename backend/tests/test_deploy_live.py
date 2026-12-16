@@ -308,34 +308,37 @@ def test_a182_live_put_secret_counts_the_owner_names(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, owner: dict[str, str] | None
 ) -> None:
     """A182, К6: итог `put-secret` — «внесено N» по числу имён файла владельца, тем же, что ждёт
-    вывод выката, а не литералом; у файла владельца образца — 21 имя (с ключами срока Ч3.7)."""
+    вывод выката, а не литералом; у файла владельца образца — все имена «задаёт владелец»."""
     live = put_secret_live(monkeypatch, tmp_path, "внесено: {}\n".format)
     if owner is not None:
         monkeypatch.setattr(live, "OWNER", owner)
     count = len(live.OWNER)
-    assert count == (21 if owner is None else 2)
+    named = [name for name, mark in deploy_block().items() if mark == live.MARKS[1]]
+    assert count == (len(named) if owner is None else 2)
     assert live.step_put_secret() == f"код 0, внесено {count}, входящий удалён"
 
 
 def test_a182_live_put_secret_said_count_is_a_whole_number(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A182, К6: «внесено: 210» при 21 имени владельца — красное: число сверяется целым, а не
+    """A182, К6: «внесено: 20» при двух именах владельца — красное: число сверяется целым, а не
     подстрокой."""
     live = put_secret_live(monkeypatch, tmp_path, "внесено: {}0\n".format)
+    monkeypatch.setattr(live, "OWNER", {"SITE_DOMAIN": "example.test", "WEB_PORT": "18180"})
     with pytest.raises(
-        live.LiveError, match=r"^put-secret — код 0, внесено 210, в файле владельца 21$"
+        live.LiveError, match=r"^put-secret — код 0, внесено 20, в файле владельца 2$"
     ):
         live.step_put_secret()
 
 
 def test_a182_live_step_runs_after_the_oracle_in_the_stack_job() -> None:
     """A182, план «Исполнение рисковых путей»: шаг живых прогонов — в джобе `stack`, после
-    оракула, под sudo с переменной машины CI."""
+    оракула, последним, под sudo с переменной машины CI; между ними — только стенд службы browser
+    (К7) и его установка: стенд убирает стек живого подъёма до этого шага."""
     steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["stack"]["steps"]
     runs = [step.get("run", "") for step in steps]
     oracle = runs.index("python3 scripts/stack_oracle.py")
-    assert runs[oracle + 1 :] == [STEP]
+    assert runs[-1] == STEP and runs.index(STEP) > oracle
 
 
 def test_a183_live_steps_in_order_last_after_the_moves() -> None:
@@ -567,9 +570,10 @@ def test_a187_live_up_steps_pass_the_plan_cases(
         step()
     no = "дайджест из итога публикации"
     ssh = "git@github.com:Example-Owner/ai-geo-audit.git"
+    digests = "".join(f"; нет --{role}-digest — {no}" for role in tool.ROLES.values())
     assert calls == [
         (
-            (f"{REFUSAL}; нет --backend-digest — {no}; нет --web-digest — {no}",),
+            (f"{REFUSAL}{digests}",),
             ("abc1234",),
             ORIGIN,
             False,
@@ -662,3 +666,22 @@ def test_a187_live_tree_step_red_when_the_tree_moved(
     with pytest.raises(live.LiveError, match="дерево переключено"):
         live.step_up_tree()
     assert not (tmp_path / "live-stray.txt").exists()
+
+
+def test_the_live_overlay_check_gives_every_image_of_the_deploy() -> None:
+    """Проверка наложения живым шагом задаёт образы так, как их пишет выкат: каждое имя `IMAGES`
+    `deploy.py`, путь — `…-<роль>`, ссылка — по дайджесту. Без образа `browser` боевое наложение
+    (`${BROWSER_IMAGE:?…}`) отказывает, и шаг краснеет только на раннере."""
+    live = load()
+    assert list(live.IMAGES) == list(tool.IMAGES)
+    for name, role in tool.ROLES.items():
+        assert re.fullmatch(rf"[a-z0-9./-]+-{role}@sha256:[0-9a-f]{{64}}", live.IMAGES[name])
+
+
+def test_the_live_up_digests_are_every_digest_flag_of_up() -> None:
+    """Отказы `up` живого шага дают дайджест каждого образа выката: без флага роли `up`
+    отказывает входом раньше того отказа, который шаг ждёт."""
+    live = load()
+    flags = live.DIGESTS[::2]
+    assert list(flags) == [f"--{role}-digest" for role in tool.ROLES.values()]
+    assert all(re.fullmatch(r"sha256:[0-9a-f]{64}", value) for value in live.DIGESTS[1::2])

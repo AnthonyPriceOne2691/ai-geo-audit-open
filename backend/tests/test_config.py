@@ -83,6 +83,8 @@ CASES = [
     ("CRAWL_BOT_NAME", "Audit_Bot-x", config.CrawlSettings, "bot_name", "Audit_Bot-x"),
     ("CRAWL_BOT_INFO_URL", "https://bot.example/", config.CrawlSettings, "bot_info_url", None),
     ("CRAWL_ROBOTS_ATTEMPTS", "4", config.CrawlSettings, "robots_attempts", 4),
+    ("CRAWL_PAGE_ATTEMPTS", "2", config.CrawlSettings, "page_attempts", 2),
+    ("CRAWL_COPY_BUDGET_MIB", "512", config.CrawlSettings, "copy_budget_mib", 512),
     ("CRAWL_ROBOTS_RETRY_SECONDS", "0.5", config.CrawlSettings, "robots_retry_seconds", 0.5),
     ("CRAWL_URGENT_PAUSE_SECONDS", "0.3", config.CrawlSettings, "urgent_pause_seconds", 0.3),
     ("CRAWL_ECONOMY_PAUSE_SECONDS", "3", config.CrawlSettings, "economy_pause_seconds", 3),
@@ -133,6 +135,7 @@ CASES = [
                     ("AUDIT_FORECAST_ECONOMY_PAGE_MS", "forecast_economy_page_ms"),
                 )
             ),
+            ("AUDIT_PROFILE_HOSTS", ",".join(params_sample.TWO.profile_hosts), "profile_hosts"),
         )
     ),
     ("PAGESPEED_API_KEY", "psi-case-label-x", config.PsiSettings, "key", None),
@@ -142,6 +145,7 @@ CASES = [
     ("PSI_RETRY_SECONDS", "30", config.PsiSettings, "retry_seconds", 30),
     ("PSI_STAGE_SECONDS_URGENT", "600", config.PsiSettings, "stage_seconds_urgent", 600),
     ("PSI_STAGE_SECONDS_ECONOMY", "7200", config.PsiSettings, "stage_seconds_economy", 7200),
+    ("REPORT_STOPLIST_FILE", "/run/list", config.ReportSettings, "stoplist_file", "/run/list"),
 ]
 
 
@@ -237,13 +241,13 @@ def access_refusal(
     return [(error["loc"], error["msg"]) for error in refused.value.errors()]
 
 
-@pytest.mark.parametrize("raw", ["0", "-1"])
-def test_a_render_limit_below_one_is_refused(raw: str) -> None:
+@pytest.mark.parametrize("value", [0, -1])
+def test_a_render_limit_below_one_is_refused(value: int) -> None:
     """Предел протокола службы браузера — целое больше нуля: 0 и меньше — отказ словами, 1 —
-    годно."""
-    with pytest.raises(ValidationError, match=f"целое больше нуля, а не {raw}"):
-        config.RenderSettings(RENDER_MESSAGES_MAX=raw)
-    assert config.RenderSettings(RENDER_MESSAGES_MAX="1").messages_max == 1
+    годно. Здесь — число; запись ключа строкой судит правило службы (`test_render_protocol`)."""
+    with pytest.raises(ValidationError, match=f"целое больше нуля, а не {value}"):
+        config.RenderSettings(RENDER_MESSAGES_MAX=value)
+    assert config.RenderSettings(RENDER_MESSAGES_MAX=1).messages_max == 1
 
 
 def test_a154_idle_default() -> None:
@@ -647,3 +651,11 @@ def test_a13_dev_database_is_the_compose_one_on_5462() -> None:
     assert "@localhost:5462/" in config.StorageSettings().database_url.get_secret_value()
     assert '"127.0.0.1:5462:5432"' in compose
     assert re.search(r"(?m)^name: ai-geo-audit-dev$", compose)
+
+
+def test_a1062_speed_key_comes_only_to_the_worker_and_may_be_blank() -> None:
+    """A1062: в основном файле compose ключ замера скорости — только у worker и пустой
+    подстановкой: без ключа в файле сервера команды compose не падают."""
+    name = "PAGESPEED_API_KEY"
+    found = {service: env[name] for service, env in compose_environment().items() if name in env}
+    assert found == {"worker": f"${{{name}:-}}"}

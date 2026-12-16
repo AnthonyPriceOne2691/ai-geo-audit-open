@@ -1,18 +1,24 @@
 """Создание аудита (Ч3.1): своя транзакция под замком `AUDIT_START`, исход значением.
 
 Порядок спеки: в начатой транзакции — отказ до замка, её не трогаем; ввод — функциями Ч3.1а до
-запроса к базе; первыми запросами — предел ожидания и замок; под замком — пары из настройки,
-активная редакция, версия набора `FOR SHARE` с `populate_existing`, сверка пары «версия —
+запроса к базе, в потоке; первыми запросами — предел ожидания и замок; под замком — пары из
+настройки, активная редакция, версия набора `FOR SHARE` с `populate_existing`, сверка пары «версия —
 редакция» `codes_of`, поиск «такого же» столбцами, вставка «в очереди» с прогнозом длительности
-(Ч3.7, посчитан до базы) и явная фиксация. Код 55P03
-на замке и на любом запросе работы — отказ «другая запись»; сбой до фиксации — «аудит не создан»,
-на фиксации — `rollback()` и «мог быть создан». Тексты исключений базы, драйвера и кодека в отказы
-и сбои не идут (L57). Уровень — READ COMMITTED, умолчание базы: под REPEATABLE READ снимок взял бы
-первый запрос до ожидания замка, и поиск не увидел бы аудит первого (L246).
+(Ч3.7, посчитан до базы) и явная фиксация. Код 55P03 на замке и на любом запросе работы — отказ
+«другая запись»; сбой до фиксации — «аудит не создан», на фиксации — `rollback()` и «мог быть
+создан». Тексты исключений базы, драйвера и кодека в отказы и сбои не идут (L57). Уровень — READ
+COMMITTED, умолчание базы: под REPEATABLE READ снимок взял бы первый запрос до ожидания замка, и
+поиск не увидел бы аудит первого (L246).
+
+Запуск по HTTP (Ч3.9в1) — аргумент `launch`: сразу за замком — ключ запроса (свой повтор — исход
+без записи `replay`, чужое тело — `KeyTakenError`), перед вставкой — автор для журнала смен статуса,
+после неё — строка ключа. Без `launch` поведение прежнее. Отказы, которые маршрут отвечает иначе,
+различает класс, а не текст: `AuditBusyError`, `AuditSetError`, `AuditUnsetError`.
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from typing import Final, NamedTuple, cast
 
@@ -21,10 +27,11 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ai_geo_audit import config
-from ai_geo_audit.audits import forecast
+from ai_geo_audit.audits import forecast, request_keys
 from ai_geo_audit.audits.domain import AuditRefusedError, display
 from ai_geo_audit.audits.models import ACTIVE, WORDS, Audit, AuditMode, AuditStatus
 from ai_geo_audit.audits.params import Limits, Params, check_locale, check_params
+from ai_geo_audit.audits.request_keys import Launch
 from ai_geo_audit.reference.models import ReferenceRevision
 from ai_geo_audit.reference.store import NOT_LOADED, NotLoadedError, active_revision
 from ai_geo_audit.sets import service
@@ -51,6 +58,7 @@ OFF_CATALOG: Final = (
 )
 CREATED: Final = "создан: № {}, {}"
 SAME: Final = "такой же аудит уже идёт: № {}, {}, {}"
+REPLAY: Final = "повтор запроса: аудит № {} уже создан, {}"
 WRITE_FAILED: Final = "сбой записи: {} — аудит не создан, повторите"
 COMMIT_FAILED: Final = (
     "сбой на фиксации: {} — аудит мог быть создан; перечитайте аудиты перед повтором"
@@ -62,6 +70,18 @@ REASONS: Final = (
 )
 
 
+class AuditBusyError(AuditRefusedError):
+    """Замок создания или строку версии дольше предела держит другая запись — повторить позже."""
+
+
+class AuditSetError(AuditRefusedError):
+    """Набор не годится: версии нет, она не активна или её коды — не под редакцию и каталоги."""
+
+
+class AuditUnsetError(AuditRefusedError):
+    """Ключ настроек не задан: сбой сервиса, а не ввода — исправляет не тот, кто создаёт."""
+
+
 class AuditWriteError(RuntimeError):
     """Сбой до фиксации: транзакция откатилась, аудит не создан."""
 
@@ -71,12 +91,19 @@ class AuditCommitError(RuntimeError):
 
 
 class Created(NamedTuple):
-    """Исход создания: номер аудита, его статус, слова исхода, записан ли."""
+    """Исход создания: номер аудита, его статус, слова исхода, записан ли; `replay` — тот же
+    запрос уже создал этот аудит раньше."""
 
     number: int
     status: AuditStatus
     words: str
     written: bool
+    replay: bool = False
+
+    @property
+    def ring(self) -> bool:
+        """Звонок очереди нужен только новому аудиту."""
+        return self.written
 
 
 def _limits() -> Limits:
@@ -92,7 +119,7 @@ def _limits() -> Limits:
             config.need(audit, "competitors_max"),
         )
     except config.NotSetError as missing:
-        raise AuditRefusedError(str(missing)) from None
+        raise AuditUnsetError(str(missing)) from None
 
 
 def _forecast(params: Params) -> int:
@@ -102,24 +129,28 @@ def _forecast(params: Params) -> int:
     try:
         return forecast.seconds(AuditMode(params.mode), params.page_limit)
     except config.NotSetError as missing:
-        raise AuditRefusedError(str(missing)) from None
+        raise AuditUnsetError(str(missing)) from None
 
 
 async def create_audit(
-    session: AsyncSession, raw: Mapping[str, object], *, set_version_id: object
+    session: AsyncSession,
+    raw: Mapping[str, object],
+    *,
+    set_version_id: object,
+    launch: Launch | None = None,
 ) -> Created:
     """Аудит «в очереди» по вводу человека и версии набора — порядок спеки. Создан — фиксация;
-    «такой же» — исход без записи и откат; отказ — `AuditRefusedError` и откат; сбой —
-    `AuditWriteError` или `AuditCommitError`. После любого исхода, кроме отказа в начатой
-    транзакции, сессия не в транзакции и замка `AUDIT_START` у неё нет."""
+    «такой же» и, с `launch`, свой повтор — исходы без записи и откат; отказ — `AuditRefusedError`
+    и откат; сбой — `AuditWriteError` или `AuditCommitError`. После любого исхода, кроме отказа в
+    начатой транзакции, сессия не в транзакции и замка `AUDIT_START` у неё нет."""
     if session.in_transaction():
         raise AuditRefusedError(NOT_FRESH)
-    params = check_params(raw, _limits())
+    params = await asyncio.to_thread(check_params, raw, _limits())
     seconds = _forecast(params)
     if type(set_version_id) is not int:
         raise AuditRefusedError(NO_SET)
     try:
-        outcome = await _work(session, params, set_version_id, seconds)
+        outcome = await _work(session, params, set_version_id, seconds, launch)
     except AuditRefusedError:
         await session.rollback()
         raise
@@ -137,9 +168,16 @@ async def create_audit(
     return outcome
 
 
-async def _work(session: AsyncSession, params: Params, version_id: int, seconds: int) -> Created:
-    """Шаги под замком по порядку спеки: версия и пара читаются раньше поиска такого же."""
+async def _work(
+    session: AsyncSession, params: Params, version_id: int, seconds: int, launch: Launch | None
+) -> Created:
+    """Шаги под замком по порядку спеки: ключ запроса — первым, версия и пара читаются раньше поиска
+    такого же."""
     await _lock(session)
+    if launch is not None:
+        before = await replayed(session, launch)
+        if before is not None:
+            return before
     params = await _locale(session, params)
     revision = await _revision(session)
     version = await _version(session, version_id)
@@ -147,8 +185,29 @@ async def _work(session: AsyncSession, params: Params, version_id: int, seconds:
     same = await _same(session, params)
     if same is not None:
         return same
+    if launch is not None:
+        await _author(session, launch.user_id)
     number, status = await insert_audit(session, params, version_id, revision.id, seconds)
+    if launch is not None:
+        await request_keys.keep(session, launch, number)
     return Created(number, status, CREATED.format(number, WORDS[status]), written=True)
+
+
+async def replayed(session: AsyncSession, launch: Launch) -> Created | None:
+    """Исход повтора — аудит, который этот запрос уже создал, с нынешним статусом; `None` — запрос
+    новый. Ключ другого запроса — `KeyTakenError`."""
+    done = await request_keys.seen(session, launch)
+    if done is None:
+        return None
+    query = select(Audit.id, Audit.status).where(Audit.id == done.audit_id)
+    number, status = (await session.execute(query)).one()
+    return Created(number, status, REPLAY.format(number, WORDS[status]), False, replay=True)
+
+
+async def _author(session: AsyncSession, user_id: int) -> None:
+    """Автор строки «— → в очереди»: настройка транзакции, её читает триггер журнала (Ч3.9б)."""
+    setting = text("SELECT set_config('ai_geo_audit.author', :author, true)")
+    await session.execute(setting, {"author": str(user_id)})
 
 
 async def _lock(session: AsyncSession) -> None:
@@ -188,12 +247,12 @@ async def _version(session: AsyncSession, version_id: int) -> CheckSetVersion:
     )
     found = (await session.execute(query)).first()
     if found is None:
-        raise AuditRefusedError(service.NO_VERSION.format(version_id))
+        raise AuditSetError(service.NO_VERSION.format(version_id))
     version, name = found
     if version.status == VersionStatus.DRAFT:
-        raise AuditRefusedError(service.DRAFT.format(name, version.number))
+        raise AuditSetError(service.DRAFT.format(name, version.number))
     if version.status != VersionStatus.ACTIVE:
-        raise AuditRefusedError(NOT_ACTIVE.format(name, version.number))
+        raise AuditSetError(NOT_ACTIVE.format(name, version.number))
     return version
 
 
@@ -209,7 +268,7 @@ async def _pair(session: AsyncSession, version_id: int, revision: ReferenceRevis
             for templates, reason in REASONS
             if any(line.startswith(tuple(t.split("{}")[0] for t in templates)) for line in lines)
         ]
-        raise AuditRefusedError("\n".join([*lines, *found])) from None
+        raise AuditSetError("\n".join([*lines, *found])) from None
 
 
 async def _same(session: AsyncSession, params: Params) -> Created | None:
@@ -248,5 +307,5 @@ def _failure(failure: Exception) -> AuditRefusedError | AuditWriteError:
     """55P03 на замке или на строке версии — отказ «другая запись»; иное — «аудит не создан»."""
     sqlstate = getattr(failure.orig, "sqlstate", None) if isinstance(failure, DBAPIError) else None
     if sqlstate == _LOCK_NOT_AVAILABLE:
-        return AuditRefusedError(BUSY.format(LOCK_WAIT_SECONDS))
+        return AuditBusyError(BUSY.format(LOCK_WAIT_SECONDS))
     return AuditWriteError(WRITE_FAILED.format(type(failure).__name__))

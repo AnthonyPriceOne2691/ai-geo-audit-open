@@ -63,8 +63,9 @@ TAIL_LINES = 30
 BUSY = "smoke уже идёт в этой копии"
 FOREIGN = "судится чужой пакет"
 #: Команда шага «Тесты с покрытием» без `--cov…` (A372); `uv` — только с `--no-sync` (A377).
-#: Метка `chromium` снята, как в CI: тесты с Chromium идут в образе службы (Ч4.7а1).
-S2_COMMAND = ("uv", "run", "--no-sync", "pytest", "-m", "not chromium")
+#: Метки `chromium` и `stand` сняты, как в CI: тесты с Chromium идут в образе службы (Ч4.7а1),
+#: стенд — против поднятого стека в джобе `stack` (Ч4.7а2).
+S2_COMMAND = ("uv", "run", "--no-sync", "pytest", "-m", "not chromium and not stand")
 #: Строка таблицы README: id и предел в секундах — последний столбец (A375).
 ROW = re.compile(r"(?m)^\|\s*(S\d+)\s*\|.*\|\s*(\d+)\s*с\s*\|\s*$")
 TEST_NAME = re.compile(r"audit_test_[0-9a-f]{10}")

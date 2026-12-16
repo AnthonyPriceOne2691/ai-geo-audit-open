@@ -10,7 +10,8 @@
 После фиксации действия с аудитом (Ч3.5а) звонит `after_commit`, когда исход говорит «звонок
 нужен»: освободился слот или появился ждущий. Исход — любой объект с номером и признаком звонка
 (`queue` слоем ниже `audits`). Redis недоступен — строка журнала сервиса без адреса и пароля:
-действие уже зафиксировано, ждущего возьмёт следующий звонок.
+действие уже зафиксировано, ждущего возьмёт следующий звонок. Так же звонит создание по HTTP
+(Ч3.9в1) — клиентом `ring_client`, одним на приложение.
 """
 
 from __future__ import annotations
@@ -20,12 +21,16 @@ import secrets
 from typing import Final, Protocol
 
 from redis import Redis
+from redis.backoff import NoBackoff
 from redis.exceptions import RedisError
+from redis.retry import Retry
 from rq.job import Job
 
 from ai_geo_audit.queue.contract import FAILED_TTL_SECONDS, RUN_AUDIT, audit_queue
 
 RING_PREFIX = "ring-"
+#: Срок соединения и каждого ответа Redis, с: работа уже записана, ответ человеку звонка не ждёт.
+RING_SECONDS: Final = 2.0
 NOT_SENT: Final = "звонок не ушёл: аудит № %s ждёт следующего события"
 
 log = logging.getLogger("ai_geo_audit.queue")
@@ -39,6 +44,17 @@ class Rings(Protocol):
 
     @property
     def ring(self) -> bool: ...
+
+
+def ring_client(url: str) -> Redis:
+    """Синхронный клиент звонка: rq другого не берёт. Повторов нет, срок — `RING_SECONDS`; до первой
+    команды не соединяется."""
+    return Redis.from_url(
+        url,
+        socket_timeout=RING_SECONDS,
+        socket_connect_timeout=RING_SECONDS,
+        retry=Retry(NoBackoff(), 0),
+    )
 
 
 def ring(connection: Redis) -> Job:

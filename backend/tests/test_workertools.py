@@ -13,6 +13,8 @@ from pathlib import Path
 import pytest
 import workertools
 
+pytestmark = pytest.mark.usefixtures("hang_dump")
+
 #: «Воркер» с «процессом задачи», как у rq: потомок после форка уходит в свою группу и сам пишет
 #: свой номер — уже из своей группы. Номер от родителя сразу после форка опережал `setpgrp`
 #: потомка, и предусловие теста читало группу воркера (decisions 2026-12-09).

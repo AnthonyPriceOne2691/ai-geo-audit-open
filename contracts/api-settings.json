@@ -1,0 +1,313 @@
+{
+  "about": "Образцы ответов маршрутов настроек и ключей (Ч1.12б). Отказы — contracts/api-refusals.json. Сервис сверяет с файлом тест backend/tests/test_settings_contract.py: ключи и виды значений на каждом уровне. Почты, подсказки и отпечатки — выдуманные.",
+  "samples": [
+    {
+      "id": "settings",
+      "method": "GET",
+      "path": "/api/settings",
+      "note": "Чтение: три настройки записаны. Без строк в базе — умолчание, version 0, changed_at и changed_by — null",
+      "status": 200,
+      "body": {
+        "audits_parallel": {
+          "word": "Аудитов одновременно",
+          "value": 5,
+          "version": 1,
+          "problem": null,
+          "changed_at": "2026-12-15T09:30:00Z",
+          "changed_by": "rukovoditel@example.test",
+          "min": 1,
+          "max": 10,
+          "copies": 3
+        },
+        "audit_locales": {
+          "word": "Страны и языки аудита",
+          "value": [
+            [
+              "DE",
+              "de"
+            ],
+            [
+              "US",
+              "en"
+            ]
+          ],
+          "version": 1,
+          "problem": null,
+          "changed_at": "2026-12-15T09:30:00Z",
+          "changed_by": "rukovoditel@example.test",
+          "max_pairs": 300
+        },
+        "score_rule": {
+          "word": "Правило оценки",
+          "value": {
+            "weights": {
+              "critical": 8,
+              "important": 7,
+              "low": 5
+            },
+            "middle_share": "0.625"
+          },
+          "version": 1,
+          "problem": null,
+          "changed_at": "2026-12-15T09:30:00Z",
+          "changed_by": "rukovoditel@example.test",
+          "levels": [
+            "critical",
+            "important",
+            "low"
+          ]
+        }
+      }
+    },
+    {
+      "id": "settings-invalid",
+      "method": "GET",
+      "path": "/api/settings",
+      "note": "В базе негодное число: problem — беда словами, value и version — null; правка — с expected null",
+      "status": 200,
+      "body": {
+        "audits_parallel": {
+          "word": "Аудитов одновременно",
+          "value": null,
+          "version": null,
+          "problem": "Аудитов одновременно: в базе 50 — вне 1–10",
+          "changed_at": null,
+          "changed_by": null,
+          "min": 1,
+          "max": 10,
+          "copies": 3
+        },
+        "audit_locales": {
+          "word": "Страны и языки аудита",
+          "value": [
+            [
+              "DE",
+              "de"
+            ],
+            [
+              "US",
+              "en"
+            ]
+          ],
+          "version": 1,
+          "problem": null,
+          "changed_at": "2026-12-15T09:30:00Z",
+          "changed_by": "rukovoditel@example.test",
+          "max_pairs": 300
+        },
+        "score_rule": {
+          "word": "Правило оценки",
+          "value": {
+            "weights": {
+              "critical": 8,
+              "important": 7,
+              "low": 5
+            },
+            "middle_share": "0.625"
+          },
+          "version": 1,
+          "problem": null,
+          "changed_at": "2026-12-15T09:30:00Z",
+          "changed_by": "rukovoditel@example.test",
+          "levels": [
+            "critical",
+            "important",
+            "low"
+          ]
+        }
+      }
+    },
+    {
+      "id": "audits-parallel-written",
+      "method": "POST",
+      "path": "/api/settings/audits-parallel",
+      "note": "Тело: {\"expected\": 0, \"value\": 5}. То же значение — written false",
+      "status": 200,
+      "body": {
+        "setting": {
+          "word": "Аудитов одновременно",
+          "value": 5,
+          "version": 1,
+          "problem": null,
+          "changed_at": "2026-12-15T09:30:00Z",
+          "changed_by": "rukovoditel@example.test",
+          "min": 1,
+          "max": 10,
+          "copies": 3
+        },
+        "written": true
+      }
+    },
+    {
+      "id": "audit-locales-written",
+      "method": "POST",
+      "path": "/api/settings/audit-locales",
+      "note": "Тело: {\"expected\": 0, \"value\": [[\"de\", \"DE\"], [\"US\", \"en\"]]}",
+      "status": 200,
+      "body": {
+        "setting": {
+          "word": "Страны и языки аудита",
+          "value": [
+            [
+              "DE",
+              "de"
+            ],
+            [
+              "US",
+              "en"
+            ]
+          ],
+          "version": 1,
+          "problem": null,
+          "changed_at": "2026-12-15T09:30:00Z",
+          "changed_by": "rukovoditel@example.test",
+          "max_pairs": 300
+        },
+        "written": true
+      }
+    },
+    {
+      "id": "score-rule-written",
+      "method": "POST",
+      "path": "/api/settings/score-rule",
+      "note": "Тело: {\"expected\": 0, \"value\": {\"weights\": {\"critical\": 8, \"important\": 7, \"low\": 5}, \"middle_share\": \"0.625\"}}. Веса и доля в образце выдуманы; levels — уровни по убыванию важности",
+      "status": 200,
+      "body": {
+        "setting": {
+          "word": "Правило оценки",
+          "value": {
+            "weights": {
+              "critical": 8,
+              "important": 7,
+              "low": 5
+            },
+            "middle_share": "0.625"
+          },
+          "version": 1,
+          "problem": null,
+          "changed_at": "2026-12-15T09:30:00Z",
+          "changed_by": "rukovoditel@example.test",
+          "levels": [
+            "critical",
+            "important",
+            "low"
+          ]
+        },
+        "written": true
+      }
+    },
+    {
+      "id": "keys",
+      "method": "GET",
+      "path": "/api/keys",
+      "note": "Три состояния: открывается, не задан, не открывается (readable false) — ключ вписывают заново",
+      "status": 200,
+      "body": {
+        "items": [
+          {
+            "name": "openai",
+            "word": "OpenAI",
+            "is_set": true,
+            "hint": "3f7a",
+            "fingerprint": "aaaa00001111",
+            "readable": true,
+            "changed_at": "2026-12-15T09:30:00Z",
+            "changed_by": "admin@example.test"
+          },
+          {
+            "name": "anthropic",
+            "word": "Claude",
+            "is_set": false,
+            "hint": null,
+            "fingerprint": null,
+            "readable": null,
+            "changed_at": null,
+            "changed_by": null
+          },
+          {
+            "name": "gemini",
+            "word": "Gemini",
+            "is_set": false,
+            "hint": null,
+            "fingerprint": null,
+            "readable": null,
+            "changed_at": null,
+            "changed_by": null
+          },
+          {
+            "name": "perplexity",
+            "word": "Perplexity",
+            "is_set": false,
+            "hint": null,
+            "fingerprint": null,
+            "readable": null,
+            "changed_at": null,
+            "changed_by": null
+          },
+          {
+            "name": "ahrefs",
+            "word": "Ahrefs",
+            "is_set": false,
+            "hint": null,
+            "fingerprint": null,
+            "readable": null,
+            "changed_at": null,
+            "changed_by": null
+          },
+          {
+            "name": "pagespeed",
+            "word": "PageSpeed Insights",
+            "is_set": true,
+            "hint": "9c21",
+            "fingerprint": "bbbb00002222",
+            "readable": false,
+            "changed_at": "2026-12-15T09:30:00Z",
+            "changed_by": "admin@example.test"
+          }
+        ]
+      }
+    },
+    {
+      "id": "key-set",
+      "method": "POST",
+      "path": "/api/keys/{name}",
+      "note": "Тело: expected — fingerprint из чтения или null, value, password. outcome: «задан» или «без изменений»",
+      "status": 200,
+      "body": {
+        "key": {
+          "name": "openai",
+          "word": "OpenAI",
+          "is_set": true,
+          "hint": "3f7a",
+          "fingerprint": "aaaa00001111",
+          "readable": true,
+          "changed_at": "2026-12-15T09:30:00Z",
+          "changed_by": "admin@example.test"
+        },
+        "outcome": "задан",
+        "written": true
+      }
+    },
+    {
+      "id": "key-dropped",
+      "method": "POST",
+      "path": "/api/keys/{name}/drop",
+      "note": "Тело: expected, password. outcome: «снят» или «не был задан»",
+      "status": 200,
+      "body": {
+        "key": {
+          "name": "openai",
+          "word": "OpenAI",
+          "is_set": false,
+          "hint": null,
+          "fingerprint": null,
+          "readable": null,
+          "changed_at": null,
+          "changed_by": null
+        },
+        "outcome": "снят",
+        "written": true
+      }
+    }
+  ]
+}

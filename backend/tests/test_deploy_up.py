@@ -1,4 +1,4 @@
-"""Скрипт выката, вход `deploy.py up` (Ч1.6в-1): A187, строки 1–3 — полный SHA и оба дайджеста,
+"""Скрипт выката, вход `deploy.py up` (Ч1.6в-1): A187, строки 1–3 — полный SHA и три дайджеста,
 дерево на SHA, путь образов только из адреса `origin` вида https://github.com/<владелец>/<имя>.
 Отказ — до первой команды докера, словами, без адреса и значений; дерево скрипт не переключает.
 Машина — подставной исполнитель с записями пробы `git` (`deploy_records`); без Docker и без
@@ -24,13 +24,14 @@ from deploy_fakes import (
     server_values,
     tool,
     tree_roles,
+    wall_up,
     write_env,
 )
 
 #: Образы db и redis — из настоящего основного файла compose.
 BASE_IMAGES = base_images()
-BACKEND, WEB = "sha256:" + "be" * 32, "sha256:" + "0e" * 32
-GOOD = (rec.SHA, "--backend-digest", BACKEND, "--web-digest", WEB)
+BACKEND, WEB, BROWSER = "sha256:" + "be" * 32, "sha256:" + "0e" * 32, "sha256:" + "b0" * 32
+GOOD = (rec.SHA, "--backend-digest", BACKEND, "--web-digest", WEB, "--browser-digest", BROWSER)
 NO_DIGEST = "нет {} — дайджест из итога публикации"
 BAD_DIGEST = "{} — не sha256:<64 знака hex>"
 NOT_SHA = "SHA — не 40 знаков hex строчными"
@@ -43,11 +44,20 @@ UNTOUCHED = "отказ до изменений: стек и файл серве
 NO_PREVIOUS = "прежнего выката нет"
 #: Путь образов из `origin` записи — строчными; метка — SHA, ссылка правил — по дайджесту флага.
 PATH = "ghcr.io/example-owner/ai-geo-audit"
-TAGGED = {role: f"{PATH}-{role}:{rec.SHA}" for role in ("backend", "web")}
+TAGGED = {role: f"{PATH}-{role}:{rec.SHA}" for role in ("backend", "web", "browser")}
 PINNED = {"backend": f"{PATH}-backend@{BACKEND}", "web": f"{PATH}-web@{WEB}"}
+PINNED["browser"] = f"{PATH}-browser@{BROWSER}"
 #: Скачивание — изменение машины, что отказ `up` допускает: образы остаются, в стек не идут.
 PULLS = (("docker", "pull"),)
+#: Сброс browser — `docker inspect` старых Id службы (К8): чужого не трогает.
+RESET = (("docker", "inspect"),)
 END = "стек поднят, сверка — ок"
+#: Шаг «сделано» подъёма browser путём сброса — после подъёма стека (К9).
+BROWSER_DONE = "подъём browser с ключом поколения"
+#: Шаг «сделано» единицы сброса — за подъёмом browser (К8, К9).
+UNITS_DONE = "единица сброса ai-geo-audit-render-reset"
+#: Единица сброса: перечитка systemd и включение — изменение машины удачного `up`.
+UNITS = (("systemctl",),)
 #: Хвост удачного `up` (6в-4, A187): «стек поднят», канарейка — Telegram по умолчанию
 #: принял сообщение (`deploy_fakes.CURL_OK`), итог.
 UP_TAIL = [END, "канарейка: доставлено", "итог: ок"]
@@ -75,6 +85,7 @@ def ctx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
         made.runner.images[tagged] = (0, rec.repo_digests(PINNED[role]))
     write_env(made, server_values())
     tree_roles(made)
+    wall_up(made)
     return made
 
 
@@ -105,6 +116,9 @@ READS = (
     ("docker", "network", "ls"),
     ("docker", "network", "inspect"),
     ("docker", "volume", "ls"),
+    ("iptables-save",),
+    ("systemctl", "is-enabled"),
+    ("systemctl", "is-active"),
 )
 
 
@@ -117,7 +131,20 @@ def changes(
         for argv, _env in calls
         if not any(argv[: len(read)] == read for read in (*READS, *allow))
         and not (argv[:2] == ("docker", "compose") and "config" in argv)
+        and not profiles_step(argv)
     ]
+
+
+def profiles_step(argv: tuple[str, ...]) -> bool:
+    """Шаг профилей browser (К9): контейнер профилей по имени — создан без сети, файлы из него,
+    снят; стек и файл сервера он не трогает, и проверка образов проходит его до изменений."""
+    name = tool.browser_up.PROFILES_NAME
+    made = ("docker", "create", "--pull", "never", "--network", "none", "--name", name)
+    return (
+        argv[: len(made)] == made
+        or (argv[:2] == ("docker", "cp") and argv[2].startswith(f"{name}:"))
+        or argv == ("docker", "rm", name)
+    )
 
 
 def rows(log: str) -> list[str]:
@@ -149,21 +176,35 @@ def refusal(
     ("argv", "reason"),
     [
         pytest.param(GOOD[:1] + GOOD[3:], NO_DIGEST.format("--backend-digest"), id="no-backend"),
-        pytest.param(GOOD[:3], NO_DIGEST.format("--web-digest"), id="no-web"),
+        pytest.param((*GOOD[:3], *GOOD[5:]), NO_DIGEST.format("--web-digest"), id="no-web"),
+        pytest.param(GOOD[:5], NO_DIGEST.format("--browser-digest"), id="no-browser"),
         pytest.param((rec.SHA[:39], *GOOD[1:]), NOT_SHA, id="short-sha"),
         pytest.param((rec.SHA + "0", *GOOD[1:]), NOT_SHA, id="long-sha"),
         pytest.param((rec.SHA.upper(), *GOOD[1:]), NOT_SHA, id="upper-sha"),
         pytest.param(
             (*GOOD[:2], BACKEND[:-1], *GOOD[3:]), BAD_DIGEST.format("--backend-digest"), id="short"
         ),
-        pytest.param((*GOOD[:4], WEB + "0e"), BAD_DIGEST.format("--web-digest"), id="long-digest"),
         pytest.param(
-            (*GOOD[:4], "sha512:" + "0e" * 32), BAD_DIGEST.format("--web-digest"), id="sha512"
+            (*GOOD[:4], WEB + "0e", *GOOD[5:]), BAD_DIGEST.format("--web-digest"), id="long-digest"
+        ),
+        pytest.param(
+            (*GOOD[:4], "sha512:" + "0e" * 32, *GOOD[5:]),
+            BAD_DIGEST.format("--web-digest"),
+            id="sha512",
+        ),
+        pytest.param(
+            (*GOOD[:6], BROWSER[:-1]), BAD_DIGEST.format("--browser-digest"), id="short-browser"
         ),
         pytest.param(
             (rec.SHA[:7],),
             "; ".join(
-                (NOT_SHA, NO_DIGEST.format("--backend-digest"), NO_DIGEST.format("--web-digest"))
+                (
+                    NOT_SHA,
+                    *(
+                        NO_DIGEST.format(f"--{role}-digest")
+                        for role in ("backend", "web", "browser")
+                    ),
+                )
             ),
             id="all-at-once",
         ),
@@ -289,7 +330,7 @@ def test_up_checks_entry_and_touches_nothing(ctx: Any) -> None:
     found = rows(log)
     assert found[:2] == [
         "up: начало",
-        "вход сверен: SHA, оба дайджеста, дерево на SHA, адрес origin",
+        "вход сверен: SHA, три дайджеста, дерево на SHA, адрес origin",
     ]
     assert found[-3:] == UP_TAIL
     reads = [("rev-parse", "HEAD"), ("status", "--porcelain"), ("remote", "get-url", "origin")]
@@ -301,14 +342,16 @@ def test_up_checks_entry_and_touches_nothing(ctx: Any) -> None:
         ("docker", "compose"),
         ("docker", "network", "rm"),
         ("curl",),
+        *RESET,
+        *UNITS,
     )
     assert changes(ctx.runner.calls, allowed) == []
-    lines = {"BACKEND_IMAGE": PINNED["backend"], "WEB_IMAGE": PINNED["web"]}
+    lines = {f"{role.upper()}_IMAGE": ref for role, ref in PINNED.items()}
     assert ctx.paths.env_file.read_text(encoding="utf-8") == tool.replaced(before.decode(), lines)
 
 
 def test_images_pulled_by_sha_tag_and_digests_checked(ctx: Any) -> None:
-    """A187, строка 4: backend и web — `docker pull` по метке SHA со своим пределом времени, затем
+    """A187, строка 4: backend, web и browser — `docker pull` по метке SHA со своим пределом, затем
     дайджест — запись ровно `<путь>@<дайджест флага>` в RepoDigests, где бы она ни стояла в списке;
     строка хода — без адресов."""
     other = f"{PATH}-web@sha256:{'11' * 32}"
@@ -320,10 +363,10 @@ def test_images_pulled_by_sha_tag_and_digests_checked(ctx: Any) -> None:
         for (argv, _env), limit in zip(ctx.runner.calls, ctx.runner.timeouts, strict=True)
         if argv[:2] == ("docker", "pull") and argv[2].startswith(PATH)
     ]
-    want = [(("docker", "pull", TAGGED[role]), tool.PULL_TIMEOUT) for role in ("backend", "web")]
+    want = [(("docker", "pull", TAGGED[role]), tool.PULL_TIMEOUT) for role in TAGGED]
     assert pulls == want
     assert tool.PULL_TIMEOUT > tool.TIMEOUT
-    assert "образы backend и web: скачаны по метке SHA, дайджесты сверены" in rows(log)
+    assert "образы backend, web и browser: скачаны по метке SHA, дайджесты сверены" in rows(log)
     assert PATH not in log
 
 
@@ -354,6 +397,12 @@ def test_images_pulled_by_sha_tag_and_digests_checked(ctx: Any) -> None:
             "docker pull — код 1, ответ не разобран — запустить руками",
             id="other",
         ),
+        pytest.param(
+            "browser",
+            (1, rec.PULL_DENIED),
+            "нет в реестре или нет доступа — повтор после публикации",
+            id="browser-denied",
+        ),
     ],
 )
 def test_registry_answer_is_a_refusal_in_words(
@@ -366,7 +415,7 @@ def test_registry_answer_is_a_refusal_in_words(
     ctx.runner.pulls[TAGGED[role]] = answer
     assert refusal(ctx, *GOOD, machine=True, allow=PULLS) == f"образ {role}: {reason}"
     pulled = [argv[2] for argv, _env in ctx.runner.calls if argv[:2] == ("docker", "pull")]
-    assert pulled == [TAGGED["backend"], TAGGED["web"]][: 1 + (role == "web")]
+    assert pulled == list(TAGGED.values())[: list(TAGGED).index(role) + 1]
 
 
 def test_pull_time_limit_is_a_registry_silence(ctx: Any) -> None:
@@ -418,11 +467,12 @@ def test_check_refusal_is_an_up_refusal_before_any_change(ctx: Any) -> None:
 
 
 def test_image_paths_lowercase_from_origin() -> None:
-    """Путь образов — `ghcr.io/<владелец>/<имя>-backend` и `-web` строчными, как в джобе
-    публикации 6в-5; ни другого реестра, ни пути по умолчанию."""
+    """Путь образов — `ghcr.io/<владелец>/<имя>-backend`, `-web` и `-browser` строчными, как в
+    джобе публикации 6в-5; ни другого реестра, ни пути по умолчанию."""
     assert tool.image_paths("https://github.com/Example-Owner/AI-Geo-Audit") == (
         "ghcr.io/example-owner/ai-geo-audit-backend",
         "ghcr.io/example-owner/ai-geo-audit-web",
+        "ghcr.io/example-owner/ai-geo-audit-browser",
     )
 
 
@@ -438,10 +488,10 @@ def test_db_and_redis_by_compose_digest_only_if_missing(ctx: Any) -> None:
     ctx.runner.images[BASE_IMAGES["redis"]] = (0, f"sha256:{'ab' * 32}\n")
     code, log = up(ctx, *GOOD)
     assert code == 0
-    assert pulled(ctx) == [TAGGED["backend"], TAGGED["web"], BASE_IMAGES["db"]]
+    assert pulled(ctx) == [*TAGGED.values(), BASE_IMAGES["db"]]
     calls = zip(ctx.runner.calls, ctx.runner.timeouts, strict=True)
     limits = [limit for (argv, _env), limit in calls if argv[:2] == ("docker", "pull")]
-    assert limits == [tool.PULL_TIMEOUT] * 3  # у скачивания db и redis — тот же свой предел
+    assert limits == [tool.PULL_TIMEOUT] * 4  # у скачивания db и redis — тот же свой предел
     states = "db — скачан по дайджесту из файла compose, redis — был на машине"
     assert f"образы db и redis: {states}" in rows(log)
     assert all(image not in log for image in BASE_IMAGES.values())
@@ -504,7 +554,7 @@ def test_compose_images_not_by_digest_are_a_refusal(
     отказ до скачивания db и redis."""
     ctx.runner.answers["compose prod"] = answer
     assert refusal(ctx, *GOOD, machine=True, allow=PULLS) == reason
-    assert pulled(ctx) == [TAGGED["backend"], TAGGED["web"]]
+    assert pulled(ctx) == list(TAGGED.values())
 
 
 #: Правила `--prod` — разовый контейнер с нашей приставкой; на отказе он снимается сам (`--rm`).
@@ -543,7 +593,7 @@ def test_prod_rules_run_in_the_pulled_image_without_network(ctx: Any) -> None:
     module = ("-m", "ai_geo_audit.ops.stack_rules", "--prod", *growth)
     argv = ("docker", "run", *flags, "--entrypoint", "python", PINNED["backend"], *module)
     assert found == [(argv, config, tool.START_TIMEOUT)]
-    assert "правила --prod в образе: сервисов 6, правил 32, нарушений 0" in rows(log)
+    assert "правила --prod в образе: сервисов 7, правил 35, нарушений 0" in rows(log)
 
 
 @pytest.mark.parametrize(
@@ -557,7 +607,7 @@ def test_prod_rules_run_in_the_pulled_image_without_network(ctx: Any) -> None:
         pytest.param((0, ""), "код 0 — запустить руками", id="no-total"),
         # Несогласные код и итог — выдуманы: модуль так не отвечает, но `up` судит обе приметы.
         pytest.param(
-            (0, "итог: сервисов 6, правил 32, нарушений 2\n"),
+            (0, "итог: сервисов 7, правил 35, нарушений 2\n"),
             "код 0 — запустить руками",
             id="zero-red",
         ),
@@ -594,8 +644,9 @@ def test_prod_rules_time_limit_with_the_container_left_is_not_untouched(ctx: Any
     assert rows(log)[-2:] == [NO_PREVIOUS, f"итог: отказ — {why}"]
 
 
-#: Сети, что заводит разовый старт на чистом сервере: migrate — data, api — ещё front.
-OURS = ["ai-geo-audit_data", "ai-geo-audit_front"]
+#: Сети, что заводит разовый старт на чистом сервере: migrate — data, api — ещё front,
+#: worker — ещё out.
+OURS = ["ai-geo-audit_data", "ai-geo-audit_front", "ai-geo-audit_out"]
 #: После разового старта отказ допускает и его следы: контейнер compose и снятие своих сетей.
 STARTS = (*RUNS, ("docker", "compose"), ("docker", "network", "rm"))
 
@@ -622,7 +673,8 @@ def test_first_start_of_migrate_api_and_worker_then_its_networks_dropped(ctx: An
     сервера на время старта не тронут; годность — по stdout (L184). Сети, что завёл старт, сняты —
     стек не тронут (решение ведущей 2026-11-30). Третий файл — наложение копий worker, что `up`
     пишет до первого compose; четвёртый — сброс `depends_on`: без него `run --no-deps` заводит том
-    базы (пробы Г и Д, решение ведущей 2026-12-02)."""
+    базы (пробы Г и Д, решение ведущей 2026-12-02). A536 (1): сеть `out` у worker старт заводит и
+    снимает с прочими."""
     before = ctx.paths.env_file.read_bytes()
     ctx.runner.watch = ctx.paths.env_file
     code, log = up(ctx, *GOOD)
@@ -633,7 +685,7 @@ def test_first_start_of_migrate_api_and_worker_then_its_networks_dropped(ctx: An
     head += ("--file", str(service / "docker-compose.prod.yml"))
     head += ("--file", str(ctx.paths.copies))
     head += ("--file", str(service / "deploy" / "one-off-start.yml"))
-    env = {"BACKEND_IMAGE": PINNED["backend"], "WEB_IMAGE": PINNED["web"]}
+    env = {f"{role.upper()}_IMAGE": ref for role, ref in PINNED.items()}
     check = ("python", "-m", "ai_geo_audit.ops.config_check")
     run = ("run", "--rm", "-T", "--no-deps", "--name")
     want = [
@@ -665,7 +717,7 @@ def test_project_networks_that_were_there_stay(ctx: Any) -> None:
     dropped = [argv[3] for argv, _env in calls if argv[:3] == ("docker", "network", "rm")]
     assert dropped == OURS[1:]
     assert project_nets(ctx) == OURS[:1]
-    ctx.runner.networks.append(rec.network_line(OURS[1], "ai-geo-audit"))
+    ctx.runner.networks += [rec.network_line(name, "ai-geo-audit") for name in OURS[1:]]
     code, log = up(ctx, *GOOD)
     assert code == 0
     assert "сети разового старта: новых нет" in rows(log)
@@ -767,8 +819,9 @@ def test_first_start_time_limit_removes_the_container_then_networks(ctx: Any) ->
         for argv, _env in ctx.runner.calls
         if argv[:3] in (("docker", "rm", "-f"), ("docker", "network", "rm"))
     ]
+    # Старт встал на api, до worker не дошёл: сети out нет.
     assert tidy == [("docker", "rm", "-f", "ai-geo-audit-up-api")] + [
-        ("docker", "network", "rm", name) for name in OURS
+        ("docker", "network", "rm", name) for name in OURS[:2]
     ]
 
 
@@ -856,7 +909,7 @@ def test_neighbor_snapshot_around_the_whole_up(ctx: Any) -> None:
     code, log = up(ctx, *GOOD)
     assert code == 0
     found = rows(log)
-    first = next(i for i, row in enumerate(found) if row.startswith("образы backend и web"))
+    first = next(i for i, row in enumerate(found) if row.startswith("образы backend, web и"))
     assert ctx.probe.urls.count(URLS.split(",")[0]) == 6  # по два — `check`, `up` и сверка
     line = f"общих {len(rec.server_machine())}, перезапусков 0, коды прежние; пропало 0, новых 0"
     assert found.index(f"снимок соседа за up: {line}") < found.index(END)
@@ -866,7 +919,10 @@ def test_neighbor_snapshot_around_the_whole_up(ctx: Any) -> None:
     shots = [i for i, argv in enumerate(calls) if argv[:2] == ("docker", "ps")]
     pulls = [i for i, argv in enumerate(calls) if argv[:2] == ("docker", "pull")]
     tidy = [i for i, argv in enumerate(calls) if argv[:3] == ("docker", "network", "rm")]
-    raised = max((i for i, argv in enumerate(calls) if argv[-6:] == UP_STACK), default=len(calls))
+    raised = max(
+        (i for i, argv in enumerate(calls) if argv[-len(UP_STACK) :] == UP_STACK),
+        default=len(calls),
+    )
     after = min(i for i in shots if i > max(tidy[-1], raised))  # снимок `up`, дальше — сверка
     assert [i for i in shots if i < after][-1] < pulls[0]  # прежний снимок — до изменений
 
@@ -891,7 +947,7 @@ def test_neighbor_changed_during_up_is_a_refusal(ctx: Any, monkeypatch: pytest.M
         "красное: RestartCount 1"
     )
     done = "строки образов в файле сервера; подъём db и redis; скрипт ролей; разовый migrate; "
-    done += "подъём стека"
+    done += f"подъём стека; {BROWSER_DONE}; {UNITS_DONE}"
     assert rows(log)[-3:] == [
         NO_PREVIOUS,
         f"отказ после изменений: сделано — {done}",

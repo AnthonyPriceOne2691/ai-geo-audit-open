@@ -22,12 +22,15 @@ ROOT = Path(__file__).resolve().parents[1]
 SERVICE = Path("/srv/ai-geo-audit")
 ETC = Path("/etc/ai-geo-audit")
 API_UID = 10001
+#: Метка вместо ключа PageSpeed: Google живой прогон не спрашивает.
+SPEED_LABEL = "live-run-speed-label"
 #: Файл владельца — выдуманные значения: домен `example.test`, адреса RFC 5737, токен-метка.
 OWNER = {
     "SITE_DOMAIN": "example.test",
     "WEB_PORT": "18180",
     "FRONT_SUBNET": "198.51.100.0/28",
     "WEB_ADDRESS": "198.51.100.14",
+    "WORKER_SUBNET": "203.0.113.0/28",
     "NEIGHBOR_HEALTH_URLS": "http://127.0.0.1:18181/",
     "ALERT_TELEGRAM_BOT_TOKEN": "123456789:live-run-owner-token",
     "ALERT_TELEGRAM_CHAT_ID": "-1001234567890",
@@ -41,6 +44,8 @@ OWNER = {
     # Правило оценки — условные веса и доля: без них api и worker в бою не стартуют.
     "AUDIT_SCORE_WEIGHTS": '{"critical": 9, "important": 5, "low": 4}',
     "AUDIT_SCORE_MIDDLE_SHARE": "0.375",
+    # Площадки профилей бренда — условные имена: без них worker в бою не стартует.
+    "AUDIT_PROFILE_HOSTS": "social.example.test,video.example.test",
     # Пауза экономного обхода — условное число: без неё worker в бою не стартует.
     "CRAWL_ECONOMY_PAUSE_SECONDS": "0.45",
     # Предел разных href страницы — условное число: без него worker в бою не стартует.
@@ -50,11 +55,15 @@ OWNER = {
     "AUDIT_FORECAST_URGENT_PAGE_MS": "13",
     "AUDIT_FORECAST_ECONOMY_BASE_SECONDS": "61",
     "AUDIT_FORECAST_ECONOMY_PAGE_MS": "211",
+    # Стоп-лист отчётов — файла по этому пути нет: до подъёма дело не доходит.
+    "REPORT_STOPLIST_HOST_FILE": "/etc/ai-geo-audit/stoplist.txt",
+    "PAGESPEED_API_KEY": SPEED_LABEL,
 }
 #: Образы боя пишет выкат (6в); для проверки наложения — выдуманные по дайджесту.
 IMAGES = {
     "BACKEND_IMAGE": "registry.example.test/ai-geo-audit-backend@sha256:" + "0" * 64,
     "WEB_IMAGE": "registry.example.test/ai-geo-audit-web@sha256:" + "1" * 64,
+    "BROWSER_IMAGE": "registry.example.test/ai-geo-audit-browser@sha256:" + "2" * 64,
 }
 #: Первая строка `last` после хода: поздний журнал — второго `env-init`, показан целиком.
 LAST_HEAD = re.compile(r"журнал \d{8}T\d{12}Z-env-init\.log: строк (\d+), показано \1")
@@ -237,7 +246,11 @@ STEPS = (
 #: Отказы `up` (6в-1, T4; A187, строки 1–4) — только на запросе на слияние: на main после 6в-5
 #: метка SHA опубликована, и случай «образа нет» там ломается. Дайджесты выдуманы — до сверки
 #: дело не доходит; после каждого отказа машина и файл сервера — как до.
-DIGESTS = ("--backend-digest", "sha256:" + "0" * 64, "--web-digest", "sha256:" + "1" * 64)
+DIGESTS = (
+    *("--backend-digest", "sha256:" + "0" * 64),
+    *("--web-digest", "sha256:" + "1" * 64),
+    *("--browser-digest", "sha256:" + "2" * 64),
+)
 REFUSED = ("прежнего выката нет", "отказ до изменений: стек и файл сервера не тронуты")
 #: Метки SHA нет — ответ реестра зависит от пакета: открыт — «метки нет», закрыт или ещё не
 #: создан — «нет в реестре или нет доступа». До первой публикации (6в-5, 2026-12-15) был второй.
@@ -280,7 +293,8 @@ def step_up_input() -> str:
     """A187, строка 1: SHA короче 40 знаков и нет дайджестов — отказ до первой команды докера."""
     no = "дайджест из итога публикации"
     sha = "вход: SHA — не 40 знаков hex строчными"
-    refused((f"{sha}; нет --backend-digest — {no}; нет --web-digest — {no}",), "abc1234")
+    digests = "".join(f"; нет --{role}-digest — {no}" for role in ("backend", "web", "browser"))
+    refused((f"{sha}{digests}",), "abc1234")
     return "короткий SHA и без дайджестов — отказ, машина как до"
 
 

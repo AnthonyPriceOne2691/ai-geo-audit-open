@@ -229,12 +229,12 @@ jobs:
           fi
 
       # Адаптация шаблона: здесь нет ни базы, ни зависимостей — smoke судит шаг «Smoke (S3, S1)»
-      # джобы `tests`, а S2 — её шаг «Тесты с покрытием» (спека smoke, A376).
+      # джобы `tests`, а S2 — доли набора `tests-shard` (спека smoke, A376).
       - name: Smoke evals (product oracles)
         if: always()
         run: |
           if [ -f delivery/evals/smoke/run.sh ]; then
-            echo "smoke §6.1 — шаг «Smoke (S3, S1)» джобы tests; S2 — её шаг «Тесты с покрытием»"
+            echo "smoke §6.1 — шаг «Smoke (S3, S1)» джобы tests; S2 — доли tests-shard"
           else
             echo "no smoke suite — Delivery §6 backlog"
           fi
@@ -278,12 +278,16 @@ jobs:
           fi
           echo "каноны вне репо — вариант B/D по объявлению в $where; инвариант назван"
 
+  # Обязательная проверка: сумма долей `tests-shard` (A1887). `if: always()` — упавшая, отменённая или
+  # пропущенная доля не пропускает сумму: пропущенную обязательную проверку GitHub счёл бы пройденной.
+  # Исход долей судит сценарий суммы, полный список тестов она собирает сама, без деления.
   tests:
+    needs: tests-shard
+    if: always()
     runs-on: ubuntu-24.04
-    # §8.7: установка и набор с покрытием — минуты. 45 (слово владельца 2026-12-15, прежде 30, A99)
-    # — предохранитель, не бюджет: набор вырос до шести тысяч тестов, и на медленной машине джоба шла
-    # 28 минут из 30 (1695 с, запрос №17), на быстрой — 17. Число держит тест контракта.
-    timeout-minutes: 45
+    # §8.7: установка, сбор списка, сведение покрытия, smoke, образ и тесты chromium — минуты. 10
+    # (A99) — предохранитель, не бюджет; сам набор идёт в долях. Число держит тест контракта.
+    timeout-minutes: 10
     services:
       # Как служба db в docker-compose.dev.yml: база живёт только в прогоне, пароль — публичный
       # пароль стенда. Образ — строкой стека «линия@дайджест» (A100). Готовность — `pg_isready` по
@@ -362,21 +366,36 @@ jobs:
         working-directory: backend
         run: uv lock --check
 
-      # Набор — один раз: покрытие src и migrations снимается здесь же, отчёт привязан к коммиту.
-      # Итог «собрано N, прошло N, пропущено 0» печатает conftest; пропуск — красное (A106, A107).
-      # Метку `chromium` набор снимает явно: эти тесты идут шагом ниже, в образе службы browser.
-      - name: Тесты с покрытием
+      # Ни одной зелёной доли — артефактов нет, и шаг падает; сумма ниже назовёт номера долей сама.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: tests-shard-*
+          path: reports/tests/shards/
+          merge-multiple: true
+
+      # Доли против полного списка: каждый тест ровно в одной, все исполнены, пропусков нет (A106,
+      # A1891–A1893). Затем покрытие src и migrations всех долей — одним отчётом, с привязкой к коммиту
+      # (A107, A1894).
+      - name: Тесты с покрытием (сумма долей)
         working-directory: backend
+        env:
+          RESULT: ${{ needs.tests-shard.result }}
         run: |
-          uv run --no-sync pytest -m "not chromium" --cov --cov-report=json:coverage.json
+          uv run --no-sync pytest -m "not chromium and not stand" --collect-only -q \
+            --tests-report=../reports/tests/full.json
+          python3 ../scripts/tests_shards.py sum --full ../reports/tests/full.json \
+            --shards ../reports/tests/shards --count 5 --result "$RESULT" --head "$(git rev-parse HEAD)"
+          uv run --no-sync coverage combine --keep ../reports/tests/shards/coverage-*
+          uv run --no-sync coverage json -o coverage.json
           git rev-parse HEAD > coverage.json.head
 
-      # Сквозные проверки §6.1: S3 — миграции с нуля, S1 — сервер на этой базе. S2 — сам шаг выше:
+      # Сквозные проверки §6.1: S3 — миграции с нуля, S1 — сервер на этой базе. S2 — сами доли:
       # пропуск по имени, вслух в итоге. Команда целиком, без глушилок и конвейера (A376).
       - name: Smoke (S3, S1)
-        run: bash delivery/evals/smoke/run.sh --skip 'S2=набор прошёл шагом «Тесты с покрытием» этой джобы'
+        run: bash delivery/evals/smoke/run.sh --skip 'S2=набор прошёл долями tests-shard, их сумма — шагом выше'
 
-      # Отчёт этой джобы, а не второй прогон набора; база — шаг «Diff base» (A108).
+      # Сведённый отчёт этой джобы, а не второй прогон набора; база — шаг «Diff base» (A108).
       - name: Diff coverage
         env:
           LINT_PY_SRC: backend
@@ -387,8 +406,8 @@ jobs:
       # Тесты `chromium` (Ч4.7а1) — в контейнере образа службы browser: chromium Debian и Playwright
       # замка, профиль seccomp службы, без прав, `--network none`, без базы (`--noconftest`) — так,
       # как служба живёт в бою; итог A106 — `-p run_summary`: пропуск теста красит шаг. Шаги здесь,
-      # а не своей джобой: список джоб — обязательные проверки main (A116, A289). Сборка образов и
-      # прогон на маке — около 50 с.
+      # а не своей джобой: список джоб — обязательные проверки main (A116, A289); после сверки долей:
+      # в долю образ не нужен, а прогон один. Сборка образов и прогон — 38 с (CI, 49509364466).
       - name: Профиль seccomp службы browser (К6)
         run: bash deploy/browser/seccomp.sh "$RUNNER_TEMP/seccomp-source.json"
       - name: Образ службы browser и образ тестов chromium
@@ -404,15 +423,174 @@ jobs:
             ai-geo-audit-browser-test:ci python -m pytest -p no:cacheprovider --noconftest \
             -p run_summary -m chromium tests/test_render_service.py
 
-  # Ход 3 «Скорости CI» (A289): порчи — на 4 машинах параллельно с `tests`. Доля берёт каждую 4-ю
-  # группу файлов диффа — изменённый `__init__.py` идёт с файлами своего пакета (`MUTATION_SHARD`,
-  # адаптация гейта — scripts/lint/adapted.json) и только считает;
+  # Набор — на пяти машинах параллельно (A1888), на push и на запросе. Доля гонит свои файлы тестов
+  # целиком: деление — `scripts/tests_shards.py` по таблице времён, от машины оно не зависит. Не
+  # обязательная проверка: доли судит сумма `tests`. 20 мин — предохранитель, не бюджет.
+  tests-shard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false            # упавшая доля не снимает соседей: видны все красные тесты сразу
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    # Службы — как у джобы `tests`, строка в строку; совпадение держит тест контракта (A1888).
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
+        env:
+          POSTGRES_USER: audit
+          POSTGRES_PASSWORD: audit  # pragma: allowlist secret
+          POSTGRES_DB: audit
+        ports:
+          - 127.0.0.1:5462:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U audit -d audit"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+      redis:
+        image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        command: redis-server --requirepass audit-dev-redis  # pragma: allowlist secret
+        env:
+          REDISCLI_AUTH: audit-dev-redis  # pragma: allowlist secret
+        ports:
+          - 127.0.0.1:6462:6379
+        options: >-
+          --health-cmd "redis-cli -h 127.0.0.1 -e ping"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0              # история нужна тестам, как до деления
+          persist-credentials: false  # токен не остаётся в .git/config (A100)
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Инструменты из замка
+        run: |
+          python -m pip install uv==0.11.26
+          cd backend && uv sync --frozen
+
+      # Итог «собрано N, прошло N, пропущено 0» печатает conftest; пропуск красит долю (A106). Метки
+      # `chromium` и `stand` снимают явно и доля, и полный список суммы: тесты Chromium — шагом
+      # `tests`, в образе службы browser, стенд — в джобе `stack` против поднятого стека.
+      - name: Тесты с покрытием (доля)
+        working-directory: backend
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          out=../reports/tests/shards
+          mkdir -p "$out"
+          python3 ../scripts/tests_shards.py files "$SHARD/5" --args ../reports/tests/files.args
+          uv run --no-sync pytest -m "not chromium and not stand" --cov --cov-report= \
+            --tests-report="$out/report-$SHARD.json" @../reports/tests/files.args
+          mv .coverage "$out/coverage-$SHARD"
+          git rev-parse HEAD > "$out/head-$SHARD"
+
+      # Только после зелёного шага: доля без артефакта — красная сумма с её номером.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: tests-shard-${{ matrix.shard }}
+          path: reports/tests/shards/
+          if-no-files-found: error
+          retention-days: 1
+
+  # Статистика порч Python — один раз на запрос (A1920–A1925): «какой тест зовёт какую функцию»
+  # mutmut снимает прогоном всего набора, и без готовой каждая доля порч гоняла его сама — 578–1025 с
+  # по журналам 15.12. Здесь набор поделён на пять частей теми же списками, что у `tests-shard`;
+  # прогон — отдельный: ему нужен код с батутами mutmut (`backend/mutants/src`), а покрытию `tests` —
+  # исходный. Складывают и сверяют части доли порч. Запрос без кода Python выходит до установки.
+  stats-shard:
+    if: false  # проба: порчи не судим
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false            # упавшая часть не снимает соседей: видны все красные тесты сразу
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    # Службы — как у джобы `tests`, строка в строку; совпадение держит тест контракта.
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
+        env:
+          POSTGRES_USER: audit
+          POSTGRES_PASSWORD: audit  # pragma: allowlist secret
+          POSTGRES_DB: audit
+        ports:
+          - 127.0.0.1:5462:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U audit -d audit"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+      redis:
+        image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        command: redis-server --requirepass audit-dev-redis  # pragma: allowlist secret
+        env:
+          REDISCLI_AUTH: audit-dev-redis  # pragma: allowlist secret
+        ports:
+          - 127.0.0.1:6462:6379
+        options: >-
+          --health-cmd "redis-cli -h 127.0.0.1 -e ping"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0              # база диффа и история для тестов
+          persist-credentials: false  # токен не остаётся в .git/config (A100)
+
+      - name: Есть ли код Python
+        id: code
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: python3 scripts/mutation_stats.py changed --base "$BASE" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        if: steps.code.outputs.python == 'true'
+        with:
+          python-version: "3.12"
+
+      - name: Инструменты из замка
+        if: steps.code.outputs.python == 'true'
+        run: |
+          python -m pip install uv==0.11.26
+          cd backend && uv sync --frozen
+
+      - name: Статистика порч (часть)
+        if: steps.code.outputs.python == 'true'
+        working-directory: backend
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          mkdir -p ../reports/mutation/stats
+          python3 ../scripts/tests_shards.py files "$SHARD/5" --args ../reports/mutation/files.args
+          .venv/bin/python ../scripts/mutation_stats.py collect "$SHARD/5" \
+            --tests ../reports/mutation/files.args --out ../reports/mutation/stats
+
+      # Только после зелёного шага: без части доли порч не судят и называют её номер.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: steps.code.outputs.python == 'true'
+        with:
+          name: stats-shard-${{ matrix.shard }}
+          path: reports/mutation/stats/
+          if-no-files-found: error
+          retention-days: 1
+
+  # Ход 3 «Скорости CI» (A289): порчи — на 12 машинах параллельно с `tests`. Порчи изменённых файлов
+  # делятся по весу — секундам своих тестов — из готовой статистики `stats-shard` (A1926); доля
+  # (`MUTATION_SHARD`, адаптация гейта — scripts/lint/adapted.json) только считает;
   # счёт — артефактом, порог 60 % судит джоба суммы `mutation`. Бюджет 3000 с на долю
   # (слово владельца 2026-12-14T18:53Z; прежде 1800 с — слово 2026-12-09T09:22:42Z, 1200 с — слово
   # 2026-11-20T10:59Z), самопроверка 480 с (слово владельца 2026-12-16T08:24Z; прежде 240 с: у доли 5
   # запроса №52 десять порч `audits/create.py` шли до 47 с каждая, и последняя началась за 3 с до
   # предела). Бюджет такой потому, что доля 2 запроса №7 уложилась в 1501 с, затем дважды исчерпала
-  # 1800 с — бюджет делят сбор статистики mutmut по всему набору тестов и порчи доли. 60 мин:
+  # 1800 с — бюджет тогда делили сбор статистики по всему набору тестов и порчи доли. 60 мин:
   # установка ~1 мин, 3000 с порч и 480 с самопроверки — гейт успевает сказать «бюджет исчерпан»
   # раньше таймаута; таймаут общий с записями `ts`. Записи `ts` той же матрицы — порчи TS (A890):
   # TS-половина гейта, 1800 с на долю (слово владельца 2026-12-11; по A890 — 300 с) и самопроверка
@@ -421,7 +599,9 @@ jobs:
   # `mutation`. Имя — прежнее у Python, своё у TS.
   mutation-shard:
     name: ${{ matrix.kind == 'ts' && format('mutation-ts-shard ({0})', matrix.shard) || format('mutation-shard ({0})', matrix.shard) }}
-    if: github.event_name == 'pull_request'
+    # Упала часть статистики — доли идут: доли Python назовут её номер, доли TS судят своё.
+    needs: stats-shard
+    if: false  # проба: порчи не судим
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -488,6 +668,15 @@ jobs:
           python -m pip install uv==0.11.26
           cd backend && uv sync --frozen
 
+      # Частей нет — в запросе нет кода Python или джоба статистики упала: судит гейт, не этот шаг.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        if: matrix.kind == 'py'
+        continue-on-error: true
+        with:
+          pattern: stats-shard-*
+          path: reports/mutation/stats/
+          merge-multiple: true
+
       - name: Mutation testing (доля)
         if: matrix.kind == 'py'
         env:
@@ -497,6 +686,7 @@ jobs:
           MUTATION_WORKERS: "4"
           MUTATION_RECHECK_SEC: "480"
           BUDGET_SEC: "3000"
+          MUTATION_STATS: reports/mutation/stats
         run: bash scripts/lint/check_mutation_gate.sh
 
       # Только на зелёном шаге доли: доля, не давшая счёта, артефакта не оставляет — сумма её назовёт.
@@ -548,7 +738,7 @@ jobs:
   # каталогу TS, при любом исходе, кроме отмены: красная сумма Python её не снимает.
   mutation:
     needs: mutation-shard
-    if: always() && github.event_name == 'pull_request'
+    if: false  # проба: порчи не судим
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -563,6 +753,10 @@ jobs:
           pattern: mutation-shard-*
           path: reports/mutation/shards/
           merge-multiple: true
+
+      # Доля судит порчи по весу, а не файлы (A1926): сверка — до порога, здесь же имена живых.
+      - name: Порчи Python поделены без потерь
+        run: python3 scripts/mutation_stats.py sum --dir reports/mutation/shards --count 12
 
       - name: Mutation testing (сумма долей)
         env:
@@ -587,8 +781,9 @@ jobs:
         run: bash scripts/lint/check_mutation_gate.sh
 
   # «Оракул стека в CI» (A76): собранный образ делает продукт. Оракул Ч1.5а строит стек из чистой
-  # копии `git archive HEAD` и гоняет шаги примеров; итог джобы — итог оракула. Docker и Python —
-  # с раннера, пакеты не ставятся: оракул — стандартная библиотека. Время — по первому прогону.
+  # копии `git archive HEAD` и гоняет шаги примеров; итог джобы — итог оракула. Docker и Python
+  # оракула — с раннера, пакеты ему не ставятся: оракул — стандартная библиотека; пакеты из замка —
+  # только стенду службы browser после оракула (К7). Время — по первому прогону.
   stack:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -596,8 +791,30 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false  # токен не остаётся в .git/config (A100)
+      # Профиль seccomp службы browser — до оракула: живой подъём собирает образ browser из копии
+      # прогона с этим профилем (К6, К7).
+      - name: Профиль seccomp службы browser (К6)
+        run: bash deploy/browser/seccomp.sh "$RUNNER_TEMP/seccomp-source.json"
       - name: Оракул стека (A60–A67, A69, A73, A77–A84, A86–A89)
         run: python3 scripts/stack_oracle.py
+      # Стенд «служба без сети» (К7) — на стеке, что оставил живой подъём оракула; только на
+      # запросе: вид события судит обёртка, она же убирает стек после стенда — шагу живых прогонов
+      # ниже нужна чистая машина. Python и пакеты — из замка, как у джобы tests; плагин итога
+      # A106 — с пути `tests`.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Инструменты из замка
+        run: |
+          python -m pip install uv==0.11.26
+          cd backend && uv sync --frozen
+      - name: Стенд службы browser (A1437–A1439, A1469)
+        working-directory: backend
+        env:
+          PYTHONPATH: tests
+        run: >-
+          python3 ../scripts/stack_stand.py .venv/bin/python -m pytest -p no:cacheprovider
+          --noconftest -p run_summary -m stand tests/test_stack_browser_stand.py
       # Живые env-init, put-secret и last (A182, A183) и отказы up (A187, только на запросе —
       # вид события): настоящий `python3 -I deploy.py` от root на корнях сервера одноразовой
       # машины; в выводе — имена, права, коды и счёт, без значений.

@@ -29,15 +29,21 @@ if TYPE_CHECKING:
 
 COMPOSE = "docker-compose.yml"
 #: Правил основного набора (A87, A179): шестнадцать кодов Ч1.5а, семь A87, `stop-grace` A88,
-#: `db-roles`, `redis-auth` «Учёток хранилищ» и `db-connections` Ч3.2б.
-MAIN_RULES = 27
-#: Боевое наложение и правил с флагом `--prod` (A89, A179, A181): 27 основного и пять боевых.
-PROD, PROD_RULES = "docker-compose.prod.yml", 32
+#: `db-roles`, `redis-auth` «Учёток хранилищ», `db-connections` Ч3.2б и три правила браузера
+#: Ч4.7а.
+MAIN_RULES = 30
+#: Боевое наложение и правил с флагом `--prod` (A89, A179, A181): 30 основного и пять боевых.
+PROD, PROD_RULES = "docker-compose.prod.yml", 35
+#: Службу браузера оракул не поднимает: свежую службу с ключом поколения создаёт только сервер
+#: сбросом (К8), ключа у `up` оракула нет; на запросе она встаёт живым подъёмом выката (К7).
+SERVER_MADE = ("browser",)
 
 
 #: Адрес базы процесса — роль и пароль (A65). Пароли выдумывает оракул: hex, у роли миграций —
 #: и «@», в адресе он идёт как `%40`.
 DB_URL = "postgresql+asyncpg://{}:{}@db:5432/audit"
+#: Метка вместо ключа PageSpeed: стек поднимается, Google не спрашивает.
+SPEED_LABEL = "stack-run-speed-label"
 
 
 APP_UID = "10001"
@@ -139,6 +145,28 @@ def web_address(subnet: str) -> str:
     return str(ipaddress.ip_network(subnet)[-2])
 
 
+def worker_subnet(subnet: str) -> str:
+    """Подсеть `out` прогона (Ч4.1в) — сосед его `front`: тот же номер в следующем ряду из SLOTS
+    подсетей, поэтому занята она только вместе с ней."""
+    net = ipaddress.ip_network(subnet)
+    return f"{net[0] + SLOTS * net.num_addresses}/{net.prefixlen}"
+
+
+def net_values(port: int, subnet: str) -> dict[str, str]:
+    """Порт и подсети файла владельца: `front` с адресом web и соседняя с ней подсеть worker."""
+    return {
+        "WEB_PORT": str(port),
+        "FRONT_SUBNET": subnet,
+        "WEB_ADDRESS": web_address(subnet),
+        "WORKER_SUBNET": worker_subnet(subnet),
+    }
+
+
+def owner_net(port: int, subnet: str, neighbor: int) -> dict[str, str]:
+    """Сеть файла владельца на машине джобы: порт, подсети и адрес здоровья чужого стека."""
+    return net_values(port, subnet) | {"NEIGHBOR_HEALTH_URLS": f"http://127.0.0.1:{neighbor}/"}
+
+
 #: Параметры аудита стека прогона — условные числа, не настоящие: настоящие задаёт владелец в файле
 #: сервера. Умолчания — из вариантов и не больше предела.
 AUDIT_PARAMS = {
@@ -160,6 +188,8 @@ AUDIT_PARAMS = {
     "AUDIT_FORECAST_URGENT_PAGE_MS": "13",
     "AUDIT_FORECAST_ECONOMY_BASE_SECONDS": "61",
     "AUDIT_FORECAST_ECONOMY_PAGE_MS": "211",
+    # Площадки профилей бренда — условные имена: без них worker в бою не стартует.
+    "AUDIT_PROFILE_HOSTS": "social.example.test,video.example.test",
 }
 
 
@@ -174,8 +204,6 @@ def stack_env(run: Run, wrong: str | None = None) -> dict[str, str]:
         | {
             "BACKEND_IMAGE": run.image,
             "WEB_IMAGE": tag(run, "web"),
-            "WEB_PORT": str(port),
-            "FRONT_SUBNET": subnet,
             "DB_PASSWORD": run.password,
             "POSTGRES_MIGRATE_PASSWORD": run.migrate_password,
             "POSTGRES_APP_PASSWORD": run.app_password,
@@ -190,9 +218,10 @@ def stack_env(run: Run, wrong: str | None = None) -> dict[str, str]:
             "JWT_SECRET": run.jwt,
             "ALERT_TELEGRAM_BOT_TOKEN": run.bot_token,
             "ALERT_TELEGRAM_CHAT_ID": run.chat_id,
-            "WEB_ADDRESS": web_address(subnet),
+            "PAGESPEED_API_KEY": SPEED_LABEL,
             "KEYS_MASTER_KEY_HOST_FILE": str(run.copy.parent / "master.key"),
         }
+        | net_values(port, subnet)
         | AUDIT_PARAMS
     )
 
@@ -212,6 +241,12 @@ def compose_base(run: Run) -> list[str]:
 
 def compose(run: Run, *args: str, wrong: str | None = None, **kw: Any) -> str:
     return run.docker(*compose_base(run), *args, env=stack_env(run, wrong), **kw)
+
+
+def stack_services(run: Run) -> list[str]:
+    """Сервисы `up` оракула — все из `config --services`, кроме `SERVER_MADE`, в том же порядке."""
+    listed = compose(run, "config", "--services", limit="docker").split()
+    return [service for service in listed if service not in SERVER_MADE]
 
 
 def compose_result(
@@ -289,14 +324,14 @@ def rules_on(run: Run, files: list[str], extra: list[str], count: int) -> str:
 
 
 def step_rules_on_file(run: Run) -> str:
-    """A73, A87, A179: правила на настоящем основном файле — «сервисов 6, правил 27», нарушений
+    """A73, A87, A179: правила на настоящем основном файле — «сервисов 7, правил 30», нарушений
     0."""
     return rules_on(run, [COMPOSE], [], MAIN_RULES)
 
 
 def step_rules_on_prod(run: Run) -> str:
     """A89, вторая строка, A181, вторая строка: правила с флагом `--prod` на основном файле с
-    боевым наложением — «сервисов 6, правил 32», нарушений 0. Наложение оракул не поднимает:
+    боевым наложением — «сервисов 7, правил 35», нарушений 0. Наложение оракул не поднимает:
     драйвера journald может не быть на машине; первый подъём — Ч1.6."""
     return rules_on(run, [COMPOSE, PROD], ["--prod"], PROD_RULES)
 
@@ -315,7 +350,8 @@ def step_up(run: Run) -> str:
     равна голове, обе — из образа; migrate и процессы api — от uid 10001. Сбой — хвосты журналов
     migrate, api, web и worker: отказ проверки старта api виден только в журнале api (Ч1.12а,
     L126), отказ входа воркера — в журнале worker (L134)."""
-    done = compose_result(run, "up", "--detach", "--wait", "--wait-timeout", "240", limit="up")
+    wait = ("--detach", "--wait", "--wait-timeout", "240")
+    done = compose_result(run, "up", *wait, *stack_services(run), limit="up")
     if done.returncode:
         logs = "; ".join(service_log(run, s) for s in ("migrate", "api", "web", "worker"))
         raise StepError(f"up --wait — код {done.returncode}: {output(done)[-500:]}; {logs}")
@@ -432,9 +468,8 @@ def step_bad_migrate(run: Run) -> str:
     выхода; api не стартовал (created, StartedAt нулевое); db healthy; пароля нет в выводе."""
     compose(run, "down", "--volumes", "--remove-orphans", limit="up")
     wrong = secrets.token_hex(12)
-    done = compose_result(
-        run, "up", "--detach", "--wait", "--wait-timeout", "240", wrong=wrong, limit="up"
-    )
+    wait = ("--detach", "--wait", "--wait-timeout", "240")
+    done = compose_result(run, "up", *wait, *stack_services(run), wrong=wrong, limit="up")
     migrate, api = inspect(run, "migrate"), inspect(run, "api")
     code = migrate["State"]["ExitCode"]
     seen = output(done) + compose(run, "logs", "--no-color", "migrate", limit="docker")

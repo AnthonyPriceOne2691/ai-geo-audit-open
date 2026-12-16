@@ -11,6 +11,9 @@ import { describe, expect, it } from 'vitest';
 
 const FRONT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const eslint = new ESLint({ cwd: FRONT });
+// Первое чтение настройки грузит плагины — почти секунда; здесь оно не входит в предел времени
+// первого теста.
+await eslint.calculateConfigForFile(join(FRONT, 'src/z14-sample.tsx'));
 
 /** Пути образца: `.tsx` для JSX, иначе ещё и вложенный `.ts`. */
 const paths = (jsx: boolean): string[] =>

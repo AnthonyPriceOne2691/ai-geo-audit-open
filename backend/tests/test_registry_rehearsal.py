@@ -19,6 +19,7 @@ from typing import IO, Any
 
 import dbtools
 import pytest
+import wall_fakes
 from deploy_fakes import tool
 
 sys.path.insert(0, str(dbtools.ROOT / "scripts"))
@@ -29,11 +30,13 @@ check = importlib.import_module("stack_oracle_check")
 
 SHA = "a" * 40
 ORIGIN = "https://github.com/Owner-X/Repo-Y"
-PATHS = ("ghcr.io/owner-x/repo-y-backend", "ghcr.io/owner-x/repo-y-web")
-DIGESTS = ("sha256:" + "1" * 64, "sha256:" + "2" * 64)
-REFS = {"BACKEND_IMAGE": f"{PATHS[0]}@{DIGESTS[0]}", "WEB_IMAGE": f"{PATHS[1]}@{DIGESTS[1]}"}
-ARGS = ("--rehearsal", SHA, "--backend-digest", DIGESTS[0], "--web-digest", DIGESTS[1])
-IDS = {REFS["BACKEND_IMAGE"]: "sha256:id-backend", REFS["WEB_IMAGE"]: "sha256:id-web"}
+PATHS = tuple(f"ghcr.io/owner-x/repo-y-{role}" for role in ("backend", "web", "browser"))
+DIGESTS = tuple("sha256:" + digit * 64 for digit in "123")
+NAMES = ("BACKEND_IMAGE", "WEB_IMAGE", "BROWSER_IMAGE")
+REFS = {name: f"{path}@{digest}" for name, path, digest in zip(NAMES, PATHS, DIGESTS, strict=True)}
+FLAGS = ("--backend-digest", "--web-digest", "--browser-digest")
+ARGS = ("--rehearsal", SHA, *(x for pair in zip(FLAGS, DIGESTS, strict=True) for x in pair))
+IDS = {ref: f"sha256:id-{name.lower()}" for name, ref in REFS.items()}
 PID, NEIGHBOR = "4242", 18181
 #: Pid нашего `sudo` в фоне; дерево процессов машины — `pgrep -P` по родителю.
 SUDO = 777
@@ -175,7 +178,8 @@ class Docker:
             return IDS[argv[-1]] + "\n"
         if argv[:1] == ("inspect",):
             name = argv[-1]
-            role = "BACKEND_IMAGE" if "-web-" not in name else "WEB_IMAGE"
+            given = {"-web-": "WEB_IMAGE", "-browser-": "BROWSER_IMAGE"}
+            role = next((r for part, r in given.items() if part in name), "BACKEND_IMAGE")
             return self.on.get(name, IDS[REFS[role]]) + "\n"
         if argv[:1] == ("exec",):
             return f"{obs_mod.ROW}\n" if obs_mod.READ_ROW in argv[-1] else ""
@@ -206,6 +210,7 @@ def machine(monkeypatch: pytest.MonkeyPatch) -> Machine:
     for module in (reh, up_mod, obs_mod):
         monkeypatch.setattr(module, "sudo", fake.sudo)
         monkeypatch.setattr(module, "root", fake.root)
+    wall_fakes.patch(monkeypatch, fake.calls, reh, up_mod)
     monkeypatch.setattr(reh, "start_up", fake.start_up)
     monkeypatch.setattr(reh, "children", lambda pid: fake.tree.get(pid, []))
     monkeypatch.setattr(reh, "settle", lambda pids: fake.calls.append(("settle", *pids)))
@@ -231,7 +236,7 @@ def rehearse(run: SimpleNamespace) -> str:
 
 def test_k4_order_from_roots_to_repeat_and_cleanup(machine: Machine, server: Server) -> None:
     """К4: корни с портом чужого стека, `env-init`, файл владельца, `put-secret`; первый `up` по
-    обоим дайджестам и `verify`; проверочная строка; второй `up`; восстановление — история, шаги
+    трём дайджестам и `verify`; проверочная строка; второй `up`; восстановление — история, шаги
     памятки, `up`; обрыв — `up` в фоне, `last` до строки копии, `kill -KILL` его pid, ожидание
     дочерних, `last`; повтор, `last`, `verify`; поиск значений; уборка — стек, корни, заглушка
     чужого стека, образы."""
@@ -243,8 +248,10 @@ def test_k4_order_from_roots_to_repeat_and_cleanup(machine: Machine, server: Ser
         ("sudo", check.DEPLOY, "env-init"),
         ("sudo", check.HELPER, "owner"),
         ("sudo", check.DEPLOY, "put-secret"),
+        ("wall", "wall_raised"),
         deploy_up,
         ("sudo", check.DEPLOY, "verify"),
+        ("wall", "wall_holds"),
         deploy_up,
         ("sudo", check.HELPER, "read"),
         ("sudo", check.HELPER, "read"),
@@ -260,6 +267,7 @@ def test_k4_order_from_roots_to_repeat_and_cleanup(machine: Machine, server: Ser
         ("sudo", check.DEPLOY, "verify"),
         ("sudo", check.HELPER, "leaks"),
         ("root", "docker"),
+        ("wall", "wall_dropped"),
         ("sudo", check.HELPER, "clean"),
     ]
     ups = [call[3:] for call in machine.calls if call[:3] == deploy_up]
@@ -278,13 +286,13 @@ def test_k4_order_from_roots_to_repeat_and_cleanup(machine: Machine, server: Ser
 
 
 def test_k4_containers_checked_against_digest_image_ids(machine: Machine, server: Server) -> None:
-    """К4: api, web и копии worker — на образах по дайджесту; Id образа каждого контейнера
-    сверяется с Id ссылки."""
+    """К4, A1917: api, web, копии worker и служба browser — на образах по дайджесту; Id образа
+    каждого контейнера сверяется с Id ссылки."""
     run = job()
     rehearse(run)
     asked = {argv[-1] for argv in run.docker.calls if argv[:1] == ("inspect",)}
     assert asked == {
-        name for name in up_mod.NAMES if not any(s in name for s in ("-db-", "-redis-"))
+        name for name in up_mod.LIVE if not any(s in name for s in ("-db-", "-redis-"))
     }
     inspected = [argv[-1] for argv in run.docker.calls if argv[:2] == ("image", "inspect")]
     assert inspected == list(REFS.values())
@@ -296,13 +304,14 @@ def test_k4_containers_checked_against_digest_image_ids(machine: Machine, server
         ("ai-geo-audit-api-1", "BACKEND_IMAGE"),
         (up_mod.WORKERS[-1], "BACKEND_IMAGE"),
         ("ai-geo-audit-web-1", "WEB_IMAGE"),
+        (up_mod.BROWSER, "BROWSER_IMAGE"),
     ],
 )
 def test_k4_container_on_another_image_is_red_and_cleaned(
     machine: Machine, server: Server, name: str, role: str
 ) -> None:
-    """Порча «контейнер на образе не по дайджесту» — у api, у последней копии worker, у web:
-    красное с именем контейнера; уборка прошла."""
+    """Порча «контейнер на образе не по дайджесту» — у api, у последней копии worker, у web, у
+    службы browser (A1917): красное с именем контейнера; уборка прошла."""
     assert len(up_mod.WORKERS) > 1
     run = job()
     run.docker.on[name] = "sha256:id-other"
@@ -316,7 +325,7 @@ def test_k4_container_on_another_image_is_red_and_cleaned(
 @pytest.mark.parametrize(
     "line",
     [
-        "образы backend и web: скачаны по метке SHA, дайджесты сверены",
+        "образы backend, web и browser: скачаны по метке SHA, дайджесты сверены",
         "канарейка: пропуск — на репетиции нет адреса заглушки",
         "копия базы: базы нет — копии нет: первый выкат",
     ],
@@ -472,12 +481,15 @@ def test_k4_only_on_push_to_main_on_ci(
         ({"PUBLISHED_SHA": "abc"}, "PUBLISHED_SHA — не 40 знаков hex"),
         ({"BACKEND_DIGEST": ""}, f"BACKEND_DIGEST — {NOT_DIGEST}"),
         ({"WEB_DIGEST": "sha256:12"}, f"WEB_DIGEST — {NOT_DIGEST}"),
+        ({"BROWSER_DIGEST": ""}, f"BROWSER_DIGEST — {NOT_DIGEST}"),
         ({"PUBLISHED_SHA": "b" * 40}, "SHA клона — не SHA публикации"),
     ],
 )
 def test_k4_input_must_be_this_publication(machine: Machine, env: dict[str, str], why: str) -> None:
     """Вход — SHA и дайджесты итога публикации; SHA — тот, на котором клон."""
     given = {"PUBLISHED_SHA": SHA, "BACKEND_DIGEST": DIGESTS[0], "WEB_DIGEST": DIGESTS[1]}
+    given["BROWSER_DIGEST"] = DIGESTS[2]
+    assert reh.published(tool, given) == (SHA, DIGESTS)
     with pytest.raises(reh.StepError, match=f"вход: {why}"):
         reh.published(tool, given | env)
     assert machine.calls == []

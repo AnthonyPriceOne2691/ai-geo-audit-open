@@ -12,12 +12,14 @@ import { words } from '../words';
 
 import {
   type AuditCard,
+  type AuditFilters,
   type AuditList,
   cardPath,
   fetchAuditCard,
   fetchAuditList,
   isAuditCard,
   isAuditList,
+  listPath,
 } from './audits';
 
 type Json = Record<string, unknown>;
@@ -146,6 +148,20 @@ describe('Запрос списка', () => {
     const query = { view: 'finished', page: 2, limit: 20 } as const;
     await expect(fetchAuditList(query, new AbortController().signal)).resolves.toEqual(L_fin);
     expect(requests().map((seen) => `${seen.method} ${seen.path}`)).toEqual([`GET ${path}`]);
+  });
+
+  it.each<[string, Partial<AuditFilters>, string]>([
+    ['статусы — повтором', { status: ['queued', 'paused'] }, '&status=queued&status=paused'],
+    ['режим', { mode: 'economy' }, '&mode=economy'],
+    ['набор — номером', { set: 4 }, '&set=4'],
+    [
+      'все три — в порядке договора',
+      { set: 4, mode: 'urgent', status: ['review'] },
+      '&status=review&mode=urgent&set=4',
+    ],
+    ['невыбранные параметра не дают', { status: [], mode: null, set: null }, ''],
+  ])('отборы в пути: %s', (_what, filters, tail) => {
+    expect(listPath({ ...CURRENT, ...filters })).toBe(`${CURRENT_PATH}${tail}`);
   });
 
   it('пустой вид `current` образцов — данные, ответ на запрос экрана «Аудиты»', async () => {

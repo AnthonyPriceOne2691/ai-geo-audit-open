@@ -1,9 +1,11 @@
 // Клиент API (Ч1.4в): один путь фронта к нашему `/api/`. Отказы, обрывы, молчание и чужие ответы
 // он называет словами, и экран показывает их как есть (F21–F30, F48). `Authorization` не трогает:
 // в нём браузер несёт пароль сайта. Пропуск (Ч1.10а) лёг сюда: заголовком к каждому запросу, кроме
-// входа, и мимо `/api/` он не уходит — путь судится до запроса (A691).
+// входа, и мимо `/api/` он не уходит — путь судится до запроса (A691). Ч1.10б: просроченный по
+// часам сервиса пропуск не уходит вовсе (A1611), часы сервиса — по `Date` каждого ответа (A1610).
 import { words } from '../words';
 
+import { expiryOf, learnServerTime } from './clock';
 import { dropPass, readPass } from './pass';
 
 /** Предел ожидания ответа по умолчанию; у web — 30 с, клиент обрывает раньше (F27). */
@@ -29,6 +31,12 @@ export interface Reason {
   text: string;
 }
 
+/** Запись `errors` отказа 422 договора: поле тела (последний шаг `loc`) и вид причины. */
+export interface FieldError {
+  field: string;
+  type: string;
+}
+
 interface Details {
   status?: number;
   refusal?: string | null;
@@ -36,6 +44,8 @@ interface Details {
   retry?: boolean;
   reasons?: Reason[];
   retryAfter?: number | null;
+  auditId?: number | null;
+  fields?: readonly FieldError[];
 }
 
 /** Ошибка клиента: вид, текст для человека и то, что из ответа прочтут экраны дальше. */
@@ -49,6 +59,9 @@ export class ApiError extends Error {
   /** Причины `rejected` по порядку; у прочих отказов — пусто. */
   readonly reasons: Reason[];
   readonly retryAfter: number | null;
+  /** Номер аудита из `audit` отказа `same-audit` — безопасное целое от 1, иначе `null`. */
+  readonly auditId: number | null;
+  readonly fields: readonly FieldError[];
 
   constructor(kind: ApiErrorKind, message: string, details: Details = {}) {
     super(message);
@@ -59,16 +72,23 @@ export class ApiError extends Error {
     this.retry = details.retry ?? null;
     this.reasons = details.reasons ?? [];
     this.retryAfter = details.retryAfter ?? null;
+    this.auditId = details.auditId ?? null;
+    this.fields = details.fields ?? [];
   }
 }
 
 export interface GetOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
+  /** Ключ запроса `Idempotency-Key` (Ч3.9): тот же ключ и то же тело — тот же итог. */
+  key?: string;
+  /** Код удачи по договору (у создания — 201): другой код 2xx — «ответил не сервис». */
+  expect?: number;
 }
 
-/** Событие сеанса: 403 `signed-out` — «сеанс закончился», `change-password` — «сменить пароль». */
-export type SessionEvent = 'ended' | 'change-password';
+/** Событие сеанса: 403 `signed-out` — «вход закончился»; пропуск просрочен по часам сервиса —
+ *  `idle` или `expired` (A1611); `change-password` — «сменить пароль». */
+export type SessionEvent = 'ended' | 'idle' | 'expired' | 'change-password';
 const listeners = new Set<(event: SessionEvent) => void>();
 
 /** Подписка сеанса на события клиента; ответ — снятие подписки: слой `api` не знает `session`. */
@@ -103,6 +123,18 @@ const isRefusal = (body: unknown): body is Refusal =>
   typeof (body as Refusal).detail === 'string' &&
   typeof (body as Refusal).kind === 'string' &&
   typeof (body as Refusal).retry === 'boolean';
+
+/** Записи `errors` отказа 422: `loc` — путь к полю, `type` — вид причины;
+ *  чужой вид записи — мимо. */
+function fieldsOf(body: unknown): FieldError[] {
+  const errors: unknown = (body as { errors?: unknown }).errors;
+  if (!Array.isArray(errors)) return [];
+  return errors.flatMap((entry: unknown) => {
+    const { loc, type } = (entry ?? {}) as { loc?: unknown; type?: unknown };
+    const field: unknown = Array.isArray(loc) ? loc[loc.length - 1] : undefined;
+    return typeof field === 'string' && typeof type === 'string' ? [{ field, type }] : [];
+  });
+}
 
 /**
  * Адрес для разбора пути — не адрес в сети: путь судится так, как его разберёт браузер перед
@@ -197,6 +229,13 @@ function retryAfterOf(response: Response): number | null {
   return seconds >= 1 && seconds <= 3600 ? seconds : null;
 }
 
+/** Номер из `audit` отказа: форма берёт только его — для ссылки на карточку (Ч3.11). */
+function auditIdOf(body: Refusal): number | null {
+  const { audit } = body as { audit?: unknown };
+  const id = typeof audit === 'object' && audit !== null ? (audit as { id?: unknown }).id : null;
+  return typeof id === 'number' && Number.isSafeInteger(id) && id >= 1 ? id : null;
+}
+
 /** Отказ: 401 — всегда пароль прокси; 403 — по признаку; общая форма — текст сервера (F22–F25). */
 function refusalError(response: Response, body: unknown): ApiError {
   const { status } = response;
@@ -208,6 +247,8 @@ function refusalError(response: Response, body: unknown): ApiError {
     retry: body.retry,
     reasons: reasonsOf(body),
     retryAfter: body.retry ? retryAfterOf(response) : null,
+    auditId: auditIdOf(body),
+    fields: status === 422 ? fieldsOf(body) : [],
   };
   if (status !== 403) return new ApiError('server', body.detail, details);
   const refusal = response.headers.get('x-access-refusal');
@@ -215,15 +256,30 @@ function refusalError(response: Response, body: unknown): ApiError {
   return new ApiError(kind, body.detail, { ...details, refusal });
 }
 
-/** Отказ для сеанса: 403 `signed-out` снимает ушедший пропуск, если лежит он же, и шлёт «сеанс
+const tell = (event: SessionEvent): void => {
+  for (const listener of listeners) listener(event);
+};
+
+/** Отказ для сеанса: 403 `signed-out` снимает ушедший пропуск, если лежит он же, и шлёт «вход
  *  закончился» — одно событие на отказ; 403 `change-password` — «сменить пароль» (A693, A710). */
 function refused(error: ApiError, token: string | undefined): ApiError {
   const event = error.kind === 'signed-out' ? 'ended' : error.refusal;
   if (event === 'ended' && token !== undefined) dropPass(token);
-  if (event === 'ended' || event === 'change-password') {
-    for (const listener of listeners) listener(event);
-  }
+  if (event === 'ended' || event === 'change-password') tell(event);
   return error;
+}
+
+/** Пропуск запроса: у входа — нет; просроченный по часам сервиса — снят, сеансу — событие, запроса
+ *  нет: таймер сеанса мог проспать срок вместе с компьютером (A1611). */
+function tokenFor(path: string): string | undefined {
+  if (path === LOGIN_PATH) return undefined;
+  const pass = readPass();
+  if (pass === null) return undefined;
+  const expiry = expiryOf(pass);
+  if (expiry === null) return pass.token;
+  dropPass(pass.token);
+  tell(expiry);
+  throw new ApiError('signed-out', words.session.reasons[expiry]);
 }
 
 /** Сбой: отмена вызывающего — как есть, предел, обрыв связи; прочее — как есть (F26–F28). */
@@ -240,29 +296,35 @@ interface Answer {
   body: unknown;
 }
 
-/** Метод, заголовки и тело: без тела — `GET`, с телом — `POST` JSON (A694); пропуск — если есть. */
-function initFor(json: string | undefined, token: string | undefined): RequestInit {
+/** Запрос: `GET`; `POST` — с телом JSON (A694) или без тела, когда маршрут его не читает (выход и
+ *  продление, договор Ч1.9). */
+type Send = { method: 'GET' } | { method: 'POST'; json: string | undefined };
+
+/** Метод, заголовки и тело запроса; пропуск — если есть, ключ запроса — если дан. */
+function initFor(send: Send, token: string | undefined, key?: string): RequestInit {
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (token !== undefined) headers['X-Access-Token'] = token;
-  if (json === undefined) return { method: 'GET', headers };
+  if (key !== undefined) headers['Idempotency-Key'] = key;
+  if (send.method === 'GET' || send.json === undefined) return { method: send.method, headers };
   headers['Content-Type'] = 'application/json';
-  return { method: 'POST', headers, body: json };
+  return { method: 'POST', headers, body: send.json };
 }
 
 /** Обмен с сетью: код и тело ответа сервиса; отказ, перенаправление и сбой — ошибкой клиента. */
-async function exchange(path: string, options: GetOptions, json?: string): Promise<Answer> {
+async function exchange(path: string, options: GetOptions, send: Send): Promise<Answer> {
+  // Пропуск — из хранилища на каждый запрос (A692); ушедший токен ждёт ответа здесь (A693).
+  const token = tokenFor(path);
   const timeoutMs = options.timeoutMs ?? TIMEOUT_MS;
   const link = linkSignals(options.signal, timeoutMs);
-  // Пропуск — из хранилища на каждый запрос (A692); ушедший токен ждёт ответа здесь (A693).
-  const token = path === LOGIN_PATH ? undefined : readPass()?.token;
   try {
     const response = await fetch(path, {
-      ...initFor(json, token),
+      ...initFor(send, token, options.key),
       cache: 'no-store',
       credentials: 'same-origin',
       redirect: 'manual',
       signal: link.signal,
     });
+    learnServerTime(response.headers.get('date'));
     if (isRedirect(response)) {
       throw new ApiError('redirect', words.api.redirect, { status: response.status });
     }
@@ -287,9 +349,14 @@ function fits<T>(isShape: (body: unknown) => body is T, body: unknown): body is 
   return ok;
 }
 
-/** Тело нужного вида — или «ответил не сервис» (F29). */
-function shaped<T>({ status, body }: Answer, isShape: (body: unknown) => body is T): T {
-  if (body === NOT_JSON || !fits(isShape, body)) {
+/** Тело нужного вида с кодом удачи по договору, если он задан, — или «ответил не сервис» (F29). */
+function shaped<T>(
+  { status, body }: Answer,
+  isShape: (body: unknown) => body is T,
+  expected?: number,
+): T {
+  const fair = expected === undefined || status === expected;
+  if (!fair || body === NOT_JSON || !fits(isShape, body)) {
     throw new ApiError('not-service', words.api.notService, { status });
   }
   return body;
@@ -302,10 +369,11 @@ export async function getJson<T>(
   options: GetOptions = {},
 ): Promise<T> {
   checkPath(path);
-  return shaped(await exchange(path, options), isShape);
+  return shaped(await exchange(path, options, { method: 'GET' }), isShape);
 }
 
-/** `POST` с телом JSON к нашему API: те же путь, предел и проверки, что у `getJson` (A694). */
+/** `POST` к нашему API: те же путь, предел и проверки, что у `getJson` (A694). Тело `undefined` —
+ *  запрос без тела (продление, договор Ч1.9). */
 export async function postJson<T>(
   path: string,
   body: unknown,
@@ -313,5 +381,12 @@ export async function postJson<T>(
   options: GetOptions = {},
 ): Promise<T> {
   checkPath(path);
-  return shaped(await exchange(path, options, JSON.stringify(body)), isShape);
+  const json = body === undefined ? undefined : JSON.stringify(body);
+  return shaped(await exchange(path, options, { method: 'POST', json }), isShape, options.expect);
+}
+
+/** `POST` без тела, ответ без тела: удача — любой код 2xx (выход — 204, договор Ч1.9). */
+export async function postEmpty(path: string, options: GetOptions = {}): Promise<void> {
+  checkPath(path);
+  await exchange(path, options, { method: 'POST', json: undefined });
 }

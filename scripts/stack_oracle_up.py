@@ -1,15 +1,15 @@
-"""Шаг оракула «живой подъём» (6в-2б, срез 3; A401; A188; A194; A190) и живая сверка (6в-3б;
-A191, A541, A545): четыре настоящих `deploy.py up --rehearsal` и семь `verify --rehearsal` от root
-на машине джобы `stack`, пока образы прогона живы, — только на запросе на слияние (decisions);
-канарейка, журналы и пересоздание api (6в-4) — модулем `stack_oracle_logs.py`.
-Корни сервера, файл владельца, чтение файлов root, правку пары и уборку корней ведёт помощник
+"""Шаг оракула «живой подъём» (6в-2б, срез 3; A401; A188; A194; A190) и живая сверка (6в-3б; A191,
+A541, A545): четыре настоящих `deploy.py up --rehearsal` и семь `verify --rehearsal` от root на
+машине джобы `stack`, пока образы прогона живы, — только на запросе на слияние (decisions). Корни
+сервера, файл владельца, чтение файлов root, правку пары и уборку корней ведёт помощник
 `deploy_check_live.py`; образы прогона — под метками `docker tag` `<путь>:<SHA>` (расхождение 10):
 путь — ядром выката от `origin` клона джобы. Первый `up` — первый выкат на чистой машине, второй —
 повтор того же SHA, третий — смена пароля роли сервиса, четвёртый — на ревизии, которой нет в
 образе: после него `up` откажет на разовом migrate, пока базу не восстановят по рецепту памятки.
-`verify` — после каждого `up` и до третьего. Проверочная строка, восстановление и наблюдения
-памятки (6в-5) — модулем `stack_oracle_observe.py`. Значения — окружением; в строке шага — числа,
-коды и имена (A183).
+`verify` — после каждого `up` и до третьего. Модулями: канарейка, журналы и пересоздание api (6в-4)
+— `stack_oracle_logs.py`, стена хоста (Ч4.1в) — `stack_oracle_wall.py`, строка, восстановление и
+наблюдения (6в-5) — `stack_oracle_observe.py`, прокси хоста (6б-2) — `stack_oracle_proxy.py`.
+Значения — окружением; в строке шага — числа, коды и имена (A183).
 """
 
 from __future__ import annotations
@@ -23,8 +23,9 @@ from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
+from stack_oracle_browser import BROWSER, browser_image, hand_off, keep_labels, same, unhealthy
 from stack_oracle_check import COPIES, DEPLOY, HELPER, INCOMING, OWNER, free_slot, must, root, sudo
-from stack_oracle_compose import StepError, slot, tag, web_address
+from stack_oracle_compose import StepError, owner_net, slot, tag
 from stack_oracle_logs import (
     CANARY,
     Stub,
@@ -32,12 +33,15 @@ from stack_oracle_logs import (
     ids_line,
     listed,
     mismatched,
+    no_values,
     record,
     recreate,
     removed,
     stored,
 )
 from stack_oracle_observe import observe, plant, restore
+from stack_oracle_proxy import proxied
+from stack_oracle_wall import wall_dropped, wall_holds, wall_raised
 
 if TYPE_CHECKING:
     from stack_oracle import Run
@@ -52,6 +56,7 @@ COMPOSE += tuple(a for k in ("", ".prod") for a in ("--file", f"{SERVICE}/docker
 #: наложении» и «Id прежние» судят и их (A514 (7)).
 WORKERS = tuple(f"{PROJECT}-worker-{copy}" for copy in range(1, COPIES + 1))
 NAMES = (*(f"{PROJECT}-{service}-1" for service in ("api", "web", "db", "redis")), *WORKERS)
+LIVE = (*NAMES, BROWSER)  # Id службы браузера у второго `up` — новый (К8): в `NAMES` её нет
 FILES, OVERLAY = "com.docker.compose.project.config_files", "docker-compose.prod.yml"
 REVISION = "SELECT version_num FROM alembic_version"
 #: Строки контейнера, которого нет: Id, здоровья и файлов compose нет.
@@ -97,11 +102,11 @@ SNAPSHOT = re.compile(
 )
 NEED_UP = "итог: отказ — сверка красная: {} — нужен `up` или разбор"
 PAIRS = "пары «пароль — адрес»: ок"
+#: Строки образов файла сервера — по порядку `IMAGES` выката: backend, web и browser.
+IMAGES = ("BACKEND_IMAGE", "WEB_IMAGE", "BROWSER_IMAGE")
 #: `check` после `up --rehearsal`: в строках образов файла сервера — метки репетиции, а `check`
 #: метку не пускает никогда (расхождение 10) — этот отказ шагу не красное; прочие — красное.
-LABELLED = "образы: отказ — " + "; ".join(
-    f"{name}: не <путь>@sha256:<64 знака>" for name in ("BACKEND_IMAGE", "WEB_IMAGE")
-)
+LABELLED = "образы: отказ — " + "; ".join(f"{name}: не <путь>@sha256:<64 знака>" for name in IMAGES)
 #: Итог `check` с одним этим отказом: итог называет все темы отказа, и строки иного вида тоже.
 ONLY_IMAGES = "итог: отказ — отказ в строках: образы — поправить и снова deploy.py check"
 #: Вход прежним адресом движком сервиса из контейнера api (проба Б): печатает только код SQLSTATE,
@@ -144,15 +149,16 @@ def git(*argv: str) -> str:
 
 
 def run_labels(run: Run, core: ModuleType) -> tuple[str, dict[str, str]]:
-    """SHA клона джобы и метки образов прогона `<путь>:<SHA>`; метки — в образах прогона: их
-    снимет и уборка оракула."""
+    """SHA клона джобы и метки образов прогона `<путь>:<SHA>`; образ browser собирается после
+    сверки `origin`; метки — в образах прогона: их снимет уборка оракула."""
     sha = git("rev-parse", "HEAD")
     try:
         paths = core.image_paths(git("remote", "get-url", "origin"))
     except core.RefusedError as refused:
         raise StepError(f"адрес origin клона: {refused}") from None
-    images = {"BACKEND_IMAGE": f"{paths[0]}:{sha}", "WEB_IMAGE": f"{paths[1]}:{sha}"}
-    for source, label in zip((run.image, tag(run, "web")), images.values(), strict=True):
+    browser = browser_image(run)
+    images = {name: f"{path}:{sha}" for name, path in zip(IMAGES, paths, strict=True)}
+    for source, label in zip((run.image, tag(run, "web"), browser), images.values(), strict=True):
         run.docker.images.append(label)
         run.docker("image", "tag", source, label, limit="docker")
     return sha, images
@@ -264,18 +270,19 @@ def green(
 def first_up(
     run: Run, sha: str, images: dict[str, str], said: list[str], canary: dict[str, str]
 ) -> dict[str, Any]:
-    """A401; A188, вторая строка: первый выкат — копии нет, стек на боевом наложении, api
-    здоров (вход ролью сервиса по паролям `env-init`), migrate — код 0; одна строка «выкат» с
-    ревизией базы (A541); канарейка на заглушку — «доставлено» (A550). `verify` — «ок», значения
-    владельца дошли до api (A191, вторая строка — живьём), снимок выката чужих стеков — те же
-    стеки (A545), строка по записи канарейки — «доставлено — выкат …» (A549)."""
+    """A401; A188, вторая строка: первый выкат — копии нет, стек на боевом наложении, api и
+    browser здоровы (вход ролью сервиса по паролям `env-init`), migrate — код 0; одна строка
+    «выкат» с ревизией базы (A541); канарейка на заглушку — «доставлено» (A550). `verify` — «ок»,
+    значения владельца дошли до api (A191, вторая строка — живьём), снимок выката чужих стеков —
+    те же стеки (A545), строка по записи канарейки — «доставлено — выкат …» (A549)."""
     code, rows, last = up(sha, said, canary)
     ran("первый up", code, last)
     wrong = [f"нет «{text}»" for text in (FIRST, *DONE, CANARY[0]) if text not in rows]
-    state = stack(run)
-    wrong += gone(state)
-    wrong += [f"{n}: не на наложении" for n in NAMES if n in state and OVERLAY not in state[n][2]]
+    state = stack(run, LIVE)
+    wrong += gone(state, LIVE)
+    wrong += [f"{n}: не на наложении" for n in LIVE if n in state and OVERLAY not in state[n][2]]
     wrong += [] if state.get(NAMES[0], ABSENT)[1] == "healthy" else ["api не здоров"]
+    wrong += unhealthy(state)
     revision = database(run, REVISION)
     history, copies = files()
     want = {"outcome": "выкат", "copy": None, "backend": images["BACKEND_IMAGE"]}
@@ -294,15 +301,16 @@ def first_up(
 def second_up(
     run: Run, sha: str, before: dict[str, Any], said: list[str], canary: dict[str, str]
 ) -> None:
-    """A194, первая строка; A188, первая: повтор того же SHA — Id прежние, ревизия прежняя,
-    копия новая, 600 и начало `PGDMP`; вторая строка «выкат» — с её каталогом и той же ревизией
-    (A541); канарейка — «не доставлено — токен не принят» (A550); `verify` — «ок»."""
+    """A194, первая строка; A188, первая: повтор того же SHA — Id прежние, у browser — новый (К8),
+    ревизия прежняя, копия новая, 600 и начало `PGDMP`; вторая строка «выкат» — с её каталогом и той
+    же ревизией (A541); канарейка — «токен не принят» (A550); `verify` — «ок»."""
     code, rows, last = up(sha, said, canary)
     ran("второй up", code, last)
     wrong = [f"нет «{text}»" for text in (*DONE, CANARY[1]) if text not in rows]
-    state, ids = stack(run), before["state"]
-    wrong += gone(state)
+    state, ids = stack(run, LIVE), before["state"]
+    wrong += gone(state, LIVE)
     wrong += [f"{n}: Id сменился" for n in NAMES if n in state and state[n][0] != ids[n][0]]
+    wrong += same(state, ids)
     wrong += [] if database(run, REVISION) == before["revision"] else ["ревизия сменилась"]
     history, copies = files()
     if len(copies) != 1 or copies[0][1:] != ["600", True]:
@@ -405,9 +413,9 @@ def teardown(run: Run, images: dict[str, str], start: set[str]) -> list[str]:
     """Уборка и на красном: стек — `down -v` от root с образами окружением (после упавшего
     первого `up` файл сервера их не знает); тома — по разнице с началом шага: безымянный том
     redis после пересоздания — без метки проекта, `down -v` его не снимает (проба В); список томов
-    не прочитан — словами; корни — помощником; чего не снято — имена."""
+    не прочитан — словами; корни — помощником; чего не снято — имена; зовёт и стенд."""
     down = root(*COMPOSE, "down", "-v", "--remove-orphans", env=images)
-    left = ["стек"] if down.returncode else []
+    left = (["стек"] if down.returncode else []) + wall_dropped()
     try:
         for volume in sorted(listed(run, "volume", "тома") - start):
             run.docker("volume", "rm", volume, limit="docker", check=False)
@@ -418,15 +426,15 @@ def teardown(run: Run, images: dict[str, str], start: set[str]) -> list[str]:
 
 
 def step_live_up(run: Run, core: ModuleType) -> str:
-    """Живой подъём: корни, `env-init`, файл владельца, четыре `up` и семь `verify` репетиции:
-    канарейка трёх `up` — на заглушку на петле, она снята до третьего; после третьего —
+    """Живой подъём: образ browser, корни, `env-init`, файл владельца, четыре `up` и семь `verify`
+    репетиции: канарейка трёх `up` — на заглушку на петле, она снята до третьего; после третьего —
     `verify --logs`, пересоздание api и `verify --journal`; строка о хранилище journald — у всех
-    сверок (6в-4, `stack_oracle_logs.py`); проверочная строка — после первого `up`; восстановление
-    по рецепту памятки и её наблюдения — после четвёртого и счёта сверок: сверка `up`
-    восстановления в счёт не идёт, его судит строка итога; маска их красного — и с прежней парой
-    (A213, L339); поиск значений — и их вывода, обеих пар роли сервиса и имени чужого стека
-    (A183, A545); снятие заглушки и уборка — и на красном; причина красного до уборки не
-    теряется, запросы к заглушке не того вида до `removed` — тоже."""
+    сверок (6в-4); проверочная строка — после первого `up`; восстановление по рецепту памятки и её
+    наблюдения — после четвёртого и счёта сверок: сверка `up` восстановления в счёт не идёт, его
+    судит строка итога; маска их красного — и с прежней парой (A213, L339); поиск значений — и их
+    вывода, обеих пар роли сервиса и имени чужого стека (A183, A545). Снятие заглушки — всегда,
+    уборка — на красном: причина красного и запросы к заглушке не того вида не теряются; на зелёном
+    стек, корни и метки — стенду службы browser (К7)."""
     if os.environ.get("GITHUB_ACTIONS") != "true":
         return "пропуск: не машина CI — шаг пишет в /srv и /etc от root"
     if os.environ.get("GITHUB_EVENT_NAME") != "pull_request":
@@ -435,17 +443,16 @@ def step_live_up(run: Run, core: ModuleType) -> str:
     sha, images = run_labels(run, core)
     start = listed(run, "volume", "тома до шага")  # машина джобы — одноразовая: новые тома — его
     must(sudo(HELPER, "roots", env={"NB_DECLARED_PORT": str(neighbor)}), "корни сервера")
-    red, said, told = "", list[str](), False
+    red, said, aside, told, left_up = "", list[str](), list[str](), False, False
     stub = Stub(OWNER["ALERT_TELEGRAM_BOT_TOKEN"], OWNER["ALERT_TELEGRAM_CHAT_ID"], sha)
     try:
         must(sudo(DEPLOY, "env-init"), "env-init")
-        values = OWNER | {"WEB_PORT": str(port), "FRONT_SUBNET": subnet}
-        values |= {"WEB_ADDRESS": web_address(subnet)}
-        values |= {"NEIGHBOR_HEALTH_URLS": f"http://127.0.0.1:{neighbor}/"}
-        must(sudo(HELPER, "owner", env=values), "файл владельца")
+        must(sudo(HELPER, "owner", env=OWNER | owner_net(port, subnet, neighbor)), "файл владельца")
         must(sudo(DEPLOY, "put-secret", INCOMING), "put-secret")
+        wall_raised()
         canary = stub.start()
         before = first_up(run, sha, images, said, canary)
+        wall = wall_holds(f"{run.name}-worker-1")
         plant(run)
         second_up(run, sha, before, said, canary)
         told = True  # запросы не того вида дальше называет `removed`
@@ -454,37 +461,40 @@ def step_live_up(run: Run, core: ModuleType) -> str:
         clean = clean_line(green("verify --logs", said, env=prior, flags=("--logs",)))
         api = recreate(run, COMPOSE, images, (NAMES[0], after[NAMES[0]][0]))
         ids = ids_line(green("verify --journal", said, env=prior, flags=("--journal",)))
+        proxy = proxied(run, aside, prior)  # свой список: его `verify` в счёт сверок не идут
         refusal = fourth_up(run, sha, api, said, prior)
         storage = stored(said, CHECKS)
         restored = restore(run, core, ("--rehearsal", sha), said, prior)
         observed = observe(said, prior)
         searched = prior | {"NEIGHBOR_NAME": run.name}
-        leaks = sudo(HELPER, "leaks", data="\n".join(said), env=searched)
-        must(leaks, "поиск значений")
-        if leaks.stdout.strip() != "0":
-            raise StepError(f"значения в выводе, истории или журнале хода: {leaks.stdout.strip()}")
+        no_values(sudo(HELPER, "leaks", data="\n".join(said + aside), env=searched))
+        hand_off(images, start)
+        left_up = True
     except StepError as failure:
         red = f"{failure}; "
         raise
     finally:
-        left = [f"заглушка — {what}" for what in stub.close()] + teardown(run, images, start)
+        left = [f"заглушка — {what}" for what in stub.close()]
+        left += teardown(run, images, start) if left or not left_up else []
         unlike = [] if told else [f"заглушка канарейки: {what}" for what in mismatched(stub)]
         tail = unlike + ([f"уборка: не снято — {', '.join(left)}"] if left else [])
         if tail:
             raise StepError(red + "; ".join(tail))
+    keep_labels(run, images)
     return (
-        "четыре up и семь verify репетиции: первый — копии нет, стек на наложении, api здоров, "
-        f"{VERIFIED}, канарейка — доставлено, verify — ок, дошли до api {len(REACHED)}, снимок "
-        "соседа с выката — пропало 0, новых 0, канарейка по записи — доставлено; второй — Id "
-        f"{len(NAMES)} прежние, ревизия прежняя и в строке «выкат», копия 600 и PGDMP, канарейка — "
-        "токен не принят, verify — ок; заглушка: запросов 2 того вида, снята; третий — смена "
-        "пароля роли сервиса: verify до up — красное окружение у api, db и копий worker, check — "
-        "пары сходятся, отказ только у меток образов репетиции, Id db, api и копий worker новые, "
+        "образ browser — с профилем seccomp клона; четыре up и семь verify репетиции: первый — "
+        f"копии нет, стек на наложении, api и browser здоровы, {VERIFIED}, канарейка — доставлено, "
+        f"verify — ок, дошли до api {len(REACHED)}, снимок соседа с выката — пропало 0, новых 0, "
+        f"канарейка по записи — доставлено; второй — Id {len(NAMES)} прежние, Id browser новый — "
+        "ключ поколения, ревизия прежняя и в строке «выкат», копия 600 и PGDMP, канарейка — токен "
+        "не принят, verify — ок; заглушка: запросов 2 того вида, снята; третий — смена пароля роли "
+        "сервиса: verify до up — красное окружение у api, db и копий worker, check — пары "
+        "сходятся, отказ только у меток образов репетиции, Id db, api и копий worker новые, "
         f"Id redis, web и migrate прежние, прежним адресом — {INVALID}, канарейка — нет связи, "
         f"verify — ок; verify --logs — {clean}; api пересоздан, verify --journal — {ids}; "
-        f"четвёртый — {refusal}, Id api прежний, ревизия {FAKE}, копий 3, строка «отказ», журнал "
-        "migrate — строка ошибки, verify — красная ревизия, канарейка — запись прежнего выката; "
-        f"{storage} — у всех {CHECKS} сверок; восстановление по рецепту памятки — {restored}; "
-        f"{observed}; значений файла сервера, прежней пары и имени соседа в выводе, истории и "
-        ".deploy — 0"
+        f"{proxy}; четвёртый — {refusal}, Id api прежний, ревизия {FAKE}, копий 3, строка «отказ», "
+        "журнал migrate — строка ошибки, verify — красная ревизия, канарейка — запись прежнего "
+        f"выката; {storage} — у всех {CHECKS} сверок; восстановление по рецепту памятки — "
+        f"{restored}; {observed}; {wall}; значений файла сервера, прежней пары и имени соседа в "
+        "выводе, истории и .deploy — 0; стек оставлен стенду службы browser"
     )

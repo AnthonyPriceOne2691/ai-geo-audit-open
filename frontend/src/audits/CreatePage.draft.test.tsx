@@ -35,7 +35,8 @@ import { clearDraft, readDraft } from './draft';
 import { EMPTY_DRAFT } from './form';
 
 const OTHER = '/api/audits/1';
-const S3 = { ...S, token: 't3' };
+/** Та же учётка вошла заново: у нового входа свой конец. */
+const AGAIN = { ...S, token: 't3', session_ends_at: '2099-12-11T03:00:00Z' };
 
 const dropped = (): never => {
   throw new TypeError('Failed to fetch');
@@ -147,7 +148,7 @@ describe('A1418: черновик стёрт — пусто пять раз', ()
     await fill();
     otherTab(null);
     await tick();
-    otherTab(JSON.stringify(S3));
+    otherTab(JSON.stringify(AGAIN));
     await tick();
     expectEmpty();
   });
@@ -187,7 +188,7 @@ describe('A1418: обрыв на «Запустить», затем стиран
     const old = await unknown();
     otherTab(null);
     await tick();
-    otherTab(JSON.stringify(S3));
+    otherTab(JSON.stringify(AGAIN));
     await tick();
     await noOldKey(old);
   });

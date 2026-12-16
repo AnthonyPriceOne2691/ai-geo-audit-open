@@ -1,5 +1,5 @@
 // Обвязка тестов: матчеры DOM, ожидание экрана, заглушки matchMedia, ResizeObserver и
-// scrollIntoView, уборка после теста.
+// scrollIntoView, страж утечки пропуска и паролей, уборка после теста.
 import '@testing-library/jest-dom/vitest';
 import {
   defaultScheduler,
@@ -13,6 +13,7 @@ import { afterEach, beforeEach } from 'vitest';
 import { PASS_KEY } from '../api/pass';
 import { SCHEME_KEY } from '../theme/scheme';
 
+import { type Guard, LEAK_SECRETS, watchLeaks } from './leaks';
 import { checkMisses, installServer } from './server';
 
 // Ожидание экрана — 3 с: раннер CI в несколько раз медленнее машины.
@@ -55,12 +56,20 @@ if (typeof window !== 'undefined' && typeof Element.prototype.scrollIntoView !==
   Element.prototype.scrollIntoView = () => undefined;
 }
 
+// Страж утечки над каждым тестом в окне (A716): пропуск и пароли образца не попадают ни в текст
+// экрана, ни в адрес, ни в `console`.
+let guard: Guard | null = null;
+
 // Тестовый сервер на каждый тест: запрос мимо записанных ответов — промах, а не сеть (F30).
 beforeEach(() => {
   installServer();
+  if (typeof window !== 'undefined') guard = watchLeaks(LEAK_SECRETS);
 });
 
 afterEach(() => {
+  // Страж — до уборки: последняя сверка видит экран, каким его оставил тест.
+  const leaks = guard?.stop() ?? [];
+  guard = null;
   cleanup();
   // Менеджер схемы стоит в общих провайдерах: выбор одного теста иначе достался бы следующему;
   // пропуск — так же: ворота сеанса читают его при запуске (Ч1.10а). Уборка ключа пропуска — только
@@ -75,6 +84,7 @@ afterEach(() => {
   onlineManager.setOnline(true);
   focusManager.setFocused(undefined);
   notifyManager.setScheduler(defaultScheduler);
-  // Промахи — последними: их красное не срывает уборку выше (F30).
+  // Промахи и утечки — последними: их красное не срывает уборку выше (F30).
   checkMisses();
+  if (leaks.length > 0) throw new Error(`утечка: ${leaks.join('; ')}`);
 });

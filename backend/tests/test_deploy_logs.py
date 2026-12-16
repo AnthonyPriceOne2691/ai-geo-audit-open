@@ -31,7 +31,7 @@ IN_WINDOW = "20261208T200200000000Z-verify.log"
 #: Мастер-ключ — выдуман, вид `env-init`: 64 знака hex и перевод строки.
 KEY, KEY_NAME = "f6" * 32, "мастер-ключ"
 #: Метки journald — по сервисам конфига, вид `TAG` правила `journald` боевых правил.
-SERVICES = ("db", "redis", "migrate", "api", "worker", "web")
+SERVICES = ("db", "redis", "migrate", "api", "worker", "web", "browser")
 #: Слова спеки 6в-4 (`spec.md:98–118`) — слово в слово.
 CLEAN = "журналы: строк просмотрено {n}, совпадений 0"
 FOUND_LINE = "совпадение: {name} в {source} — строк {k}"
@@ -136,10 +136,10 @@ def fail_journalctl(monkeypatch: pytest.MonkeyPatch, ctx: Any, how: dict[str, in
 
 
 def test_a195_clean_counts_journald_and_run_logs_of_the_window(logs: Any) -> None:
-    """A195: чисто — строк journald 6 и строк журнала `up` окна 3, N = 9; свой журнал `verify`
+    """A195: чисто — строк journald 7 и строк журнала `up` окна 3, N = 10; свой журнал `verify`
     в счёт не идёт — он пишется сейчас."""
     code, log = verify(logs, "--logs")
-    assert (code, CLEAN.format(n=9) in rows(log)) == (0, True), log
+    assert (code, CLEAN.format(n=10) in rows(log)) == (0, True), log
 
 
 def test_order_of_lines_with_logs_and_journal(logs: Any) -> None:
@@ -147,7 +147,7 @@ def test_order_of_lines_with_logs_and_journal(logs: Any) -> None:
     канарейка по записи, затем строки `--logs` и `--journal`."""
     logs.runner.journal.append(said("api", good(), generation=1))
     code, log = verify(logs, "--logs", "--journal")
-    want = [*GREEN, PERSISTENT, NO_RECORD, CLEAN.format(n=10), TWO_IDS.format(n=2), "итог: ок"]
+    want = [*GREEN, PERSISTENT, NO_RECORD, CLEAN.format(n=11), TWO_IDS.format(n=2), "итог: ок"]
     assert (code, rows(log)[1:]) == (0, want), log
 
 
@@ -168,12 +168,12 @@ def test_a195_window_is_up_start_of_the_last_up_by_name(logs: Any) -> None:
     ]
     code, log = verify(logs, "--logs")
     sinces = {argv[argv.index("--since") + 1] for argv in asked(logs)}
-    assert (code, sinces, CLEAN.format(n=10) in rows(log)) == (0, {SINCE}, True), log
+    assert (code, sinces, CLEAN.format(n=11) in rows(log)) == (0, {SINCE}, True), log
 
 
 def test_a195_two_up_logs_in_one_second_ordered_by_name(logs: Any) -> None:
     """A195 (L183, L312): два `up` в одну секунду — последний по имени с `%f`; журнал прежнего
-    в окно не идёт, хоть время его строк то же: N = 6 строк journald и 2 строки нового `up`."""
+    в окно не идёт, хоть время его строк то же: N = 7 строк journald и 2 строки нового `up`."""
     run_log(
         logs,
         "20261208T200000500000Z-up.log",
@@ -181,7 +181,7 @@ def test_a195_two_up_logs_in_one_second_ordered_by_name(logs: Any) -> None:
         (START, "итог: отказ — проба"),
     )
     code, log = verify(logs, "--logs")
-    assert (code, CLEAN.format(n=8) in rows(log)) == (0, True), log
+    assert (code, CLEAN.format(n=9) in rows(log)) == (0, True), log
 
 
 def test_a195_journalctl_argv_per_service_and_one_for_drops(logs: Any) -> None:
@@ -202,7 +202,7 @@ def test_journalctl_every_call_has_the_limit_of_the_command(logs: Any) -> None:
     code, log = verify(logs, "--logs", "--journal")
     calls = zip(logs.runner.calls, logs.runner.timeouts, strict=True)
     limits = [limit for (argv, _env), limit in calls if argv[:1] == ("journalctl",)]
-    assert (code, limits) == (0, [30.0] * 8), log
+    assert (code, limits) == (0, [30.0] * 9), log
 
 
 def test_a195_no_journald_lines_is_refused(logs: Any) -> None:
@@ -317,7 +317,7 @@ def test_a195_matches_counted_per_name_and_source(logs: Any) -> None:
         FOUND_LINE.format(name="JWT_SECRET", source="api", k=1),
         FOUND_LINE.format(name="POSTGRES_APP_PASSWORD", source="worker", k=1),
     ]
-    assert (code, found, CLEAN.format(n=12) in rows(log)) == (1, sorted(want), False), log
+    assert (code, found, CLEAN.format(n=13) in rows(log)) == (1, sorted(want), False), log
 
 
 @pytest.mark.parametrize(("token", "searched"), [("1:abc", False), ("1:abcd", True)])
@@ -374,7 +374,7 @@ def test_a195_message_forms(logs: Any, message: object, read: bool) -> None:
     code, log = verify(logs, "--logs")
     found = rows(log)
     if read:
-        assert (code, CLEAN.format(n=10) in found) == (0, True), log
+        assert (code, CLEAN.format(n=11) in found) == (0, True), log
     else:
         assert (code, NOT_READ.format(k=1) in found, "совпадений 0" in log) == (1, True, False)
 
@@ -404,7 +404,7 @@ def test_a195_line_separator_inside_message_is_one_record(logs: Any) -> None:
     управляющие знаки)."""
     logs.runner.journal.append(said("api", "до\u2028после"))
     code, log = verify(logs, "--logs")
-    assert (code, CLEAN.format(n=10) in rows(log)) == (0, True), log
+    assert (code, CLEAN.format(n=11) in rows(log)) == (0, True), log
 
 
 @pytest.mark.parametrize("state", ["не UTF-8", "каталог"])
@@ -457,7 +457,7 @@ def test_a195_answer_line_not_an_object_is_not_read(logs: Any, raw: str) -> None
             2,
             " (journalctl: код 1; нет ответа за 30 с)",
         ),
-        ({"": 2}, 7, BY_CODE.format(c=2)),  # шесть сервисов и записи о подавлении
+        ({"": 2}, 8, BY_CODE.format(c=2)),  # семь сервисов и записи о подавлении
         ({"MESSAGE_ID=": 1}, 1, BY_CODE.format(c=1)),
         (
             {"ai-geo-audit-api": None, "MESSAGE_ID=": 1},
@@ -503,7 +503,7 @@ def test_a195_ts_not_utc_is_red_with_count(logs: Any, service: str) -> None:
     ]
     code, log = verify(logs, "--logs")
     found = rows(log)
-    assert (code, TS_RED.format(k=3) in found, CLEAN.format(n=12) in found) == (1, True, True), log
+    assert (code, TS_RED.format(k=3) in found, CLEAN.format(n=13) in found) == (1, True, True), log
 
 
 def test_a195_ts_and_json_of_other_services_are_not_checked(logs: Any) -> None:
@@ -521,7 +521,7 @@ def test_a195_not_json_lines_are_told_not_red(logs: Any, service: str, message: 
     logs.runner.journal.append(said(service, message))
     code, log = verify(logs, "--logs")
     found = rows(log)
-    assert (code, NOT_JSON.format(k=1) in found, CLEAN.format(n=10) in found) == (0, True, True)
+    assert (code, NOT_JSON.format(k=1) in found, CLEAN.format(n=11) in found) == (0, True, True)
 
 
 def test_a195_not_json_count_is_one_line_for_all_json_services(logs: Any) -> None:
@@ -570,7 +570,7 @@ def test_a546_suppressed_lines_of_our_service(logs: Any, drops: list, n: int) ->
     found = rows(log)
     red = n > 0
     assert (code, DROPPED.format(n=n) in found, "подавил" in log) == (int(red), red, red), log
-    assert (CLEAN.format(n=9) in found) is not red
+    assert (CLEAN.format(n=10) in found) is not red
 
 
 def test_a546_service_is_taken_from_our_records(logs: Any) -> None:

@@ -31,17 +31,19 @@ LIMITS = {
     "api": ("512m", 1),
     "web": ("128m", 0.5),
     "worker": ("256m", 0.5),
+    "browser": ("1g", 1),
 }
 #: Флаги потолка Redis в боевом наложении — после `-` команды `sh -c` (A89, A171).
 FLAGS_LINE = "--maxmemory 100mb --maxmemory-policy noeviction"
 Found = set[tuple[str, str | None, str | None]]
-#: Свои образы боя — из файла сервера (A181, A510): переменная образа у migrate, api, worker и
-#: web.
+#: Свои образы боя — из файла сервера (A181, A510): переменная образа у migrate, api, worker,
+#: web и browser.
 SERVER_IMAGES = {
     "migrate": "BACKEND_IMAGE",
     "api": "BACKEND_IMAGE",
     "worker": "BACKEND_IMAGE",
     "web": "WEB_IMAGE",
+    "browser": "BROWSER_IMAGE",
 }
 
 
@@ -206,9 +208,9 @@ def test_a181_prod_mode_needs_literals_at_migrate_and_api(
 
 
 def test_a181_image_digest_does_not_judge_own_server_images() -> None:
-    """A181, вторая строка: `image-digest` значение `${VAR:?…}` у migrate, api, worker и web не
-    судит — его судит `image-from-server`; у db и redis судит, как прежде. Порча «`image-digest`
-    судит и `${VAR:?…}`» — четыре нарушения, красное."""
+    """A181, вторая строка: `image-digest` значение `${VAR:?…}` у migrate, api, worker, web и
+    browser не судит — его судит `image-from-server`; у db и redis судит, как прежде. Порча
+    «`image-digest` судит и `${VAR:?…}`» — пять нарушений, красное."""
     config = prod()
     assert {v.code for v in sr.check(config)} == set()
     put(svc("redis"), "image", "${REDIS_IMAGE:?образ}")(config)
@@ -305,7 +307,7 @@ def test_a89_neighbour_cases_are_not_violations(change: Callable) -> None:
 
 
 def test_a89_prod_codes_follow_the_main_set_in_order() -> None:
-    """A89, A181: боевой набор — 27 кодов основного и пять боевых, по порядку: два правила боя
+    """A89, A181: боевой набор — 30 кодов основного и пять боевых, по порядку: два правила боя
     6а-2 — в конце."""
     prod_codes = ("limits", "journald", "redis-memory", "image-from-server", "prod-mode")
     assert (*CODES, *prod_codes) == sr.PROD_RULES
@@ -314,18 +316,18 @@ def test_a89_prod_codes_follow_the_main_set_in_order() -> None:
 def test_a89_prod_rules_run_only_under_the_flag(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A89, вторая строка: без флага — основной набор, «правил 27», лимитов нет — не нарушение,
-    и у `run()` по умолчанию тоже; с `--prod` на верном слитом выводе — «сервисов 6, правил 32,
-    нарушений 0» (A181, блок замены подписанных чисел). Основной стек под `--prod` — 19: лимиты и
-    журнал шести сервисов, потолок Redis, свои образы четырёх сервисов, бой у migrate и api."""
+    """A89, вторая строка: без флага — основной набор, «правил 30», лимитов нет — не нарушение,
+    и у `run()` по умолчанию тоже; с `--prod` на верном слитом выводе — «сервисов 7, правил 35,
+    нарушений 0» (A181, блок замены подписанных чисел). Основной стек под `--prod` — 22: лимиты и
+    журнал семи сервисов, потолок Redis, свои образы пяти сервисов, бой у migrate и api."""
     plain = json.dumps(valid())
-    assert sr.run(plain) == (0, ["итог: сервисов 6, правил 27, нарушений 0"])
-    assert run_main(monkeypatch, capsys, plain) == (0, "итог: сервисов 6, правил 27, нарушений 0\n")
-    summary = "итог: сервисов 6, правил 32, нарушений 0\n"
+    assert sr.run(plain) == (0, ["итог: сервисов 7, правил 30, нарушений 0"])
+    assert run_main(monkeypatch, capsys, plain) == (0, "итог: сервисов 7, правил 30, нарушений 0\n")
+    summary = "итог: сервисов 7, правил 35, нарушений 0\n"
     assert run_main(monkeypatch, capsys, json.dumps(prod()), "--prod") == (0, summary)
     code, out = run_main(monkeypatch, capsys, plain, "--prod")
     assert code == 1
-    assert out.splitlines()[-1] == "итог: сервисов 6, правил 32, нарушений 19"
+    assert out.splitlines()[-1] == "итог: сервисов 7, правил 35, нарушений 22"
 
 
 def test_a89_violation_lines_name_the_rule_and_the_service(
@@ -344,7 +346,7 @@ def test_a89_violation_lines_name_the_rule_and_the_service(
         "limits: сервис db — нет mem_limit и cpus",
         "journald: сервис api — журнал не journald с меткой ai-geo-audit-api",
         "redis-memory: сервис redis — нет --maxmemory или вытеснение не noeviction",
-        "итог: сервисов 6, правил 32, нарушений 3",
+        "итог: сервисов 7, правил 35, нарушений 3",
     ]
 
 
@@ -482,7 +484,7 @@ def test_a89_reference_in_a_flag_of_the_sh_c_line_is_refused(
 @pytest.mark.parametrize(
     ("spoil", "code", "line"),
     [
-        (lambda config: None, 0, "итог: сервисов 6, правил 32, нарушений 0"),
+        (lambda config: None, 0, "итог: сервисов 7, правил 35, нарушений 0"),
         *((spoil, 2, f"отказ: сервис {reason}") for spoil, reason in REFUSALS),
     ],
     ids=["верный", *REFUSAL_IDS],
@@ -491,7 +493,7 @@ def test_a89_python_m_entry_as_in_the_image(spoil: Callable, code: int, line: st
     """A89, вторая строка, находка 4 приёмки: настоящий вход — `python -m … --prod`, как его зовёт
     шаг A89 в образе. Модуль правил тогда — `__main__`, а отказ боевых правил — тот же класс:
     строка отказа целиком, код 2 и пустой поток ошибок, а не трассировка с кодом 1; на верном
-    слитом выводе — «правил 32»: флаг доходит до входа."""
+    слитом выводе — «правил 35»: флаг доходит до входа."""
     config = prod()
     spoil(config)
     assert python_m(json.dumps(config)) == (code, f"{line}\n", "")

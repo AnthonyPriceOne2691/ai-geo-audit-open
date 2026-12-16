@@ -55,7 +55,7 @@ from test_reference_file import MP, Cap, in_prod, quiet
 
 from ai_geo_audit import config
 from ai_geo_audit.reference import __main__ as command
-from ai_geo_audit.reference import file, store
+from ai_geo_audit.reference import file, manifest, store
 from ai_geo_audit.reference.file import UNITS
 from ai_geo_audit.storage import build_engine, locks
 
@@ -381,7 +381,7 @@ def test_a309_a_spoilt_file_or_manifest_is_refused_before_the_database(
     cli: Cli, tmp_path: Path, monkeypatch: MP, capsys: Cap
 ) -> None:
     """A309: байты не UTF-8; манифест — формат 3; бой и `--manifest`; бой и пустой манифест образа
-    — причины `check` (A305, A308 Ч2.1), до соединения: адрес базы — на закрытый порт."""
+    (подмена) — причины `check` (A305, A308 Ч2.1), до соединения: адрес базы — на закрытый порт."""
     dead = make_url(dbtools.own_url()).set(port=1).render_as_string(hide_password=False)
     monkeypatch.setattr(config, "storage", config.StorageSettings(database_url=dead))
     spoilt = chr(255).encode("latin-1") + F
@@ -390,6 +390,7 @@ def test_a309_a_spoilt_file_or_manifest_is_refused_before_the_database(
     assert cli("load", F, *signed(F, 0), format=3) == (1, "", formats + NL)
     in_prod(monkeypatch)
     assert cli("load", F, *signed(F, 0)) == (1, "", "в бою — только манифест из образа" + NL)
+    monkeypatch.setattr(manifest, "MANIFEST", manifest.Manifest(format=2, sha256=""))
     path, _ = files(tmp_path, F, {})
     assert command.main(["load", path, *signed(F, 0)]) == 1
     assert capsys.readouterr() == ("", "манифест не заполнен — файла ведущей в нём ещё нет" + NL)

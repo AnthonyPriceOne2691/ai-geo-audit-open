@@ -34,6 +34,8 @@ from test_deploy_verify import fresh, verify
 KEY, GROWTH = "AUDIT_PARALLEL_DEFAULT", "AUDIT_PARALLEL_MAX"
 #: Правило оценки версии 0 — у worker и api, пустой подстановкой.
 SCORE = ("AUDIT_SCORE_WEIGHTS", "AUDIT_SCORE_MIDDLE_SHARE")
+#: Площадки профилей бренда — так же.
+PROFILES = "AUDIT_PROFILE_HOSTS"
 SAMPLES = [params_sample.ONE, params_sample.TWO]
 RAISE = ("up", "-d", "--no-build", "--wait", "--wait-timeout")
 WORKER = "ai-geo-audit-worker-{}"
@@ -72,8 +74,8 @@ def test_a933_compose_takes_the_audit_keys_with_an_empty_default() -> None:
     """A933 (часть compose): ключи параметров аудита в файлах compose — подстановкой с пустым
     умолчанием `${ИМЯ:-}`, без `:?`: файл сервера без этих ключей compose разбирает, `config`,
     `ps` и `logs` работают, а «не задан» судит старт процесса. api получает шесть ключей
-    параметров — с одновременными, их отдаёт список, — worker — копии и запас роста; оба — два
-    ключа правила оценки и четыре ключа срока (A1732)."""
+    параметров — с одновременными, их отдаёт список, — worker — копии, запас роста и площадки
+    профилей бренда; оба — два ключа правила оценки и четыре ключа срока (A1732)."""
     found = {
         name: {k: v for k, v in item["environment"].items() if k.startswith("AUDIT_")}
         for name, item in stack_files().items()
@@ -82,7 +84,7 @@ def test_a933_compose_takes_the_audit_keys_with_an_empty_default() -> None:
     api += ("AUDIT_COMPETITORS_MAX", KEY, GROWTH, *SCORE, *FORECAST)
     assert {name: keys for name, keys in found.items() if keys} == {
         "api": {key: f"${{{key}:-}}" for key in api},
-        "worker": {key: f"${{{key}:-}}" for key in (KEY, GROWTH, *SCORE, *FORECAST)},
+        "worker": {key: f"${{{key}:-}}" for key in (KEY, GROWTH, *SCORE, *FORECAST, PROFILES)},
     }
 
 

@@ -1,6 +1,6 @@
-"""Вредная разметка (A1482) правилам Ч5.5а — 13, 18, 20.1, 21: вывод — годный `Finding` без
-исключения, строк страницы в детали нет. Шаг по `@id` правилам Ч5.5а не нужен: случай «`@id` по
-кругу» судит только, что исключения нет. Время правила на странице — проба, не тест."""
+"""Вредная разметка (A1482) правилам Ч5.5а и Ч5.5б: вывод — годный `Finding` без исключения, строк
+страницы в детали нет. Шаг по `@id` — один: случай «`@id` по кругу» судит, что правило
+кончается. Время правила на странице — проба, не тест."""
 
 from __future__ import annotations
 
@@ -13,7 +13,22 @@ from ai_geo_audit.checks.verdict import Finding
 
 #: Строка страницы, которой не место в детали.
 MARKER = "marker-5-5-a1482"
-CODES = ("13", "18", "20.1", "21")
+CODES = (
+    "13",
+    "18",
+    "20.1",
+    "21",
+    "18.3",
+    "28",
+    "29",
+    "13.3",
+    "15.1",
+    "15.2",
+    "20",
+    "22",
+    "23",
+    "34",
+)
 PEOPLE = [{"@type": "Person", "name": f"{MARKER} {n}"} for n in range(100)]
 HOSTILE: dict[str, dict[str, Any]] = {
     "type_number": ld({"@type": 5, "datePublished": MARKER}),
@@ -38,6 +53,11 @@ HOSTILE: dict[str, dict[str, Any]] = {
         "json_ld": {"items": MARKER},
         "microdata": [MARKER, {"type": 5}],
         "meta": [MARKER],
+        "links": {"internal": MARKER, "external": [MARKER], "menu": {MARKER: 1}},
+        "authors": {MARKER: MARKER},
+        "depth": MARKER,
+        "inbound": [1],
+        "cut": MARKER,
     },
 }
 

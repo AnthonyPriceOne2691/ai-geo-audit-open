@@ -1,8 +1,9 @@
-"""A1012 (Ч5.6а) — замер: книга у предела размера и книга верхнего предела страниц аудита, все
+"""A1012 (Ч5.6а, б) — замер: книга у предела размера и книга верхнего предела страниц аудита, все
 выводы страниц не «ОК».
 
-Время сборки и проверки стоп-листом, пик памяти процесса (`ru_maxrss`; временных файлов у сборки
-нет — архив в памяти), размер файла; строки потока страниц считаются — поток читают один раз. Файл
+Время сборки и полной проверки собранного — стоп-листом и сверкой чисел и формул с данными и с
+пересчётом, — пик памяти процесса (`ru_maxrss`; временных файлов у сборки нет — архив в памяти),
+размер файла; строки потока страниц считаются — поток читают один раз: сверка его не читает. Файл
 больше предела — отказ: печатаются его причина, время, пик и сколько строк потока прочитано.
 Тяжёлое — слотом центра: `.venv/bin/python -B tests/measure_book.py <проверок> <страниц>`, где
 проверок — уровня страниц, страниц — наибольший вариант `AUDIT_PAGE_LIMITS` сервера.
@@ -20,6 +21,7 @@ import reports_sample as sample
 
 from ai_geo_audit.checks.verdict import Status
 from ai_geo_audit.reports.data import CheckRow, Counts, PageRow, ReportData
+from ai_geo_audit.reports.numbers import Recount, verify
 from ai_geo_audit.reports.readback import inspect
 from ai_geo_audit.reports.stoplist import parse
 from ai_geo_audit.reports.xls import TooLargeError, build
@@ -83,13 +85,18 @@ def main(count: int, limit: int) -> None:
         return
     built = time.perf_counter()
     verdict = inspect(body, parse(sample.STOPLIST))
+    inspected = time.perf_counter()
+    pages = {row.code: row.pages for row in found if row.pages is not None}
+    numbers = verify(body, data, recount=Recount(data.summary, pages))
     done = time.perf_counter()
     assert read[0] == count * limit, read
     print(
         f"A1012: страниц {limit} × проверок {count} — строк {read[0]}, поток прочитан один раз; "
-        f"сборка {built - start:.2f} с, проверка {done - built:.2f} с; "
+        f"сборка {built - start:.2f} с, стоп-лист {inspected - built:.2f} с, "
+        f"числа и формулы {done - inspected:.2f} с; "
         f"файл {len(body) / 2**20:.1f} МиБ; пик процесса {peak()} МиБ (до сборки {before}); "
-        f"вердикт: {'годен' if verdict.ok else verdict.reason}"
+        f"вердикт: {'годен' if verdict.ok else verdict.reason}, "
+        f"{'годен' if numbers.ok else numbers.reason}"
     )
 
 

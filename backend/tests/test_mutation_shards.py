@@ -694,3 +694,55 @@ def test_a1795_recheck_functions_do_not_confirm_a_timeout_or_compile_error(
     done = bash(code)
     out = done.stdout + done.stderr
     assert (done.returncode, named in out, "живых нет" in out) == (7, True, False), out
+
+
+def nested_report(inner: int, status: str = "Killed") -> dict[str, Any]:
+    """Отчёт Stryker: убитый блок на весь файл и `inner` порч внутри него, по одной на строку."""
+    places = [((1, 1), (99, 2), "BlockStatement", "{}", "Killed")]
+    places += [((n, 5), (n, 9), "StringLiteral", '""', status) for n in range(2, inner + 2)]
+    mutants = [
+        {
+            "location": {
+                "start": {"line": start[0], "column": start[1]},
+                "end": {"line": end[0], "column": end[1]},
+            },
+            "mutatorName": mutator,
+            "replacement": replacement,
+            "status": said,
+        }
+        for start, end, mutator, replacement, said in places
+    ]
+    return {"files": {"frontend/src/x.ts": {"mutants": mutants}}}
+
+
+@pytest.mark.parametrize(
+    ("report", "ranges", "wide"),
+    [
+        (nested_report(12), 10, False),
+        (nested_report(4), 5, True),
+        (nested_report(1, "Survived"), 1, True),
+    ],
+    ids=["enough-narrow", "too-few-narrow", "only-the-block-is-killed"],
+)
+def test_ts_recheck_takes_the_places_with_the_fewest_mutants_inside(
+    tmp_path: Path, report: dict[str, Any], ranges: int, wide: bool
+) -> None:
+    """Сверх примеров: Stryker гонит все порчи внутри места `--mutate`, и блок функции стоил бы
+    самопроверке десятков прогонов вместо одного. Узких мест хватает на выборку — блок в неё не
+    идёт; не хватает — выборка прежнего размера, с ним; убит один блок — судят его, а не молчат."""
+    main, args = tmp_path / "main.json", tmp_path / "args"
+    main.write_text(json.dumps(report), encoding="utf-8")
+    fake = tmp_path / "stryker"
+    said = f'printf "%s\\n" "$@" >"{args}"; echo "INFO at: file://{tmp_path / "again.json"}"'
+    fake.write_text(f"#!/usr/bin/env bash\n{said}\n", encoding="utf-8")
+    fake.chmod(0o755)
+    (tmp_path / "again.json").write_text(json.dumps(report), encoding="utf-8")
+    head = f'. "{LINT / "mutation_shard.sh"}"; yellow= reset= red=; RECHECK=10; RECHECK_SEC=120\n'
+    head += f'TIMEOUT_BIN=; STRYKER="{fake}"; cfg=; runner=; MUTATION_WORKERS=4; report="{main}"\n'
+    head += 'not_judged() { echo "не просудил"; exit 7; }\n'
+    done = bash(head + "ts_recheck 13 13\n")
+    out = done.stdout + done.stderr
+    assert (done.returncode, f"самопроверка — {ranges} убитых" in out) == (0, True), out
+    asked = args.read_text(encoding="utf-8").splitlines()
+    places = asked[asked.index("--mutate") + 1].split(",")
+    assert (len(places), "frontend/src/x.ts:1:0-99:1" in places) == (ranges, wide), places

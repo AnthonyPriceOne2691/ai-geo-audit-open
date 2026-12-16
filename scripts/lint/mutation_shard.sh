@@ -162,20 +162,30 @@ recheck_judge() {
 # Номера мутантов между прогонами разные, поэтому мутант узнаётся строкой. $2 = detected
 # — засчитанные счётом (`Killed`, `Timeout`, как в `ts_mutation`); status — строки stdin
 # со статусом из отчёта: «статус<TAB>строка».
+# Адаптация (scripts/lint/adapted.json): у detected — места с наименьшим числом порч внутри, но не
+# меньше $3 строк. Stryker гонит всё, что лежит в месте `--mutate`: вместо десяти порч выборки шли
+# десятки (блок функции — до 90), и самопроверка кончалась сроком, а не судом.
 ts_rows() {
   python3 -c '
 import json, sys
 want = set(sys.stdin.read().splitlines()) if sys.argv[2] == "status" else None
+least, detected = int(sys.argv[3]), []
 for path, info in json.load(open(sys.argv[1], encoding="utf-8")).get("files", {}).items():
-    for m in info.get("mutants", []):
+    places = [[(m["location"][at]["line"], m["location"][at]["column"]) for at in ("start", "end")]
+              for m in info.get("mutants", [])]
+    for m, (start, end) in zip(info.get("mutants", []), places):
         s, e = m["location"]["start"], m["location"]["end"]
         row = "\t".join([path, str(s["line"]), str(s["column"]), str(e["line"]), str(e["column"]),
                          m.get("mutatorName", ""), json.dumps(m.get("replacement", ""), ensure_ascii=False)])
         if want is None and m.get("status") in ("Killed", "Timeout"):
-            print(row)
+            detected.append((sum(start <= a and b <= end for a, b in places), row))
         elif want is not None and row in want:
             print(m.get("status", "") + "\t" + row)
-' "$1" "$2"
+detected.sort()
+for inside, row in detected:
+    if inside <= detected[min(least, len(detected)) - 1][0]:
+        print(row)
+' "$1" "$2" "${3:-1}"
 }
 
 # Самопроверка TS-половины. Stryker перезапускается с `--concurrency 1` только на
@@ -188,7 +198,7 @@ ts_recheck() {
     printf 'mutation/ts: прогон последовательный (MUTATION_WORKERS=1) — самопроверка не нужна\n'
     return 0
   fi
-  picked=$(ts_rows "$report" detected | recheck_pick) || {
+  picked=$(ts_rows "$report" detected "$RECHECK" | recheck_pick) || {
     printf '%s⚠ mutation: в отчёте Stryker нет мест мутантов — самопроверку не собрать%s\n' \
       "$yellow" "$reset"
     not_judged; }

@@ -1,7 +1,8 @@
 // Поля формы создания аудита (Ч3.11б): по порядку `KEYS`, затем набор. Поля со строками — со
 // счётчиком «k из N» и, пустые, — с подписью, откуда возьмутся значения; пара страны и языка —
-// одним выбором с именами браузера; режим и отметки — выбором положений; параметры обхода — полями
-// при `crawl`, иначе строкой. Причины сервера — у своих полей, связаны `aria-describedby`.
+// одним выбором с именами браузера; режим и отметки — выбором положений, под режимом — когда какой
+// брать и «Готов примерно к …» (Ч3.11г); параметры обхода — полями при `crawl`, иначе строкой. Причины сервера — у
+// своих полей, связаны `aria-describedby`.
 import { Select, SegmentedControl, Stack, Switch, Text, Textarea, TextInput } from '@mantine/core';
 import type { ReactNode } from 'react';
 
@@ -9,6 +10,7 @@ import type { AuditForm, Locale } from '../api/auditForm';
 import { cssVar } from '../theme/tokens';
 import { words } from '../words';
 
+import { useReadyLine } from './forecast';
 import { type Bots, count, type Draft, type Mode, pairName } from './form';
 import type { Placed, Slot } from './launch';
 
@@ -87,6 +89,10 @@ interface ChoiceProps {
   value: string;
   data: { value: string; label: string }[];
   reasons: readonly string[] | undefined;
+  /** Подсказки к положениям — строками, видны всегда. */
+  hints?: readonly string[];
+  /** Строка под положениями; `null` — строки нет, место под неё остаётся. */
+  note?: string | null;
   onChange: (value: string) => void;
 }
 
@@ -95,9 +101,20 @@ interface ChoiceProps {
  *  2026-12-14). */
 const CHOICE_STYLES = { control: { minWidth: 0 }, label: { whiteSpace: 'normal' } } as const;
 
-/** Выбор положения: подпись группы, положения и причины — под ней. */
-function Choice({ id, label, value, data, reasons, onChange }: ChoiceProps) {
+/** Место строки под положениями, пока строки нет: ответ прогноза форму не сдвигает. Знаком, а не
+ *  высотой `1lh`: её нет в Safari до 16.4. */
+const NO_NOTE = '\u00a0';
+
+/** Выбор положения: подпись группы, положения, под ними подсказки, строка `note` и причины. */
+function Choice({ id, label, value, data, reasons, hints = [], note, onChange }: ChoiceProps) {
   const reasonId = `${id}-reason`;
+  const noteId = `${id}-note`;
+  const hintIds = hints.map((_, index) => `${id}-hint-${index}`);
+  const described = [
+    ...hintIds,
+    ...(note ? [noteId] : []),
+    ...(reasons === undefined ? [] : [reasonId]),
+  ];
   return (
     <div>
       <Text id={`${id}-label`} fz="sm" fw={500}>
@@ -106,13 +123,23 @@ function Choice({ id, label, value, data, reasons, onChange }: ChoiceProps) {
       <SegmentedControl
         id={id}
         aria-labelledby={`${id}-label`}
-        aria-describedby={reasons === undefined ? undefined : reasonId}
+        aria-describedby={described.length === 0 ? undefined : described.join(' ')}
         fullWidth
         styles={CHOICE_STYLES}
         value={value}
         data={data}
         onChange={onChange}
       />
+      {hints.map((hint, index) => (
+        <Text key={hint} id={hintIds[index]} fz="xs" c="dimmed">
+          {hint}
+        </Text>
+      ))}
+      {note !== undefined && (
+        <Text id={noteId} fz="sm">
+          {note ?? NO_NOTE}
+        </Text>
+      )}
       {reasons !== undefined && (
         <Text id={reasonId} fz="sm" style={{ color: cssVar('crit') }}>
           {reasonsOf(reasons)}
@@ -126,6 +153,7 @@ const MODES: { value: Mode; label: string }[] = [
   { value: 'urgent', label: words.audits.modes.urgent },
   { value: 'economy', label: words.audits.modes.economy },
 ];
+const MODE_HINTS = [said.modeHints.urgent, said.modeHints.economy];
 const NONE = 'none';
 const YES_NO = [
   { value: 'yes', label: card.yes },
@@ -167,6 +195,24 @@ function Pair({ form, draft, onChange, reasons, ids }: FieldsProps) {
       value={chosen < 0 ? null : String(chosen)}
       onChange={(value) => onChange({ ...draft, locale: locales[Number(value)] ?? null })}
       error={reasonsOf(reasons.pair)}
+    />
+  );
+}
+
+/** Режим, под ним — когда какой брать и срок готовности: предел страниц — тот, с которым форма создаст аудит. */
+function ModeChoice({ form, draft, onChange, reasons, ids }: FieldsProps) {
+  const standard = form.limits.page_limit;
+  const note = useReadyLine(draft.mode, form.crawl ? (draft.page_limit ?? standard) : standard);
+  return (
+    <Choice
+      id={ids.mode}
+      label={words.audits.columns.mode}
+      value={draft.mode ?? ''}
+      data={MODES}
+      reasons={reasons.mode}
+      hints={MODE_HINTS}
+      note={note}
+      onChange={(value) => onChange({ ...draft, mode: fromMode(value) })}
     />
   );
 }
@@ -305,14 +351,7 @@ export function Fields(props: FieldsProps) {
         onChange={(value) => onChange({ ...draft, competitors: value })}
       />
       <Pair {...props} />
-      <Choice
-        id={ids.mode}
-        label={words.audits.columns.mode}
-        value={draft.mode ?? ''}
-        data={MODES}
-        reasons={reasons.mode}
-        onChange={(value) => onChange({ ...draft, mode: fromMode(value) })}
-      />
+      <ModeChoice {...props} />
       <Crawl {...props} />
       <Marks {...props} />
       <CheckSet {...props} />

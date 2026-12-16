@@ -32,6 +32,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 # `-I` папку скрипта в путь импорта не кладёт: свои модули — из неё, в конце пути.
 sys.path.append(str(Path(__file__).resolve().parent))
+import browser_up
 import proxy_commands
 import proxy_verify
 from deploy_files import Files, describe
@@ -122,6 +123,11 @@ class Paths:
     backups: Path = Path("/srv/ai-geo-audit-backups")
     etc: Path = Path("/etc/ai-geo-audit")
     neighbors: Path = Path("/srv")
+    #: Том `render-state` проекта на сервере — именованный том compose в каталоге Docker по
+    #: умолчанию: запрос сброса от worker и «готово» от единицы сброса (К8).
+    render_state: Path = Path("/var/lib/docker/volumes/ai-geo-audit_render-state/_data")
+    #: Каталог единиц systemd сервера: единица сброса (К8) — своими файлами по имени, не корень.
+    units: Path = Path("/etc/systemd/system")
 
     @property
     def roots(self) -> tuple[Path, ...]:
@@ -302,6 +308,7 @@ class Context:
     out: TextIO = field(default_factory=lambda: sys.stdout)
     owner: int = 0  # владелец файлов сервера — root; в тестах — пользователь прогона
     key_owner: int = API_UID  # владелец мастер-ключа; в тестах — пользователь прогона
+    worker_owner: tuple[int, int] = browser_up.WORKER_OWNER  # «готово» сброса; в тестах — прогона
     space: Callable[[Path], int] = free_space
     journal: Callable[[], bool] = journal_socket
     storage: Callable[[], bool] = journal_persistent
@@ -687,9 +694,13 @@ def cmd_put_secret(ctx: Context, args: argparse.Namespace) -> int:
 #: `deploy.py check` (A185): памяти после наших пределов — не меньше `MEMORY_FLOOR` ГБ (с запасом
 #: под чужие стеки), места — `DISK_FLOOR` ГБ (срез 0); образы — по дайджесту (A181, третья строка).
 GB, MEMORY_FLOOR, DISK_FLOOR = 1 << 30, 10, 20
-IMAGES = ("BACKEND_IMAGE", "WEB_IMAGE")
-#: Сервис образа: файл версии копии — образы живых api и web.
-SERVICES = dict(zip(IMAGES, ("api", "web"), strict=True))
+IMAGES = ("BACKEND_IMAGE", "WEB_IMAGE", "BROWSER_IMAGE")
+#: Роль образа — путь `ghcr.io/<владелец>/<имя>-<роль>` и флаг `--<роль>-digest` входа `up`.
+ROLES = dict(zip(IMAGES, ("backend", "web", "browser"), strict=True))
+#: Сервис образа: файл версии копии — образы живых api и web (browser базу не трогает).
+SERVICES = {"BACKEND_IMAGE": "api", "WEB_IMAGE": "web"}
+#: Служба браузера: её поднимает только путь сброса с ключом поколения (К8, К9).
+BROWSER = "browser"
 IMAGE_RE = re.compile(r"[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}")
 #: Метка репетиции — `docker tag` образа прогона `<путь>:<SHA>` (проба 1 6в-2а): только при
 #: `--rehearsal` на машине джобы CI (расхождение 10).
@@ -1083,23 +1094,28 @@ def rehearsal_on(args: argparse.Namespace) -> bool:
     return bool(args.rehearsal) and os.environ.get("GITHUB_ACTIONS") == "true"
 
 
+def digests_of(args: argparse.Namespace) -> dict[str, str | None]:
+    """Дайджесты `up` по ролям образов — порядок `IMAGES`."""
+    return {role: getattr(args, f"{role}_digest") for role in ROLES.values()}
+
+
 def by_label(args: argparse.Namespace) -> bool:
-    """Репетиция по метке прогона (расхождение 10): `--rehearsal` без дайджестов. С обоими — по
+    """Репетиция по метке прогона (расхождение 10): `--rehearsal` без дайджестов. Со всеми — по
     реестру (6в-5): образы по метке SHA со сверкой дайджестов, как выкат на сервер."""
-    return bool(args.rehearsal) and args.backend_digest is None and args.web_digest is None
+    return bool(args.rehearsal) and not any(digests_of(args).values())
 
 
 def up_input(args: argparse.Namespace, rehearsal: bool) -> None:
-    """Вход `up` (A187, первая строка): полный SHA и оба дайджеста — до любой команды; репетиция
-    — только на машине джобы CI (A400): без дайджестов — образы прогона по метке SHA, с парой —
-    из реестра (6в-5); один дайджест — отказ."""
+    """Вход `up` (A187, первая строка): полный SHA и три дайджеста — до любой команды; репетиция
+    — только на машине джобы CI (A400): без дайджестов — образы прогона по метке SHA, со всеми —
+    из реестра (6в-5); не все дайджесты — отказ."""
     problems = [] if SHA_RE.fullmatch(args.sha) else ["SHA — не 40 знаков hex строчными"]
     if args.rehearsal and not rehearsal:
         problems.append("режим репетиции — только на машине джобы CI")
-    flags = (("--backend-digest", args.backend_digest), ("--web-digest", args.web_digest))
+    flags = [(f"--{role}-digest", given) for role, given in digests_of(args).items()]
     lack = "дайджест из итога публикации"
     if args.rehearsal:
-        lack = "репетиция по реестру берёт оба дайджеста"
+        lack = "репетиция по реестру берёт все дайджесты"
     for flag, given in () if by_label(args) else flags:
         if given is None:
             problems.append(f"нет {flag} — {lack}")
@@ -1153,7 +1169,7 @@ def origin_problems(url: str) -> list[str]:
     return problems
 
 
-def image_paths(url: str, roles: Sequence[str] = ("backend", "web")) -> tuple[str, ...]:
+def image_paths(url: str, roles: Sequence[str] = tuple(ROLES.values())) -> tuple[str, ...]:
     """Пути образов выката — `ghcr.io/<владелец>/<имя>-<роль>` строчными, только из адреса `origin`
     вида https://github.com/<владелец>/<имя> (A187, третья строка); `roles` даёт публикация."""
     if problems := origin_problems(url):
@@ -1382,8 +1398,9 @@ def start_and_tidy(ctx: Context, rep: Report, refs: Sequence[str]) -> None:
 
 
 def images_env(refs: Sequence[str]) -> dict[str, str]:
-    """Образы новых команд compose — окружением процесса, до записи строк в файл сервера."""
-    return {"BACKEND_IMAGE": refs[0], "WEB_IMAGE": refs[1]}
+    """Образы новых команд compose — окружением процесса, до записи строк в файл сервера: ссылки
+    по порядку `IMAGES`."""
+    return dict(zip(IMAGES, refs, strict=True))
 
 
 #: Копия перед подъёмом (A188): каталог `predeploy` корня копий; имя — время UTC до микросекунд и
@@ -1469,7 +1486,7 @@ def version_text(sha: str, live: Mapping[str, str]) -> str:
         f"образ — у контейнера {svc}" if live.get(name) else f"контейнера {svc} нет"
         for name, svc in SERVICES.items()
     )
-    rows = [f"UP_SHA={sha}", *(f"{name}={live.get(name, '')}" for name in IMAGES)]
+    rows = [f"UP_SHA={sha}", *(f"{name}={live.get(name, '')}" for name in SERVICES)]
     return f"# копия перед выкатом UP_SHA; {says}\n" + "".join(f"{row}\n" for row in rows)
 
 
@@ -1585,7 +1602,7 @@ ROLES_SQL = "deploy/db/roles.sql"
 
 
 def write_images(ctx: Context, refs: Sequence[str]) -> None:
-    """Строки «пишет выкат» файла сервера — `<путь>@<дайджест>` backend и web; прочие строки —
+    """Строки «пишет выкат» файла сервера — `<путь>@<дайджест>` backend, web и browser; прочие —
     побайтно; запись — функцией файлов, 600. Имён или файла нет — отказ «env-init»; строку с
     отступом или иного вида замена не берёт — новый текст сверяется разбором до записи; файл не в
     UTF-8 — отказ до записи: чтение с заменой переписало бы прочие строки."""
@@ -1621,9 +1638,9 @@ def raise_base(
     """Строки образов → db и redis по дайджестам файла compose → скрипт ролей `script` на входе
     `psql`. Подъём db и redis — в списке сделанного до команды: отказ на нём может оставить след;
     строки и роли — после."""
-    write_images(ctx, (env["BACKEND_IMAGE"], env["WEB_IMAGE"]))
+    write_images(ctx, [env[name] for name in IMAGES])
     done.append("строки образов в файле сервера")
-    rep.line("файл сервера: строки образов backend и web — по дайджесту")
+    rep.line("файл сервера: строки образов backend, web и browser — по дайджесту")
     done.append("подъём db и redis")
     look = "docker compose ps и logs db redis"
     wait = ("up", "-d", "--no-build", "--wait", "--wait-timeout", f"{BASE_TIMEOUT:g}", "db")
@@ -1656,14 +1673,22 @@ MIGRATE_LOG = "journalctl -t ai-geo-audit-migrate"
 
 
 def raise_stack(
-    ctx: Context, rep: Report, env: Mapping[str, str], done: list[str], copied: str, limit: float
+    ctx: Context,
+    rep: Report,
+    env: Mapping[str, str],
+    done: list[str],
+    copied: str,
+    limit: float,
+    services: Sequence[str],
 ) -> None:
     """A190 (вторая строка): разовый migrate до пересоздания api — отказ называет migrate и код,
     подъёма нет: api прежний, копия на месте; на сигнале и пределе разовый контейнер снимается по
     имени. A194 (первая строка): `up -d --no-build --wait` без пересоздания того, что не менялось;
     migrate внутри — второй, пустой проход. В «сделано» — migrate после успеха (одна транзакция),
     подъём — до команды: её отказ может оставить след. Отказ migrate — по факту: есть ли прежний
-    api и копия (`copied`; у первого выката нет ни того, ни другого)."""
+    api и копия (`copied`; у первого выката нет ни того, ни другого). Подъём — сервисы конфига
+    `services` списком, кроме `browser`: его без ключа поколения не поднимает ни одна команда, он —
+    следующим шагом, путём сброса (К9)."""
     run = (*compose_head(ctx), "run", "--rm", "--name", MIGRATE_NAME, "migrate")
     try:
         ran = one_off(ctx, MIGRATE_NAME, run, env=env, timeout=MIGRATE_TIMEOUT)
@@ -1682,8 +1707,9 @@ def raise_stack(
     done.append("подъём стека")
     look = "docker compose ps и logs"
     wait = ("up", "-d", "--no-build", "--wait", "--wait-timeout", f"{limit:g}")
+    names = sorted(set(services) - {BROWSER})
     try:
-        raised = ctx.runner.run((*compose_head(ctx), *wait), timeout=limit + 30, env=env)
+        raised = ctx.runner.run((*compose_head(ctx), *wait, *names), timeout=limit + 30, env=env)
     except TimedOutError:
         why = "стек не поднялся за отведённое время"  # секунды выдали бы число копий
     except RefusedError as exc:  # не запустилась — шаг назван
@@ -1725,28 +1751,27 @@ def checked_images(
     rehearsal: bool,
     growth: int,
 ) -> tuple[str, Snapshot, list[str], dict[str, Any]]:
-    """Порядок A187 до копии: `deploy.py check` → снимок чужих стеков → backend и web по метке
+    """Порядок A187 до копии: `deploy.py check` → снимок чужих стеков → образы по метке
     SHA со сверкой дайджестов (на репетиции без дайджестов — метки прогона на машине) → db и
     redis, только если их нет → правила `--prod` в образе → разовый старт. Снимок чужих стеков
     после — в конце `up` (A186): адреса, снимок до, ссылки и конфиг."""
     urls = preflight(ctx, rep, rehearsal).values.get("NEIGHBOR_HEALTH_URLS", "")
     before = neighbor_snapshot(ctx, urls)
-    roles, digests = ("backend", "web"), (args.backend_digest, args.web_digest)
     if rehearsal and by_label(args):
-        refs = [
-            rehearsal_image(ctx, r, path, args.sha) for r, path in zip(roles, paths, strict=True)
-        ]
-        rep.line("образы backend и web: метки репетиции на машине, без реестра")
+        pairs = zip(ROLES.values(), paths, strict=True)
+        refs = [rehearsal_image(ctx, role, path, args.sha) for role, path in pairs]
+        rep.line("образы backend, web и browser: метки репетиции на машине, без реестра")
     else:
         refs = [
-            pull_image(ctx, role, path, args.sha, digest)
-            for role, path, digest in zip(roles, paths, digests, strict=True)
+            pull_image(ctx, role, path, args.sha, digest or "")
+            for (role, digest), path in zip(digests_of(args).items(), paths, strict=True)
         ]
-        rep.line("образы backend и web: скачаны по метке SHA, дайджесты сверены")
+        rep.line("образы backend, web и browser: скачаны по метке SHA, дайджесты сверены")
     raw, config = stack_config(ctx)
     rep.line(f"образы db и redis: {base_images(ctx, config)}")
     rep.line(f"правила --prod в образе: {prod_rules(ctx, refs[0], raw, growth)}")
     start_and_tidy(ctx, rep, refs)
+    rep.line(f"профили {BROWSER}: {browser_up.profiles(ctx, refs[-1])}")
     return urls, before, refs, config
 
 
@@ -2036,16 +2061,17 @@ def cmd_up(ctx: Context, args: argparse.Namespace) -> int:
             ctx.files.write(ctx.paths.copies, copies_overlay(copies))
             script = roles_script(ctx)
             paths = image_paths(git(ctx, "remote", "get-url", "origin"))  # \n убирает urlsplit
-            said = "оба дайджеста"
-            if rehearsal:
-                said = "репетиция без дайджестов" if by_label(args) else "репетиция по реестру"
+            kind = "без дайджестов" if by_label(args) else "по реестру"
+            said = f"репетиция {kind}" if rehearsal else "три дайджеста"
             rep.line(f"вход сверен: SHA, {said}, дерево на SHA, адрес origin")
             urls, before, refs, config = checked_images(ctx, rep, args, paths, rehearsal, growth)
             limit = wait_timeout(config["services"].get("worker") or {}, copies)  # до изменений
             env = images_env(refs)
             copied = predeploy_copy(ctx, rep, args.sha, env, config, done)
             raise_base(ctx, rep, env, done, script)
-            raise_stack(ctx, rep, env, done, copied, limit)
+            raise_stack(ctx, rep, env, done, copied, limit, list(config["services"]))
+            browser_up.raise_browser(ctx, rep, done)
+            browser_up.install_units(ctx, rep, done)
             now = neighbor_snapshot(ctx, urls)
             after = compare(before, now)
             line = f"снимок соседа за up: {after.line.removeprefix('снимок соседа: ')}"
@@ -2259,16 +2285,18 @@ def env_check(
     values: Env,
     owners: Sequence[str],
 ) -> tuple[Line, list[str]]:
-    """Сверка 6 (A191): отпечаток значения итогового конфига против окружения контейнера, имя —
-    файла сервера. У имён «задаёт владелец», что доходят до api целым `${ИМЯ…}`, — ещё сырое
-    значение файла против окружения api: равно — строка «<ИМЯ> дошёл до api», нет — compose читает
-    файл иначе (три исхода — решение ведущей 2026-12-04)."""
+    """Сверка 6 (A191): отпечаток значения конфига compose против окружения контейнера, имя — файла
+    сервера. У имён «задаёт владелец», что доходят до api целым `${ИМЯ…}`, — ещё сырое значение
+    файла против окружения api: равно — «<ИМЯ> дошёл до api», нет — compose читает файл иначе (три
+    исхода — решение ведущей 2026-12-04). Имена `browser_up.FROM_COMPOSE_PROCESS` — мимо."""
     reasons: list[str] = []
     reached: set[str] = set()
     for label, item in sorted(live.items()):
         service = service_of(label)
         mapped = names.get(service, {})
         for var, value in sorted(environment(services.get(service) or {}).items()):
+            if var in browser_up.FROM_COMPOSE_PROCESS:
+                continue
             own, whole = mapped.get(var, ((), False))
             have = item.env.get(var)
             if have is None or digest(unescaped(value)) != digest(have):
@@ -2866,6 +2894,7 @@ ARGUMENTS: dict[str, tuple[tuple[str, str], ...]] = {
         ("sha", "полный SHA выката — 40 знаков hex"),
         ("--backend-digest", "дайджест образа backend из итога публикации"),
         ("--web-digest", "дайджест образа web из итога публикации"),
+        ("--browser-digest", "дайджест образа browser из итога публикации"),
         ("--rehearsal", "репетиция на машине джобы CI: образы прогона по метке SHA, без реестра"),
     ),
     "proxy": (

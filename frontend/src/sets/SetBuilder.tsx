@@ -83,7 +83,9 @@ function Ticks({
 }) {
   return (
     <Stack gap="xs" mt="md">
-      <Title order={4}>{SAY.checksTitle}</Title>
+      <Title order={3} size="h4">
+        {SAY.checksTitle}
+      </Title>
       {blocksOf(catalog.checks).map(({ block, checks }) => {
         const codes = checks.map((check) => check.code);
         const tick = tickOf(codes, chosen);
@@ -107,11 +109,15 @@ function Ticks({
           </Stack>
         );
       })}
-      <Title order={4}>{SAY.metricsTitle}</Title>
+      <Title order={3} size="h4">
+        {SAY.metricsTitle}
+      </Title>
       {catalog.metrics.map((metric) => (
         <MetricTick key={metric.code} metric={metric} chosen={chosen} put={put} />
       ))}
-      <Title order={4}>{SAY.answersTitle}</Title>
+      <Title order={3} size="h4">
+        {SAY.answersTitle}
+      </Title>
       {catalog.answers.map((answer) => (
         <Checkbox
           key={answer.code}
@@ -137,7 +143,9 @@ function StrangerTicks({
   if (strangers.length === 0) return null;
   return (
     <Stack gap="xs" mt="md">
-      <Title order={4}>{SAY.strangersTitle}</Title>
+      <Title order={3} size="h4">
+        {SAY.strangersTitle}
+      </Title>
       {strangers.map((code) => (
         <Checkbox
           key={code}
@@ -327,7 +335,9 @@ function CardBuilder({
       save={() => steps.step(() => saveDraft(card.id, body), placeOf)}
       back={() => go({ at: 'card', id: card.id })}
     >
-      <Title order={3}>{card.name}</Title>
+      <Title order={2} size="h3">
+        {card.name}
+      </Title>
     </Form>
   );
 }

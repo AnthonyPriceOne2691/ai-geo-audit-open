@@ -28,7 +28,9 @@ function Body({
 }) {
   return (
     <Card withBorder mt="sm" p="md" component="section" aria-label={card.name}>
-      <Title order={3}>{card.name}</Title>
+      <Title order={2} size="h3">
+        {card.name}
+      </Title>
       {card.description === '' ? null : (
         <Text mt="xs" style={{ whiteSpace: 'pre-line' }}>
           {card.description}

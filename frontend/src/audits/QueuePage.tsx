@@ -7,16 +7,7 @@
 // список не опрашивается. На телефоне строка — ярусами, домен обрезан «…» (`queue.module.css`).
 // «Создать аудит» (Ч3.11б, A1409) над таблицей — форма на месте списка; 201 — карточка из кэша и
 // «Аудит № N создан». Черновик формы стирают сигналы сеанса, пока экран на месте.
-import {
-  Button,
-  Card,
-  Container,
-  Group,
-  SegmentedControl,
-  Table,
-  Text,
-  Title,
-} from '@mantine/core';
+import { Button, Card, Container, Group, SegmentedControl, Table, Text } from '@mantine/core';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState, type ReactNode } from 'react';
 
@@ -39,7 +30,6 @@ import classes from './queue.module.css';
 import { Blank, Failure, type Retry, Stale, useReading } from './states';
 import { StatusCell } from './StatusCell';
 
-const TITLE_ID = 'audits-title';
 const PLACEHOLDER_ROWS = 3;
 const VIEWS: readonly AuditView[] = ['current', 'finished'];
 const LIMIT: Readonly<Record<AuditView, number>> = { current: 100, finished: 20 };
@@ -338,28 +328,26 @@ export function QueuePage() {
     return <Opened id={opened} made={created === opened} onBack={back} />;
   }
   return (
-    <Container component="section" pt="xl" aria-labelledby={TITLE_ID}>
+    <Container component="section" pt="md" aria-label={words.audits.title}>
       <Group justify="flex-end" mb="md">
         <Button onClick={() => setCreating(true)}>{words.create.open}</Button>
       </Group>
       <Card p="lg">
-        <Title order={2} id={TITLE_ID}>
-          {words.audits.title}
-        </Title>
         <SegmentedControl
-          mt="md"
           value={view}
           onChange={onView}
           data={VIEWS.map((value) => ({ value, label: words.audits.views[value] }))}
         />
         {view === 'current' && shown && <Counts queue={shown.queue} />}
         {kept && stale !== null && <Stale text={stale} at={kept.at} {...retry} />}
-        <Table mt="md" aria-labelledby={TITLE_ID} className={queue.table}>
-          <TableHead columns={COLUMNS[view]} />
-          <Table.Tbody>
-            <Body view={view} shown={shown} failure={failure} onOpen={setOpened} {...retry} />
-          </Table.Tbody>
-        </Table>
+        <Table.ScrollContainer minWidth={0} mt="md">
+          <Table aria-label={words.audits.title} className={queue.table}>
+            <TableHead columns={COLUMNS[view]} />
+            <Table.Tbody>
+              <Body view={view} shown={shown} failure={failure} onOpen={setOpened} {...retry} />
+            </Table.Tbody>
+          </Table>
+        </Table.ScrollContainer>
         {shown && <Pages list={shown} onPage={setPage} />}
       </Card>
     </Container>

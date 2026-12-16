@@ -22,6 +22,7 @@ from pydantic_settings import SettingsConfigDict
 
 from ai_geo_audit.config._base import Settings
 from ai_geo_audit.config.crawl import CrawlSettings, hrefs_max
+from ai_geo_audit.config.importance import Importance
 from ai_geo_audit.config.render_limits import RenderSettings
 
 #: Целое больше нуля — только ASCII-цифры: `int()` взял бы и знак, и подчёркивание, и цифры других
@@ -30,11 +31,11 @@ _DIGITS = re.compile(r"[0-9]+")
 NOT_NUMBER = "не целое больше нуля"
 NOT_VARIANTS = "не список целых больше нуля через запятую"
 REPEATED = "варианты повторяются"
-#: Имя уровня важности в весах — латиница со строчной, как значения перечисления уровней.
-_LEVEL = re.compile(r"[a-z][a-z_]{0,39}")
 #: Доля — только запись «0.ddd»: без показателя, дроби через черту и `nan`.
 _SHARE = re.compile(r"0\.[0-9]+")
 NOT_WEIGHTS = "не объект JSON «уровень — целое больше нуля»"
+#: Уровни — из перечисления важности: введённых имён в причине нет.
+NOT_LEVELS = f"нужны веса уровней {', '.join(Importance)} — все и без лишних"
 NOT_SHARE = "не доля вида 0.ddd строго между нулём и единицей"
 #: Причины связей — с именами обоих ключей, без чисел.
 OUTSIDE_VARIANTS = "не из вариантов `AUDIT_PAGE_LIMITS`"
@@ -74,15 +75,15 @@ def _no_repeats(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 
 def weights_of(found: object) -> dict[str, int]:
-    """Веса уровней из разобранного объекта: имя уровня — целое больше нуля, хотя бы один;
-    иначе `ValueError` без значения. Полноту набора уровней судит читатель (`checks.score`):
-    перечисление уровней лежит слоем выше настроек."""
+    """Веса уровней из разобранного объекта: целое больше нуля у каждого уровня важности
+    (`Importance`), лишних имён нет; иначе `ValueError` без значения."""
     if not isinstance(found, dict) or not found:
         raise ValueError(NOT_WEIGHTS)
-    for level, weight in found.items():
-        whole = isinstance(weight, int) and not isinstance(weight, bool)
-        if not (isinstance(level, str) and _LEVEL.fullmatch(level) and whole and weight >= 1):
+    for weight in found.values():
+        if not isinstance(weight, int) or isinstance(weight, bool) or weight < 1:
             raise ValueError(NOT_WEIGHTS)
+    if set(found) != set(Importance):
+        raise ValueError(NOT_LEVELS)
     return dict(found)
 
 

@@ -17,7 +17,8 @@ from typing import Final, NamedTuple
 from ai_geo_audit.checks.verdict import Status
 from ai_geo_audit.reference.models import Importance
 
-#: Правило не по уровням важности — отказ читателя: набор уровней знает только этот слой.
+#: Правило не по уровням важности. Значение реестра уже сверено при разборе
+#: (`audit_params.weights_of`); здесь — граница словаря, собранного мимо реестра.
 RULE_LEVELS: Final = "правило оценки — веса не по уровням важности"
 _LEVELS: Final = frozenset(level.value for level in Importance)
 

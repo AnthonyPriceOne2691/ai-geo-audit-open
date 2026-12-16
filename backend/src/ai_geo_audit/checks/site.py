@@ -22,6 +22,7 @@ from ai_geo_audit.checks.verdict import (
     PageVerdict,
     Status,
     Tally,
+    clean,
 )
 from ai_geo_audit.reference.models import Scope
 
@@ -49,6 +50,7 @@ def site_verdict(
 
     «Все страницы» — «Ошибка» на приоритетной странице или доля ошибок выше доли строки; «выборка»
     и «приоритетные страницы» — на главной, если она в области, или доля не ниже доли строки.
+    Путь ключевой страницы в детали — по правилу детали: путь длиннее предела детали.
     """
     if scope is Scope.SITE or share_percent is None:
         raise CheckRefusedError(AREA)
@@ -58,7 +60,7 @@ def site_verdict(
     keys = set(priority) if scope is Scope.PAGES else {main}
     for page in pages:
         if page.page in keys and page.finding.status is Status.ERROR:
-            return Finding(Status.ERROR, Basis.KEY_PAGE, detail=page.page), counts
+            return Finding(Status.ERROR, Basis.KEY_PAGE, detail=clean(page.page)), counts
     errors, limit = counts.error * 100, Fraction(share_percent) * counts.judged
     above = errors > limit if scope is Scope.PAGES else errors >= limit
     if above:

@@ -21,6 +21,7 @@ FINDING: Final = (
     " решающее основание"
 )
 MARK_KIND: Final = "вывод правила с отметкой — вид «отметка специалиста»"
+UNIT_KIND: Final = "единица вывода правила — член перечня единиц или её нет"
 #: Деталь — до 1000 знаков; длиннее — обрезка с «…» (A743).
 DETAIL_LIMIT: Final = 1000
 _SURROGATE: Final = re.compile("[\ud800-\udfff]")
@@ -96,13 +97,15 @@ class Tally(NamedTuple):
 
 @dataclass(frozen=True, slots=True)
 class Finding:
-    """Вывод правила или итога: статус, основание, значение, порог и деталь."""
+    """Вывод правила или итога: статус, основание, значение, порог, деталь и единица вывода
+    (у вывода страницы — своя; нет — единица строки, `Verdict.unit`)."""
 
     status: Status
     basis: Basis
     value: Decimal | None = None
     threshold: Decimal | None = None
     detail: str | None = None
+    unit: Unit | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,14 +138,19 @@ def finite(value: object) -> Decimal:
 
 def fitting(finding: object, *, mark: bool = False) -> Finding:
     """Вывод правила годен: статус и основание одного рода, у правила с отметкой — вид `mark`,
-    числа — конечные; иначе — отказ."""
+    единица — член `Unit` или её нет, числа — конечные; иначе — отказ. Единица идёт дальше:
+    у вывода страницы она своя."""
     if not isinstance(finding, Finding) or not _same_kind(finding):
         raise CheckRefusedError(FINDING)
     if mark and finding.basis is not Basis.MARK:
         raise CheckRefusedError(MARK_KIND)
+    unit: object = finding.unit
+    if unit is not None and not isinstance(unit, Unit):
+        raise CheckRefusedError(UNIT_KIND)
     pair = (finding.value, finding.threshold)
     value, threshold = (None if number is None else finite(number) for number in pair)
-    return Finding(finding.status, finding.basis, value, threshold, clean(finding.detail))
+    detail = clean(finding.detail)
+    return Finding(finding.status, finding.basis, value, threshold, detail, finding.unit)
 
 
 def _same_kind(finding: Finding) -> bool:

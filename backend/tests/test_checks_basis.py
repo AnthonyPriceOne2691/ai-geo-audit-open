@@ -5,7 +5,7 @@ U+00A0. Деталь — без NUL, одиночный суррогат — U+F
 примеров спеки — доля строки с длинной дробью (проба 3 шага 0: подбор точности не кончался),
 ноль «-0», доля без счёта страниц или без доли строки, доля ошибок, у которой
 наименьшая точность — раньше последнего шага, деталь из одних NUL, слова вида или деталь по виду
-основания и хвостовые нули числа. Знаки вне ASCII — кодами (L128)."""
+основания, хвостовые нули числа и единица вывода правила. Знаки вне ASCII — кодами (L128)."""
 
 from __future__ import annotations
 
@@ -19,7 +19,8 @@ from reference_sample import SECONDS, SHARE_PAGES
 
 from ai_geo_audit.checks import verdict
 from ai_geo_audit.checks.basis import describe, number
-from ai_geo_audit.checks.verdict import Basis, Finding, Status, Tally, fitting
+from ai_geo_audit.checks.verdict import Basis, CheckRefusedError, Finding, Status, Tally, fitting
+from ai_geo_audit.reference.models import Unit
 
 NB = chr(0xA0)
 SURROGATE = chr(0xD800)
@@ -192,6 +193,16 @@ def test_a743_rule_detail(detail: str, expected: str | None) -> None:
 def test_detail_of_nul_only_is_none() -> None:
     """Сверх примеров: деталь из одних NUL после очистки пуста — детали нет, а не пустая строка."""
     assert fitting(Finding(Status.ERROR, Basis.FINDING, detail=chr(0))).detail is None
+
+
+def test_the_unit_of_a_rule_finding_is_a_unit_or_none() -> None:
+    """Сверх примеров: единица вывода правила проходит как есть; строка вместо члена `Unit` —
+    отказ, как строка вместо статуса."""
+    measured = Finding(Status.ERROR, Basis.MEASURE, Decimal(2), Decimal(1), unit=Unit.MILLISECONDS)
+    assert fitting(measured).unit is Unit.MILLISECONDS
+    with pytest.raises(CheckRefusedError) as refused:
+        fitting(Finding(Status.ERROR, Basis.MEASURE, unit="ms"))  # type: ignore[arg-type]
+    assert refused.value.args == (verdict.UNIT_KIND,)
 
 
 @pytest.mark.parametrize(

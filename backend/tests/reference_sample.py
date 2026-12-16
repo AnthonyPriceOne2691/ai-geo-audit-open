@@ -173,9 +173,11 @@ async def _empty() -> None:
     try:
         # С Ч3.1 — и `audits`: на редакцию ссылается её ключ (A340); с Ч3.1в — и `audit_steps`:
         # на аудит ссылается ключ шага (A464); с Ч3.9б — и журнал смен статуса: ключ строки
-        # журнала; с Ч4.4 — и `audit_pages`: ключ страницы (A789). Без них `TRUNCATE` — отказ.
+        # журнала; с Ч4.4 — и `audit_pages`: ключ страницы (A789); с Ч5.1б — и итоги проверок с
+        # выводами их страниц. Без них `TRUNCATE` — отказ.
         truncate = (
-            "TRUNCATE audit_pages, audit_transitions, audit_steps, audits, reference_params,"
+            "TRUNCATE check_result_pages, check_results, audit_pages, audit_transitions,"
+            " audit_steps, audits, reference_params,"
             " reference_checks, reference_revisions"
         )
         await conn.execute(truncate)

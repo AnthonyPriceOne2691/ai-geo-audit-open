@@ -80,6 +80,7 @@ def check_row(code: str, **changes: Any) -> CheckRow:
         scope=Scope(item["scope"]),
         share_percent=item["share_percent"],
         thresholds={p["name"]: Threshold(p["value"], Unit(p["unit"])) for p in item["params"]},
+        recommendation=item["recommendation"],
     )
 
 

@@ -258,6 +258,8 @@ BAD_RULES = {
     "no-share": {"weights": RULE_ONE["weights"]},
     "extra-field": RULE_ONE | {"extra": 1},
     "zero-weight": RULE_ONE | {"weights": {"critical": 0}},
+    "level-missing": RULE_ONE | {"weights": {"critical": 9, "important": 5}},
+    "level-extra": RULE_ONE | {"weights": ONE.score_weights | {"extra": 1}},
     "slash-share": RULE_ONE | {"middle_share": "1/2"},
     "number-share": RULE_ONE | {"middle_share": 0.375},
 }
@@ -267,8 +269,8 @@ BAD_RULES = {
 async def test_bad_score_rule_is_refused_before_any_write(
     session: AsyncSession, rule: object
 ) -> None:
-    """Без номера: правило оценки не объект из весов и доли «0.ddd» — `SettingRefused`
-    «Правило оценки — нужен объект…», таблица не тронута."""
+    """Без номера: правило оценки не объект из весов и доли «0.ddd» или веса не по уровням важности
+    — `SettingRefused` «Правило оценки — нужен объект…», таблица не тронута."""
     with pytest.raises(values.SettingRefused) as refused:
         await values.put_setting(session, "score_rule", rule)
     assert refused.value.args == (f"Правило оценки — {registry.RULE_NEED}",)

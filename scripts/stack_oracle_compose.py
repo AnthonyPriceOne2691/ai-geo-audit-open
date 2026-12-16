@@ -145,6 +145,28 @@ def web_address(subnet: str) -> str:
     return str(ipaddress.ip_network(subnet)[-2])
 
 
+def worker_subnet(subnet: str) -> str:
+    """Подсеть `out` прогона (Ч4.1в) — сосед его `front`: тот же номер в следующем ряду из SLOTS
+    подсетей, поэтому занята она только вместе с ней."""
+    net = ipaddress.ip_network(subnet)
+    return f"{net[0] + SLOTS * net.num_addresses}/{net.prefixlen}"
+
+
+def net_values(port: int, subnet: str) -> dict[str, str]:
+    """Порт и подсети файла владельца: `front` с адресом web и соседняя с ней подсеть worker."""
+    return {
+        "WEB_PORT": str(port),
+        "FRONT_SUBNET": subnet,
+        "WEB_ADDRESS": web_address(subnet),
+        "WORKER_SUBNET": worker_subnet(subnet),
+    }
+
+
+def owner_net(port: int, subnet: str, neighbor: int) -> dict[str, str]:
+    """Сеть файла владельца на машине джобы: порт, подсети и адрес здоровья чужого стека."""
+    return net_values(port, subnet) | {"NEIGHBOR_HEALTH_URLS": f"http://127.0.0.1:{neighbor}/"}
+
+
 #: Параметры аудита стека прогона — условные числа, не настоящие: настоящие задаёт владелец в файле
 #: сервера. Умолчания — из вариантов и не больше предела.
 AUDIT_PARAMS = {
@@ -182,8 +204,6 @@ def stack_env(run: Run, wrong: str | None = None) -> dict[str, str]:
         | {
             "BACKEND_IMAGE": run.image,
             "WEB_IMAGE": tag(run, "web"),
-            "WEB_PORT": str(port),
-            "FRONT_SUBNET": subnet,
             "DB_PASSWORD": run.password,
             "POSTGRES_MIGRATE_PASSWORD": run.migrate_password,
             "POSTGRES_APP_PASSWORD": run.app_password,
@@ -199,9 +219,9 @@ def stack_env(run: Run, wrong: str | None = None) -> dict[str, str]:
             "ALERT_TELEGRAM_BOT_TOKEN": run.bot_token,
             "ALERT_TELEGRAM_CHAT_ID": run.chat_id,
             "PAGESPEED_API_KEY": SPEED_LABEL,
-            "WEB_ADDRESS": web_address(subnet),
             "KEYS_MASTER_KEY_HOST_FILE": str(run.copy.parent / "master.key"),
         }
+        | net_values(port, subnet)
         | AUDIT_PARAMS
     )
 

@@ -26,13 +26,14 @@ from typing import IO
 from oracle_guard import say
 from stack_oracle import Run
 from stack_oracle_check import DEPLOY, HELPER, INCOMING, OWNER, free_slot, must, root, sudo
-from stack_oracle_compose import StepError, web_address
+from stack_oracle_compose import StepError, owner_net
 from stack_oracle_deploy import load_core
 from stack_oracle_docker import Docker
 from stack_oracle_observe import READ_ROW, ROW, UP_DONE, database, plant, restore
 from stack_oracle_publish import ROLES as PUBLISHED
 from stack_oracle_publish import place_refusal
 from stack_oracle_up import CLONE, FIRST, LIVE, UP_LIMIT, deploy, files, git, green, ran, teardown
+from stack_oracle_wall import wall_holds, wall_raised
 
 NAME = "ai-geo-audit-registry"
 ROLES = {
@@ -251,12 +252,12 @@ def rehearse(run: Run, core: ModuleType, sha: str, digests: tuple[str, ...]) -> 
         try:
             must(sudo(HELPER, "roots", env={"NB_DECLARED_PORT": str(neighbor)}), "корни сервера")
             must(sudo(DEPLOY, "env-init"), "env-init")
-            values = OWNER | {"WEB_PORT": str(port), "FRONT_SUBNET": subnet}
-            values |= {"WEB_ADDRESS": web_address(subnet)}
-            values |= {"NEIGHBOR_HEALTH_URLS": f"http://127.0.0.1:{neighbor}/"}
-            must(sudo(HELPER, "owner", env=values), "файл владельца")
+            owner = OWNER | owner_net(port, subnet, neighbor)
+            must(sudo(HELPER, "owner", env=owner), "файл владельца")
             must(sudo(DEPLOY, "put-secret", INCOMING), "put-secret")
+            wall_raised()
             first_up(run, refs, args, said)
+            wall_holds()
             plant(run)
             second_up(refs, args, said)
             restored = restore(run, core, args, said)

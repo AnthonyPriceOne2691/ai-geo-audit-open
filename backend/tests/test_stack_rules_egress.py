@@ -135,3 +135,57 @@ def test_ordinary_networks_are_named_in_alphabetical_order() -> None:
         join("api", net)(config)
     why = "обычные сети: alpha, default, edge, out, zeta; положено: нет"
     assert sr.check(config) == [sr.Violation("segments", "api", None, why)]
+
+
+#: A537 и сети worker под правила хоста (Ч4.1в): поломка сети и текст находки.
+IPV6 = "сеть out с IPv6: правила хоста — только для IPv4"
+NO_SUBNET = "сеть out без подсети WORKER_SUBNET: правила хоста её не закроют"
+BRIDGE = "сеть data: у моста есть адрес машины — к ней мимо правил хоста"
+NO_HOST = "com.docker.network.bridge.inhibit_ipv4"
+WALL_BREAKS = [
+    ("ipv6-нет-ключа", drop(network("out"), "enable_ipv6"), IPV6),
+    ("ipv6-включён", put(network("out"), "enable_ipv6", True), IPV6),
+    ("подсети-нет", drop(network("out"), "ipam"), NO_SUBNET),
+    (
+        "подсеть-чужого-ключа",
+        put(network("out"), "ipam", {"config": [{"subnet": "${FRONT_SUBNET:?подсеть}"}]}),
+        NO_SUBNET,
+    ),
+    (
+        "подсеть-без-отказа",
+        put(network("out"), "ipam", {"config": [{"subnet": "${WORKER_SUBNET:-10.0.0.0/8}"}]}),
+        NO_SUBNET,
+    ),
+    (
+        "вторая-подсеть",
+        put(
+            network("out"),
+            "ipam",
+            {"config": [{"subnet": "${WORKER_SUBNET:?подсеть}"}, {"subnet": "192.0.2.0/28"}]},
+        ),
+        NO_SUBNET,
+    ),
+    ("мост-data", drop(network("data"), "driver_opts"), BRIDGE),
+    ("мост-data-false", put(network("data"), "driver_opts", {NO_HOST: "false"}), BRIDGE),
+]
+
+
+@pytest.mark.parametrize(
+    ("spoil", "why"), [case[1:] for case in WALL_BREAKS], ids=[case[0] for case in WALL_BREAKS]
+)
+def test_a537_worker_network_the_wall_cannot_close_is_one_violation(spoil: Spoil, why: str) -> None:
+    """A537: у `out` нет `enable_ipv6: false` или стоит `true` — находка «сеть out с IPv6: …»;
+    подсеть не из `WORKER_SUBNET` или адрес машины у моста `data` — тоже: правила хоста судят
+    источник из одной подсети IPv4."""
+    config = valid()
+    spoil(config)
+    assert sr.check(config) == [sr.Violation("internal", "worker", None, why)]
+
+
+def test_a537_networks_without_the_worker_are_not_judged() -> None:
+    """Без worker правилам хоста судить нечего: сети прочих сервисов остаются при своих правилах."""
+    config = valid()
+    del config["services"]["worker"]
+    drop(network("out"), "enable_ipv6")(config)
+    drop(network("data"), "driver_opts")(config)
+    assert sr.check(config) == []

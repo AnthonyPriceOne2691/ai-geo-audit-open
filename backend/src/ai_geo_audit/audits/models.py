@@ -1,5 +1,6 @@
-"""Таблицы аудитов (Ч3.1) и шагов прогона (Ч3.1в): параметры аудита, его редакция справочника и
-версия набора, статус, «без robots.txt» и отметки специалиста; шаг — попытка строкой.
+"""Таблицы аудитов (Ч3.1), шагов прогона (Ч3.1в) и замеров скорости (Ч4.8б): параметры аудита,
+его редакция справочника и версия набора, статус, «без robots.txt» и отметки специалиста; шаг —
+попытка строкой, замер — строка на страницу и стратегию.
 
 Аудит рождается «в очереди»; смена статуса — Ч3.1б. «Такой же» держат незаконченные статусы
 `ACTIVE` — кортеж (L251): частичный уникальный индекс `uq_audits_active_target` по домену, языку
@@ -18,6 +19,11 @@ CHECK с NULL проходит, а индекс NULL не сравнивает. 
 
 Страница: путь у аудита — одна строка, путь — в байтах, как цель шага. Исход — перечисление
 запроса страницы; время запроса — интервал: плавающая точка в моделях — только поимённо.
+
+Замер скорости: путь — до 2040 байт, место под приставку стратегии в цели шага. Исход и вид
+отказа — перечисления разбора PageSpeed: второго списка нет. «Измерена» — с лабораторией и без
+причины, «не измерена» — с видом и причиной и без лаборатории; источник и отпечаток ключа — оба
+или ни одного, самого ключа в строке нет.
 """
 
 from __future__ import annotations
@@ -32,6 +38,8 @@ from sqlalchemy import (
     Identity,
     Index,
     Interval,
+    LargeBinary,
+    Numeric,
     Text,
     UniqueConstraint,
     false,
@@ -46,6 +54,8 @@ from ai_geo_audit.access.rights import Role
 from ai_geo_audit.crawl.page_fetch import Outcome
 from ai_geo_audit.reference.models import ReferenceRevision
 from ai_geo_audit.sets.models import CheckSetVersion
+from ai_geo_audit.speed.psi_parse import Kind
+from ai_geo_audit.speed.psi_parse import Outcome as SpeedOutcome
 from ai_geo_audit.storage.models import Base, enum_column
 
 
@@ -78,12 +88,13 @@ class PauseReason(StrEnum):
 
 
 class StepKind(StrEnum):
-    """Вид шага: страница обхода, вывод проверки, ответ платформы, файл отчёта."""
+    """Вид шага: страница обхода, вывод проверки, ответ платформы, файл отчёта, замер скорости."""
 
     PAGE = "page"
     CHECK = "check"
     ANSWER = "answer"
     FILE = "file"
+    SPEED = "speed"
 
 
 class StepStatus(StrEnum):
@@ -98,6 +109,20 @@ class StepFailure(StrEnum):
     RETRY = "retry"
     FINAL = "final"
     UNKNOWN = "unknown"
+
+
+class SpeedStrategy(StrEnum):
+    """Стратегия замера скорости: страница глазами телефона или компьютера."""
+
+    MOBILE = "mobile"
+    DESKTOP = "desktop"
+
+
+class KeySource(StrEnum):
+    """Откуда ключ замера: настройки сервиса или окружение сервера."""
+
+    SETTINGS = "settings"
+    ENV = "env"
 
 
 #: Статусы, что держат «такой же»: незаконченные и обходящие сайт; `review` сайт не обходит.
@@ -147,6 +172,11 @@ class Audit(Base):
         CheckConstraint("char_length(reason) >= 1 AND char_length(reason) <= 1000", name="reason"),
         CheckConstraint(PAUSE_ONLY_PAUSED, name="pause_only_paused"),
         CheckConstraint(PAUSE_PERSON, name="pause_person"),
+        CheckConstraint(
+            "cardinality(speed_strategies) >= 1 AND cardinality(speed_strategies) <= 2"
+            " AND speed_strategies <@ ARRAY['mobile', 'desktop']",
+            name="speed_strategies",
+        ),
         Index(
             "uq_audits_active_target",
             "domain",
@@ -198,6 +228,8 @@ class Audit(Base):
     )
     paused_by: Mapped[int | None] = mapped_column(ForeignKey(User.id, ondelete="RESTRICT"))
     paused_role: Mapped[Role | None] = mapped_column(enum_column(Role, name="paused_role"))
+    #: Стратегии замера скорости (Ч4.8б): пишет первый вызов `speed_plan`; NULL — не выбраны.
+    speed_strategies: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
 
 
 class AuditStep(Base):
@@ -285,4 +317,47 @@ class AuditPage(Base):
     body_bytes: Mapped[int]
     truncated: Mapped[bool]
     copy: Mapped[bytes | None]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class AuditSpeed(Base):
+    """Замер скорости страницы одной стратегией: значения Lighthouse и CrUX или причина, почему их
+    нет. Повтор вторую строку не даёт; копия ответа Google — сжатый JSON без снимков и ключа."""
+
+    __tablename__ = "audit_speed"
+    __table_args__ = (
+        UniqueConstraint("audit_id", "path", "strategy"),
+        CheckConstraint("octet_length(path) >= 1 AND octet_length(path) <= 2040", name="path"),
+        CheckConstraint("char_length(reason) >= 1 AND char_length(reason) <= 1000", name="reason"),
+        CheckConstraint(
+            "outcome <> 'measured' OR lab IS NOT NULL AND reason IS NULL AND kind IS NULL",
+            name="measured",
+        ),
+        CheckConstraint(
+            "outcome <> 'failed' OR lab IS NULL AND reason IS NOT NULL AND kind IS NOT NULL",
+            name="failed",
+        ),
+        CheckConstraint("(key_source IS NULL) = (key_fingerprint IS NULL)", name="key"),
+    )
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    audit_id: Mapped[int] = mapped_column(ForeignKey(Audit.id, ondelete="RESTRICT"))
+    path: Mapped[str]
+    strategy: Mapped[SpeedStrategy] = mapped_column(enum_column(SpeedStrategy, name="strategy"))
+    outcome: Mapped[SpeedOutcome] = mapped_column(enum_column(SpeedOutcome, name="outcome"))
+    reason: Mapped[str | None]
+    kind: Mapped[Kind | None] = mapped_column(enum_column(Kind, name="kind"))
+    #: Адрес, который открыл Lighthouse: после перенаправления он другой.
+    final_url: Mapped[str | None]
+    lab: Mapped[dict[str, object] | None] = mapped_column(JSONB(none_as_null=True))
+    page: Mapped[dict[str, object] | None] = mapped_column(JSONB(none_as_null=True))
+    origin: Mapped[dict[str, object] | None] = mapped_column(JSONB(none_as_null=True))
+    origin_fallback: Mapped[bool]
+    version: Mapped[str | None]
+    #: Время анализа — строкой, как его дал Google.
+    analyzed_at: Mapped[str | None]
+    seconds: Mapped[float] = mapped_column(Numeric(asdecimal=False))
+    key_source: Mapped[KeySource | None] = mapped_column(enum_column(KeySource, name="key_source"))
+    key_fingerprint: Mapped[str | None]
+    copy: Mapped[bytes | None] = mapped_column(LargeBinary)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())

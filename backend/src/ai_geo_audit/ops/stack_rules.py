@@ -128,6 +128,12 @@ def _own(service: str) -> frozenset[str]:
     return startup_checks.required(process) if process else frozenset()
 
 
+def _may(service: str) -> frozenset[str]:
+    """Необязательные секреты процесса сервиса: быть могут, старт их не требует."""
+    process = _PROCESSES.get(service)
+    return startup_checks.optional(process) if process else frozenset()
+
+
 def _environment(service: str, raw: object) -> dict[str, object]:
     if isinstance(raw, dict):
         return dict(raw)
@@ -344,12 +350,15 @@ def _plain_url(value: object) -> bool:
 
 
 def _secret_form(stack: Stack) -> Iterator[Finding]:
+    """Форма секрета; необязательному годится и ровно `${ИМЯ:-}` — чей он, судит foreign-secret."""
     secrets = _secret_names() | IMAGE_SECRETS
+    may = frozenset().union(*map(_may, _PROCESSES))
     for name, values in stack.env.items():
         for var in sorted(secrets & values.keys()):
             value = values[var]
             plain = var.endswith("_URL") and _plain_url(value)
-            if value in (None, "") or _STRICT_REF.fullmatch(str(value)) or plain:
+            blank = var in may and value == f"${{{var}:-}}"
+            if value in (None, "") or _STRICT_REF.fullmatch(str(value)) or plain or blank:
                 continue  # пустое у своего процесса — правило required-vars
             yield name, var, "секрет — не ${VAR:?причина}"
 
@@ -357,7 +366,7 @@ def _secret_form(stack: Stack) -> Iterator[Finding]:
 def _foreign_secret(stack: Stack) -> Iterator[Finding]:
     listed = _secret_names().union(*map(startup_checks.required, _PROCESSES.values()))
     for name, values in stack.env.items():
-        for var in sorted((listed & values.keys()) - _own(name)):
+        for var in sorted((listed & values.keys()) - _own(name) - _may(name)):
             yield name, var, "переменная из чужого списка проверки старта"
 
 

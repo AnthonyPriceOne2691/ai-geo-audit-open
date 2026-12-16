@@ -32,7 +32,7 @@ from psi_fakes import (
 
 from ai_geo_audit import config
 from ai_geo_audit.logs.setup import MASK, redact
-from ai_geo_audit.speed.psi_parse import Crux, Kind, Metric
+from ai_geo_audit.speed.psi_parse import STOPS, Crux, Kind, Metric
 
 FORM = "ответ PageSpeed не той формы: "
 JSON = {"Content-Type": "application/json"}
@@ -375,3 +375,54 @@ def test_kinds_are_the_spec_list() -> None:
         "key_missing",
         "deadline",
     ]
+
+
+#: Знаки, которые JSON несёт кодом, а запись не примет: NUL и одинокие суррогаты.
+UNFIT = ["\x00", "\ud800", "\udfff"]
+
+
+@pytest.mark.parametrize("sign", UNFIT, ids=["nul", "high", "low"])
+async def test_unfit_signs_are_replaced_in_the_value_and_the_copy(
+    google: Google, sign: str
+) -> None:
+    """NUL и одинокий суррогат в ответе Google: замер не падает, в адресе Lighthouse, примечании,
+    адресе CrUX, имени поля и копии на их месте — знак замены; годная пара суррогатов цела."""
+    data = answer_l(f"{PAGE}{sign}")
+    data[LH]["audits"]["largest-contentful-paint"] = {
+        "scoreDisplayMode": "error",
+        "errorMessage": f"a{sign}b",
+    }
+    data[LH][f"x{sign}"] = "\U0001f600"
+    google.serve(ok(data))
+    read = await measured()
+    assert (read.outcome, read.final_url) == ("measured", f"{PAGE}\ufffd")
+    assert read.lab is not None and read.lab.lcp == Metric(None, "Lighthouse: a\ufffdb")
+    assert read.page is not None and read.page.url == f"{PAGE}\ufffd"
+    assert read.copy is not None
+    kept = json.loads(gzip.decompress(read.copy).decode())
+    assert (kept["lighthouseResult"]["x\ufffd"], sign in json.dumps(kept, ensure_ascii=False)) == (
+        "\U0001f600",
+        False,
+    )
+
+
+@pytest.mark.parametrize("sign", UNFIT, ids=["nul", "high", "low"])
+async def test_unfit_signs_are_replaced_in_a_refusal(google: Google, sign: str) -> None:
+    """Те же знаки в тексте отказа Google и в теле не JSON — знак замены: причину запишет база."""
+    google.serve(refused(400, google_error(400, "INVALID_ARGUMENT", f"a{sign}b {K}")))
+    assert bare(await measured()) == failed(Kind.API, "a\ufffdb ключ", retry=False)
+
+
+async def test_nul_in_a_plain_refusal_is_replaced(google: Google) -> None:
+    """NUL в теле отказа не JSON — знак замены."""
+    google.serve(Reply(404, b"gone\x00now", {"Content-Type": "text/plain"}))
+    assert bare(await measured()) == failed(Kind.API, "gone\ufffdnow", retry=False)
+
+
+def test_stop_reasons_name_their_kind() -> None:
+    """Причины стопа и их виды — по таблице спеки: так закрытие остатка узнаёт вид."""
+    assert STOPS == {
+        "ключ PageSpeed не принят Google": Kind.KEY,
+        "API PageSpeed Insights не включён в проекте Google ключа": Kind.KEY,
+        "квота PageSpeed на сутки исчерпана": Kind.QUOTA_DAY,
+    }

@@ -42,9 +42,25 @@ export const F_u: AuditForm = { ...F, crawl: false };
 /** Карточка № 31 — ответ 201 на создание. */
 export const C31: AuditCard = { ...CARDS.queued, id: 31, domain: 'site.example.test' };
 
-/** Ответ на чтение формы. */
+/** Путь прогноза (Ч3.11г) — литералом договора Ч3.7. */
+export const forecastAt = (mode: 'urgent' | 'economy', limit: number): string =>
+  `/api/forecast?mode=${mode}&page_limit=${String(limit)}`;
+
+/** Прогноз образцов: дата и длительность. */
+export const P1 = { ready_at: '2026-12-11T18:30:00Z', forecast: 1200 };
+
+/** Один ответ на прогноз обоих режимов при каждом пределе `LIMITS`. */
+export function answerForecast(reply: Reply = json(200, P1)): void {
+  for (const limit of LIMITS.page_limits) {
+    answer('GET', forecastAt('urgent', limit), reply);
+    answer('GET', forecastAt('economy', limit), reply);
+  }
+}
+
+/** Ответ на чтение формы; прогноз под режимом — образцом `P1`. */
 export function answerForm(form: unknown = F): void {
   answer('GET', FORM_PATH, json(200, form));
+  answerForecast();
 }
 
 /** Отказ сервиса по договору: `detail`, `kind`, `retry` и поля сверх общих. */

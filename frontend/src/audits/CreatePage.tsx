@@ -11,7 +11,7 @@ import type { AuditCard } from '../api/audits';
 import { type AuditForm, FORM_KEY, getAuditForm } from '../api/auditForm';
 import { onSession } from '../api/client';
 import { useLeft } from '../api/failure';
-import { readPass } from '../api/pass';
+import { loginOf, readPass } from '../api/pass';
 import { cssVar } from '../theme/tokens';
 import { words } from '../words';
 
@@ -41,7 +41,7 @@ const SLOTS: readonly Slot[] = [
 
 /**
  * Черновик стирается сигналами сеанса, пока экран «Аудиты» на месте: очистка кэша ворот — выход,
- * потеря пропуска, вход другой учёткой — стирает черновик, введённый под другим пропуском
+ * потеря пропуска, вход другой учёткой — стирает черновик, введённый под другим входом
  * (`claimDraft`); «сменить пароль» — всегда.
  */
 export function useDraftReset(): void {
@@ -50,7 +50,7 @@ export function useDraftReset(): void {
     () =>
       client.getQueryCache().subscribe((event) => {
         if (event.type === 'removed' && event.query.queryKey[0] === 'me') {
-          claimDraft(readPass()?.token ?? null);
+          claimDraft(loginOf(readPass()));
         }
       }),
     [client],
@@ -182,7 +182,7 @@ function Filled({
   onOpen,
 }: Callbacks & { form: AuditForm; refetch: () => void }) {
   const [draft, setDraft] = useState(() => {
-    claimDraft(readPass()?.token ?? null);
+    claimDraft(loginOf(readPass()));
     return readDraft();
   });
   const [noSet, setNoSet] = useState(false);

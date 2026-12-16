@@ -2,6 +2,7 @@ import { Anchor, Button, Card, Container, Group, Paper, Table, Text, Title } fro
 
 import { SERVICE_NAME } from './brand';
 import { ConnectionBlock } from './ConnectionBlock';
+import { WhoAmI } from './session/WhoAmI';
 import { SchemeSwitch } from './theme/scheme';
 import { cssVar } from './theme/tokens';
 import { words } from './words';
@@ -81,7 +82,8 @@ function Samples() {
 }
 
 /** Заглушка: называет сервис и говорит, что на ней есть, — факт, а не обещание (F16); рядом с
- *  именем — переключатель схемы (F20); под фактом — проверка связи (F31). */
+ *  именем — переключатель схемы (F20); под ними — блок «кто я» до рамы Ч1.11 (Ч1.10б); под фактом —
+ *  проверка связи (F31). */
 export function StubPage() {
   return (
     <Container component="main" py="xl">
@@ -89,6 +91,7 @@ export function StubPage() {
         <Title order={1}>{SERVICE_NAME}</Title>
         <SchemeSwitch />
       </Group>
+      <WhoAmI />
       <Text mt="sm">{words.stub.fact}</Text>
       <ConnectionBlock />
       <Samples />

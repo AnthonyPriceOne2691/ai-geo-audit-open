@@ -9,8 +9,10 @@ import { CreatePage } from '../audits/CreatePage';
 import { answerForm, F } from './auditForm';
 import { press, tick } from './clock';
 import { renderWithProviders } from './render';
-import { requests, type Reply, type Seen } from './server';
+import { requests, type Seen } from './server';
 import { KEY } from './session';
+
+export { held } from './signedin';
 
 export const LAUNCH = 'Запустить';
 export const RETRY = 'Повторить запрос';
@@ -128,21 +130,6 @@ export function pairLabel(index: number): string {
 export async function launchWithSet(): Promise<void> {
   await choose('Набор проверок', 'Набор А, версия 3');
   await press(button(LAUNCH));
-}
-
-/** Ответ держится, пока тест его не отпустит: запрос «в пути» на время шагов теста. */
-export function held(late: Reply): { reply: Reply; release: () => void } {
-  let release = (): void => undefined;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  return {
-    reply: async (seen) => {
-      await gate;
-      return late(seen);
-    },
-    release,
-  };
 }
 
 /** Другая вкладка пишет ключ пропуска; событие хранилища шлёт тест, как браузер прочим вкладкам:

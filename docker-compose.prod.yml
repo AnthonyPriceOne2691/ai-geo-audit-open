@@ -85,3 +85,19 @@ services:
       driver: journald
       options:
         tag: ai-geo-audit-web
+
+  # Служба браузера (Ч4.7а, К9): образ — из файла сервера, как у backend и web. Пределы — оценка
+  # до пробы памяти и времени на странице-образце; пересчёт — по пробе. Журнал — journald вместо
+  # json-file основного файла: `!override` заменяет его целиком, и max-size основного файла рядом
+  # с journald не остаётся.
+  browser:
+    image: ${BROWSER_IMAGE:?образ браузера по дайджесту — пишет выкат}
+    pull_policy: never
+    build: !reset null
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 512
+    logging: !override
+      driver: journald
+      options:
+        tag: ai-geo-audit-browser

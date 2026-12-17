@@ -50,7 +50,7 @@ CURLS = [(0, CURL_OK), (0, UNAUTHORIZED), (7, "")]
 RENEWED = "c" * 64
 #: Строки `verify --logs` и `--journal` ответов машины (A195, A196): журналы после выката —
 #: journald 7 строк и журнал `up` 3; у api два Id.
-SCANNED, TWO_IDS = journal.CLEAN.format(n=10), journal.TWO_IDS.format(n=2)
+SCANNED, TWO_IDS = journal.CLEAN.format(n=11), journal.TWO_IDS.format(n=2)
 #: Копии worker репетиции — условное число файла сервера шага (`COPIES` сценария, A514 (7)): шаг
 #: судит их, как прочие; равенство числу сценария — тест ниже.
 COPIES = 2
@@ -61,6 +61,11 @@ API, WEB, DB, REDIS = NAMES[:4]
 #: db, api и копии worker — пересозданы (проба Ч3.2б 2026-12-08T10:36:30Z).
 MIGRATE = "ai-geo-audit-migrate-1"
 ALL, MOVED = (*NAMES, MIGRATE), (API, DB, *WORKERS)
+#: Служба браузера: её контейнер с ключом поколения создаёт сервер сбросом на каждом `up` (К8) —
+#: у второго `up` её Id новый, а не прежний, как у прочих (К7).
+BROWSER = "ai-geo-audit-browser-1"
+#: Собранный профиль seccomp клона джобы (К6) — условный текст: шаг его только копирует.
+PROFILE = '{"defaultAction": "SCMP_ACT_ERRNO", "syscalls": []}\n'
 LABEL = "com.docker.compose.project.config_files"
 #: Ревизия, которой нет в образе, — пробы A и Б; её ставит шаг до четвёртого `up`.
 FAKE = "ffffffffffff"
@@ -73,7 +78,7 @@ NAME = "ai-geo-audit-oracle-0123456789"
 #: Порт и подсеть стека прогона — чужие для шага; чистые — свои у шага (ряд A82 от его имени).
 PORT, SUBNET, CLEAN_PORT, CLEAN_SUBNET = 18123, "172.16.0.32/28", 18140, "172.16.1.0/28"
 ORIGIN = "https://github.com/Example-Owner/ai-geo-audit"
-IDS = {name: f"{index:064x}" for index, name in enumerate(ALL, 1)}
+IDS = {name: f"{index:064x}" for index, name in enumerate((*ALL, BROWSER), 1)}
 #: Id контейнера, пересозданного сменой пароля роли сервиса.
 NEW = "e" * 64
 #: Прежняя пара роли сервиса — ответ помощника `pair`: пароль и адреса api и worker, имена по
@@ -83,7 +88,7 @@ OLD_URL = f"postgresql+asyncpg://app:{OLD}@db/a"
 PRIOR = {"POSTGRES_APP_PASSWORD": OLD, "API_DATABASE_URL": OLD_URL, "WORKER_DATABASE_URL": OLD_URL}
 #: Строки образов файла сервера после `up --rehearsal` — метки репетиции (test_a401 репетиции): их
 #: видит `check` третьего `up`, а метку он не пускает никогда (расхождение 10) — отказ «образы».
-LABELS = {"BACKEND_IMAGE": TAGGED["backend"], "WEB_IMAGE": TAGGED["web"]}
+LABELS = {name: TAGGED[role] for name, role in tool.ROLES.items()}
 #: Ответ входа прежним адресом движком сервиса из контейнера api — код SQLSTATE (проба Б).
 INVALID = "28P01"
 #: Метка `config_files` с двумя `-f` и безымянный том redis без метки проекта — проба В.
@@ -113,10 +118,11 @@ DOWN = (
 RECREATE = "--force-recreate"
 RENEW = (*DOWN[:-3], "up", "-d", "--no-build", "--wait", RECREATE, "api")
 LINE = (
-    "четыре up и семь verify репетиции: первый — копии нет, стек на наложении, api здоров, "
-    f"{VERIFIED}, канарейка — доставлено, verify — ок, дошли до api 3, снимок соседа с выката — "
-    "пропало 0, новых 0, канарейка по записи — доставлено; "
-    f"второй — Id {4 + COPIES} прежние, ревизия прежняя и в строке «выкат», копия 600 и PGDMP, "
+    "образ browser — с профилем seccomp клона; четыре up и семь verify репетиции: первый — копии "
+    f"нет, стек на наложении, api и browser здоровы, {VERIFIED}, канарейка — доставлено, verify — "
+    "ок, дошли до api 3, снимок соседа с выката — пропало 0, новых 0, канарейка по записи — "
+    f"доставлено; второй — Id {4 + COPIES} прежние, Id browser новый — ключ поколения, ревизия "
+    "прежняя и в строке «выкат», копия 600 и PGDMP, "
     "канарейка — токен не принят, verify — ок; заглушка: "
     "запросов 2 того вида, снята; третий — смена пароля роли сервиса: verify до up — красное "
     "окружение у api, db и копий worker, check — пары сходятся, отказ только у меток образов "
@@ -126,7 +132,8 @@ LINE = (
     "ffffffffffff, копий 3, строка «отказ», журнал migrate — строка ошибки, verify — красная "
     "ревизия, канарейка — запись прежнего выката; хранилище journald: постоянное — у всех 10 "
     f"сверок; восстановление по рецепту памятки — {memo_fakes.RESTORED}; {memo_fakes.OBSERVED}; "
-    "значений файла сервера, прежней пары и имени соседа в выводе, истории и .deploy — 0"
+    "значений файла сервера, прежней пары и имени соседа в выводе, истории и .deploy — 0; "
+    "стек оставлен стенду службы browser"
 )
 #: Окружение трёх `up` — адрес подставной заглушки шага (A550); строки канарейки второго и третьего.
 STUBBED = {canary.STUB_ENV: canary.STUB}
@@ -140,14 +147,17 @@ def state(
     missing: tuple[str, ...] = (),
     bare: tuple[str, ...] = (),
     renewed: tuple[str, ...] = (),
+    browser: str = "healthy",
 ) -> list[dict[str, Any]]:
     """Контейнеры стека после `up` — карты, как их видит `docker inspect`: имя, Id, состояние,
     метки; `moved` — с новым Id, `renewed` — с Id пересоздания шагом, `missing` — контейнеров нет,
     у `bare` в метке файлов нет наложения. migrate вышел с кодом 0, проверки здоровья у него нет —
-    нет и ключа `Health` (проба 6в-3б 2026-12-07T11:27:43Z)."""
+    нет и ключа `Health` (проба 6в-3б 2026-12-07T11:27:43Z); здоровье службы браузера —
+    `browser`."""
     found = []
-    for name in (name for name in ALL if name not in missing):
-        health = {"Health": {"Status": api if name == API else "healthy"}}
+    for name in (name for name in (*ALL, BROWSER) if name not in missing):
+        status = {API: api, BROWSER: browser}.get(name, "healthy")
+        health = {"Health": {"Status": status}}
         status = {"Status": "running", **health} if name != MIGRATE else {"Status": "exited"}
         ident = RENEWED if name in renewed else NEW if name in moved else IDS[name]
         mark = files.split(",", maxsplit=1)[0] if name in bare else files
@@ -265,10 +275,13 @@ class Machine:
         #: Предел и вход каждого `sudo` шага — по порядку.
         self.given: list[tuple[float, str | None]] = []
         self.images: list[str] = []
+        #: Копия прогона: в неё шаг кладёт профиль seccomp клона и собирает образ browser.
+        self.copy = Path("copy")
         self.ups, self.reads, self.served = list(ups), list(reads), list[tuple[int, str, str]]()
         #: stderr каждого `up` по порядку: у путей ядра без строки «итог» он не пуст.
         self.errs = ["", "", "", ""]
-        self.states = [state(), state(), state(), state(moved=MOVED), state(renewed=(API,))]
+        self.states = [state(), state(moved=(BROWSER,)), state()]
+        self.states += [state(moved=MOVED), state(renewed=(API,))]
         #: Контейнеры после пересоздания api шагом — у `inspect` его Id (A196).
         self.recreated = state(moved=MOVED, renewed=(API,))
         self.queries = ["0003", "0003", "UPDATE 1", FAKE]
@@ -383,14 +396,19 @@ def masked(machine: Machine) -> list[str | None]:
 
 
 @pytest.fixture
-def step(monkeypatch: pytest.MonkeyPatch) -> ModuleType | None:
-    """Шаг на запросе на слияние машины CI; клон джобы — на SHA, `origin` — адрес GitHub. Файла
-    шага нет — `None`: тест краснеет на утверждении в `live` (L199)."""
+def step(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ModuleType | None:
+    """Шаг на запросе на слияние машины CI; клон джобы — на SHA, `origin` — адрес GitHub, профиль
+    seccomp клона собран, временный каталог раннера — свой. Файла шага нет — `None`: тест
+    краснеет на утверждении в `live` (L199)."""
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    (tmp_path / "runner").mkdir()
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path / "runner"))
     if not STEP.is_file():
         return None
     module = importlib.import_module("stack_oracle_up")
+    (tmp_path / "profile.json").write_text(PROFILE, encoding="utf-8")
+    monkeypatch.setattr(sys.modules["stack_oracle_browser"], "SECCOMP", tmp_path / "profile.json")
     monkeypatch.setattr(module, "git", lambda *argv: rec.SHA if argv[0] == "rev-parse" else ORIGIN)
     monkeypatch.setattr(module, "free_slot", lambda _run, _step: (CLEAN_PORT, CLEAN_SUBNET))
     return module
@@ -398,7 +416,10 @@ def step(monkeypatch: pytest.MonkeyPatch) -> ModuleType | None:
 
 @pytest.fixture
 def machine(tmp_path: Path, answers: dict[str, tuple[int, str]]) -> Machine:
-    return Machine(*real_ups(tmp_path), answers)
+    made = Machine(*real_ups(tmp_path), answers)
+    made.copy = tmp_path / "copy"
+    (made.copy / "deploy" / "browser").mkdir(parents=True)
+    return made
 
 
 def live(step: ModuleType | None, monkeypatch: pytest.MonkeyPatch, machine: Machine) -> str:
@@ -411,6 +432,7 @@ def live(step: ModuleType | None, monkeypatch: pytest.MonkeyPatch, machine: Mach
     if (logs := sys.modules.get("stack_oracle_logs")) is not None:
         monkeypatch.setattr(logs, "root", machine.root)
     run = SimpleNamespace(name=NAME, image=f"{NAME}-backend:oracle", docker=machine)
+    run.copy = machine.copy
     run.facts = {"slot": (PORT, SUBNET)}
     result: str = step.step_live_up(run, tool)
     return result
@@ -424,19 +446,19 @@ def test_a401_a188_a194_a190_a550_four_rehearsals_and_seven_verifies_in_order(
     токен и чат — те, что в файле владельца; `up` и `verify` — первый и второй с чтением истории;
     правка пары, `verify` до третьего `up`, `check`, третий `up`, вход прежним адресом, `verify`;
     `verify --logs`, пересоздание api, `verify --journal`; ревизия ставится до четвёртого, чтение и
-    `verify` после него; поиск значений — по выводу всех команд, и в stderr `up`; снятие заглушки и
-    уборка — `down -v` на обоих файлах; строка о хранилище journald — у всех десяти сверок (A548).
+    `verify` после него; поиск значений — по выводу всех команд, и в stderr `up`; снятие заглушки;
+    строка о хранилище journald — у всех десяти сверок (A548). Уборки на зелёном нет: стек остаётся
+    стенду службы browser (К7, `test_stack_oracle_up_browser.py`).
     Значения — окружением, в аргументах — режимы, пути, имена и метки (A183)."""
     machine.errs[1] = f"{SUDO_WARNING}\n"
     assert live(step, monkeypatch, machine) == LINE
     first, password = ["up", "read", "verify"], ["pair", "verify", "check", "up", "verify"]
     middle = [*first, *first, "close", *password, "verify", "recreate", "verify", *first]
     head = ["roots", "env-init", "owner", "put-secret", "start"]
-    assert machine.order() == [*head, *middle, "leaks", "close", "clean"]
+    assert machine.order() == [*head, *middle, "leaks", "close"]
     tags = [call[3:] for call in machine.calls if call[1:3] == ("image", "tag")]
-    sources = (f"{NAME}-backend:oracle", f"{NAME}-web:oracle")
+    sources = tuple(f"{NAME}-{role}:oracle" for role in tool.ROLES.values())
     assert tags == list(zip(sources, TAGGED.values(), strict=True))
-    assert machine.images == list(TAGGED.values())
     queries = [call[-1] for call in machine.calls if call[1:3] == ("exec", "ai-geo-audit-db-1")]
     assert [query.rsplit('"', 2)[1] for query in queries][2] == PLANT
     values = [str(CLEAN_PORT), CLEAN_SUBNET, f"http://127.0.0.1:{PORT}/", "example.test"]
@@ -446,12 +468,10 @@ def test_a401_a188_a194_a190_a550_four_rehearsals_and_seven_verifies_in_order(
     assert (owner["WEB_PORT"], owner["NEIGHBOR_HEALTH_URLS"]) == (str(CLEAN_PORT), values[2])
     bot = (owner["ALERT_TELEGRAM_BOT_TOKEN"], owner["ALERT_TELEGRAM_CHAT_ID"], rec.SHA)
     assert machine.stub.given == bot
-    images = {"BACKEND_IMAGE": TAGGED["backend"], "WEB_IMAGE": TAGGED["web"]}
     renew = next((argv, env) for argv, env in machine.rooted if RECREATE in argv)
-    down = next((argv, env) for argv, env in machine.rooted if "down" in argv)
-    assert (renew, down) == ((RENEW, images), (DOWN, images))
-    removed = [call for call in machine.calls if call[1:3] == ("volume", "rm")]
-    assert removed == [("docker", "volume", "rm", LEFT)]
+    assert renew == (RENEW, LABELS)
+    assert not [argv for argv, _env in machine.rooted if "down" in argv]
+    assert not [call for call in machine.calls if call[1:3] == ("volume", "rm")]
     given = list(zip(sudos(machine), machine.given, strict=True))
     ups = [(call[2:], limit) for call, (limit, _data) in given if call[2] == "up"]
     assert ups == [(("up", "--rehearsal", rec.SHA), 1200)] * 4
@@ -551,7 +571,7 @@ REDS = [
     (spoil_text(1, NO_TOKEN, canary.DELIVERED), f"второй up: нет «{NO_TOKEN}»"),
     (
         put("states", 0, state(files=FILES.split(",", maxsplit=1)[0])),
-        "первый up: " + "; ".join(f"{name}: не на наложении" for name in NAMES),
+        "первый up: " + "; ".join(f"{name}: не на наложении" for name in (*NAMES, BROWSER)),
     ),
     (put("states", 0, state(bare=WORKERS[1:2])), f"первый up: {WORKERS[1]}: не на наложении"),
     (put("states", 0, state(missing=WORKERS[:1])), f"первый up: {WORKERS[0]}: нет контейнера"),
@@ -633,14 +653,17 @@ REDS = [
     (spoil_verify("--journal", journal.PERSISTENT, ""), NOT_STORED),
     (spoil_verify(4, "красных: 1", "x"), "хранилище journald: сверок 9, а не 10"),
     (
-        put("states", 1, state(missing=(DB,))),
+        put("states", 1, state(missing=(DB,), moved=(BROWSER,))),
         "второй up: ai-geo-audit-db-1: нет контейнера",
     ),
     (
-        put("states", 1, state(moved=("ai-geo-audit-web-1",))),
+        put("states", 1, state(moved=("ai-geo-audit-web-1", BROWSER))),
         "второй up: ai-geo-audit-web-1: Id сменился",
     ),
-    (put("states", 1, state(moved=WORKERS[-1:])), f"второй up: {WORKERS[-1]}: Id сменился"),
+    (
+        put("states", 1, state(moved=(*WORKERS[-1:], BROWSER))),
+        f"второй up: {WORKERS[-1]}: Id сменился",
+    ),
     (put("queries", 1, "0006"), "второй up: ревизия сменилась"),
     (
         spoil_read(1, lambda found: found["copies"][0].__setitem__(1, "644")),
@@ -742,32 +765,6 @@ def test_a401_a188_a194_a190_red_on_each_judged_line_and_teardown_runs(
     assert (machine.modes()[-1], ("stub", "close") in machine.calls) == ("clean", True)
 
 
-@pytest.mark.parametrize(
-    ("spoil", "why"),
-    [
-        (lambda machine: machine.stuck.add(LEFT), "уборка: не снято — тома"),
-        (lambda machine: machine.answers.__setitem__("down", (1, "")), "уборка: не снято — стек"),
-        (lambda machine: machine.answers.__setitem__("clean", (2, "")), "уборка: не снято — корни"),
-        (
-            lambda machine: machine.stub.lefts.extend([[], ["поток жив"]]),
-            "уборка: не снято — заглушка — поток жив",
-        ),
-    ],
-    ids=["тома", "стек", "корни", "заглушка"],
-)
-def test_a401_teardown_left_behind_is_red(
-    step: ModuleType | None,
-    monkeypatch: pytest.MonkeyPatch,
-    machine: Machine,
-    spoil: Callable[[Machine], None],
-    why: str,
-) -> None:
-    """Уборка не снята — красное с именем неснятого: иначе `deploy_live.py` откажет на корнях."""
-    spoil(machine)
-    with pytest.raises(compose_mod.StepError, match=f"^{why}$"):
-        live(step, monkeypatch, machine)
-
-
 def test_a401_red_before_teardown_keeps_its_reason(
     step: ModuleType | None, monkeypatch: pytest.MonkeyPatch, machine: Machine
 ) -> None:
@@ -789,7 +786,7 @@ def test_a401_roots_refused_is_red_without_teardown(
     with pytest.raises(compose_mod.StepError, match=r"^корни сервера: код 1$"):
         live(step, monkeypatch, machine)
     assert machine.modes() == ["roots"]
-    assert machine.images == list(TAGGED.values())
+    assert machine.images == [f"{NAME}-browser:oracle", *TAGGED.values()]
 
 
 def test_a401_origin_not_of_github_form_is_red_before_any_command(
@@ -994,3 +991,10 @@ def test_inspect_runs_the_template_over_the_map_as_docker_29() -> None:
     assert inspected(old, items[MIGRATE]) is None
     assert (inspected(old, items[API]) or "").startswith(f"/{API} {IDS[API]} healthy {{")
     assert inspected("{{json .State}}", items[MIGRATE]) == '{"Status":"exited"}'
+
+
+def test_the_step_images_are_the_images_of_the_deploy(step: ModuleType | None) -> None:
+    """Метки репетиции, окружение уборки и отказ «образы» шага — по тем же именам и в том же
+    порядке, что `IMAGES` выката: образ, добавленный выкату, шаг не потеряет молча."""
+    assert step is not None, STEP
+    assert step.IMAGES == tool.IMAGES

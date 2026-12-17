@@ -17,6 +17,7 @@ import params_sample
 import pytest
 from deploy_fakes import (
     ROOT,
+    STACK_NAMES,
     compose_file,
     copies_tool,
     copies_written,
@@ -61,9 +62,15 @@ def overlay_head(made: Any) -> tuple[str, ...]:
 
 
 def raise_calls(made: Any) -> list[tuple[tuple[str, ...], float]]:
-    """Вызовы подъёма стека `up -d --wait` — команда целиком и срок исполнителя."""
+    """Вызовы подъёма стека `up -d --wait` — команда целиком и срок исполнителя; службы — стека
+    без browser (К9)."""
     calls = zip(made.runner.calls, made.runner.timeouts, strict=True)
-    return [(argv, limit) for (argv, _env), limit in calls if argv[-6:-1] == RAISE]
+    tail = len(STACK_NAMES)
+    return [
+        (argv, limit)
+        for (argv, _env), limit in calls
+        if argv[-tail - 6 : -tail - 1] == RAISE and argv[-tail:] == STACK_NAMES
+    ]
 
 
 def compose_calls(made: Any) -> list[tuple[str, ...]]:
@@ -188,7 +195,7 @@ def test_a924_the_raise_limit_grows_with_the_copies(
         assert up(made, *GOOD)[0] == 0
         [(argv, limit)] = raise_calls(made)
         expect = tool.wait_timeout(worker, copies)
-        assert (float(argv[-1]), limit) == (expect, expect + 30)
+        assert (float(argv[-len(STACK_NAMES) - 1]), limit) == (expect, expect + 30)
         limits.append(expect)
     assert limits[0] < limits[1]
 

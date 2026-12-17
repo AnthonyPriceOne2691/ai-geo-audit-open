@@ -16,6 +16,7 @@ from typing import Any
 
 import params_sample
 import pytest
+from browser_sample import SOCKET, STATE, TMPFS, browser, mount
 from pydantic import Field, SecretStr
 from test_config_audit import FORECAST
 
@@ -106,6 +107,9 @@ CODES = (
     "db-roles",
     "redis-auth",
     "db-connections",
+    "browser-isolation",
+    "render-volumes",
+    "browser-limits",
 )
 TRUSTED = "API_TRUSTED_PROXIES"
 
@@ -119,15 +123,24 @@ def hardened(name: str, *nets: str) -> dict[str, Any]:
 
 
 def valid() -> dict[str, Any]:
-    """Верный стек: db, redis, migrate, api, web и worker Ч3.2б; секреты — только
-    `${VAR:?причина}`; права урезаны, сети — data, front, edge и out: worker — в data и out
-    (A86, A87, A530)."""
+    """Верный стек: db, redis, migrate, api, web, worker Ч3.2б и browser Ч4.7а; секреты — только
+    `${VAR:?причина}`; права урезаны, сети — data, front, edge и out: worker — в data и out (A86,
+    A87, A530). У browser сетей нет; том сокета — у неё и у worker (у worker — только для чтения),
+    том `render-state` — только у worker; тома верхнего уровня — с томом сокета на tmpfs с размером
+    (A1430)."""
     stack = plain()
     nets = {"db": ("data",), "redis": ("data",), "migrate": ("data",), "api": ("data", "front")}
     for name, service in stack["services"].items():
         service.update(hardened(name, *nets[name]))
     stack["services"]["web"] = copy.deepcopy(WEB)
     stack["services"]["worker"] = copy.deepcopy(WORKER)
+    stack["services"]["worker"]["volumes"] = [mount(SOCKET, read_only=True), mount(STATE)]
+    stack["services"]["browser"] = browser()
+    stack["volumes"] = {
+        "db-data": {"name": "ai-geo-audit_db-data"},
+        SOCKET: {"name": "ai-geo-audit_render-socket", "driver_opts": dict(TMPFS)},
+        STATE: {"name": "ai-geo-audit_render-state"},
+    }
     stack["networks"] = {
         "data": {"internal": True, "name": "ai-geo-audit_data"},
         "front": {
@@ -533,17 +546,18 @@ def test_a72_violation_names_code_service_variable_without_value(
 def test_a73_a87_a88_rule_codes_are_a71_a72_a87_and_stop_grace_in_order() -> None:
     """A73, A87, A88 и A179, вторая строка: перечень кодов модуля поимённо и по порядку —
     шестнадцать кодов A71 и A72, семь кодов A87, `stop-grace` из A88, затем `db-roles` и
-    `redis-auth` «Учёток хранилищ» и `db-connections` Ч3.2б; всего 27."""
+    `redis-auth` «Учёток хранилищ», `db-connections` Ч3.2б и `browser-isolation`,
+    `render-volumes`, `browser-limits` Ч4.7а; всего 30."""
     assert sr.RULES == CODES
 
 
 def test_a73_a87_summary_names_services_and_rules(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A73, A87: верный стек — код 0, «сервисов 6, правил 27», нарушений 0."""
+    """A73, A87: верный стек — код 0, «сервисов 7, правил 30», нарушений 0."""
     code, out = run(monkeypatch, capsys, json.dumps(valid()))
     assert code == 0
-    assert out.strip() == "итог: сервисов 6, правил 27, нарушений 0"
+    assert out.strip() == "итог: сервисов 7, правил 30, нарушений 0"
 
 
 def test_a73_web_waits_for_api_by_health_or_the_order_is_red(
@@ -813,7 +827,7 @@ def test_a88_stop_grace_line_names_the_term_and_the_need(
     assert out.splitlines() == [
         "stop-grace: сервис api — stop_grace_period 29 с, нужно не меньше 30 с",
         "stop-grace: сервис db — stop_grace_period нет — у докера 10 с, нужно не меньше 60 с",
-        "итог: сервисов 6, правил 27, нарушений 2",
+        "итог: сервисов 7, правил 30, нарушений 2",
     ]
 
 

@@ -87,10 +87,9 @@ describe('положения отметок — в теле', () => {
     expect(sent().logs_ai_bots).toBeNull();
   });
 
-  it('группы без причин — без `aria-describedby`', async () => {
+  it('отметки без причин — без `aria-describedby`', async () => {
     await shown();
     const names = [
-      'Режим',
       'Карта сайта отправлена в Search Console',
       'Видео в индексе Search Console',
       'ИИ-боты по логам',
@@ -186,8 +185,9 @@ describe('исход запуска на рамке формы', () => {
       ]),
     );
     await launchWithSet();
+    // Причина — последней в описании группы: раньше неё — подсказки режимов (Ч3.11г).
     const reasonOfMode = document.getElementById(
-      group('Режим').getAttribute('aria-describedby') ?? '',
+      group('Режим').getAttribute('aria-describedby')?.split(' ').at(-1) ?? '',
     );
     expect([
       crit(reasonOfMode),

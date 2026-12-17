@@ -12,8 +12,16 @@ from typing import Any
 
 import deploy_records as rec
 import pytest
-import yaml
-from deploy_fakes import IN_DB, ROLES_SH, ROOT, RUN_MIGRATE, UP_BASE, UP_STACK, stack_up, tool
+from deploy_fakes import (
+    IN_DB,
+    ROLES_SH,
+    RUN_MIGRATE,
+    UP_BASE,
+    UP_STACK,
+    compose_file,
+    stack_up,
+    tool,
+)
 from test_deploy_raise import FIRST, IMAGES, calls_of, copies, head, listed, stack_ctx
 from test_deploy_up import GOOD, NO_PREVIOUS, RM_FAILED, UP_TAIL, left, rows, up
 
@@ -24,6 +32,8 @@ NOT_STARTED = "docker compose: не запустилась (No such file or dire
 LIST_ROLES = "строки образов в файле сервера; подъём db и redis; скрипт ролей"
 LIST_STACK = f"{LIST_ROLES}; разовый migrate; подъём стека"
 MIGRATED, RAISED = "разовый migrate: код 0", "стек: поднят, здоров"
+#: Подъём browser путём сброса — сразу за стеком, до снимка соседа (К9).
+BROWSER_RAISED = "browser: поднят с новым ключом поколения"
 LOOK = "journalctl -t ai-geo-audit-migrate"
 
 
@@ -36,6 +46,17 @@ def verbs(ctx: Any) -> list[tuple[str, ...]]:
     return [argv for argv, _env in ctx.runner.calls]
 
 
+def removals(calls: list[tuple[str, ...]]) -> list[tuple[int, tuple[str, ...]]]:
+    """Снятия контейнеров с местом в ходе — кроме контейнера профилей browser: его выкат создаёт
+    и снимает до изменений (К9)."""
+    profiles = ("docker", "rm", tool.browser_up.PROFILES_NAME)
+    return [
+        (i, argv)
+        for i, argv in enumerate(calls)
+        if argv[:2] == ("docker", "rm") and argv != profiles
+    ]
+
+
 @pytest.mark.parametrize(
     "noise",
     [rec.RUN_MIGRATE_FIRST, rec.RUN_MIGRATE_EMPTY, rec.RUN_MIGRATE_CI],
@@ -45,14 +66,15 @@ def test_a190_a194_migrate_once_then_the_stack_up(ctx: Any, noise: str) -> None:
     """A190, вторая строка; A194, первая: после скрипта ролей — разовый migrate по имени, `--rm`,
     предел 300 с, образы окружением, файл сервера уже с новыми строками; затем `up -d --no-build
     --wait --wait-timeout` всего стека с пределом по копиям (A924), предел команды с запасом;
-    успех — по коду, не по шуму compose (L184); снимок чужих контейнеров после — за подъёмом, за
-    ним сверка; конец — «стек поднят, сверка — ок» (6в-3)."""
+    успех — по коду, не по шуму compose (L184); browser и единица сброса — сразу за стеком (К9);
+    снимок чужих контейнеров после — за подъёмом, за ним сверка; конец — «стек поднят, сверка —
+    ок» (6в-3)."""
     ctx.runner.answers["run migrate"] = (0, "", noise)
     ctx.runner.watch = ctx.paths.env_file
     code, log = up(ctx, *GOOD)
     assert code == 0
     assert calls_of(ctx, *RUN_MIGRATE) == [((*head(ctx), *RUN_MIGRATE), IMAGES, 300.0)]
-    assert calls_of(ctx, *UP_STACK) == [((*head(ctx), *UP_STACK), IMAGES, float(UP_STACK[-1]) + 30)]
+    assert calls_of(ctx, *UP_STACK) == [((*head(ctx), *UP_STACK), IMAGES, float(UP_STACK[5]) + 30)]
     calls = verbs(ctx)
     steps = (UP_BASE, (*IN_DB, ROLES_SH), RUN_MIGRATE, UP_STACK)
     at = [calls.index((*head(ctx), *tail)) for tail in steps]
@@ -63,7 +85,9 @@ def test_a190_a194_migrate_once_then_the_stack_up(ctx: Any, noise: str) -> None:
     assert seen[(*head(ctx), *RUN_MIGRATE)] == written == seen[(*head(ctx), *UP_STACK)]
     found = rows(log)
     assert found.index(MIGRATED) < found.index(RAISED) < len(found) - 3
-    assert found[found.index(RAISED) + 1].startswith("снимок соседа за up: ")
+    assert found[found.index(RAISED) + 1].startswith(BROWSER_RAISED)
+    assert found[found.index(RAISED) + 2].startswith("единица сброса: ")
+    assert found[found.index(RAISED) + 3].startswith("снимок соседа за up: ")
     assert found[-3:] == UP_TAIL
 
 
@@ -88,7 +112,7 @@ def test_a190_migrate_failed_is_a_refusal_api_not_recreated(ctx: Any, answer: An
     assert calls_of(ctx, *UP_STACK) == []
     names = listed(copies(ctx))
     assert len(names) == 1 and (copies(ctx) / names[0] / "db.dump").read_bytes() == rec.DUMP
-    removed = [argv for argv in verbs(ctx) if argv[:2] == ("docker", "rm")]
+    removed = [argv for _i, argv in removals(verbs(ctx))]
     assert removed == ([("docker", "rm", "-f", MIGRATE)] if answer[0] < 0 else [])
     assert "password authentication" not in log + ctx.out.getvalue()
     assert MIGRATED not in rows(log)  # строка успеха — только после проверки кода
@@ -118,7 +142,7 @@ def test_a190_migrate_cut_off_removes_the_container_by_name(
     assert rows(log)[-1] == f"итог: отказ — {said}"
     calls = verbs(ctx)
     ran = calls.index((*head(ctx), *RUN_MIGRATE))
-    removed = [(i, argv) for i, argv in enumerate(calls) if argv[:2] == ("docker", "rm")]
+    removed = removals(calls)
     assert removed == [(ran + 1, ("docker", "rm", "-f", MIGRATE))]
     assert calls_of(ctx, *UP_STACK) == []
     # Транзакция migrate откатилась — в «сделано» его нет (L205); строки успеха нет.
@@ -170,14 +194,18 @@ def test_a190_migrate_script_failure_is_not_a_refusal(ctx: Any) -> None:
 def test_a194_up_recreates_and_removes_nothing(ctx: Any) -> None:
     """A194, первая строка: ни одна команда compose не пересоздаёт и не снимает — без
     `--force-recreate`, `--renew-anon-volumes`, `--always-recreate-deps`, `--remove-orphans` и
-    томов; каждый `up` — `--no-build`; глаголов остановки и снятия нет."""
+    томов; каждый `up` — `--no-build`; глаголов остановки и снятия нет. Одно исключение —
+    сброс browser (К9): одна служба, `--no-deps`, новый ключ поколения в окружении."""
     code, _log = up(ctx, *GOOD)
     assert code == 0
     banned = {"--force-recreate", "--renew-anon-volumes", "-V", "--always-recreate-deps"}
     banned |= {"--remove-orphans", "-v", "--volumes"}
     width = len(head(ctx))
     composed = [argv[width:] for argv in verbs(ctx) if argv[:width] == head(ctx)]
-    assert [args for args in composed if banned & set(args)] == []
+    reset = ("up", "-d", "--no-build", "--no-deps", "--force-recreate", "--wait", "--wait-timeout")
+    resets = [args for args in composed if args[: len(reset)] == reset]
+    assert [args[len(reset) + 1 :] for args in resets] == [(tool.BROWSER,)]
+    assert [args for args in composed if banned & set(args) and args not in resets] == []
     stops = {"down", "rm", "kill", "stop", "restart", "pause"}
     assert {args[0] for args in composed} & stops == set()
     assert all("--no-build" in args for args in composed if args[0] == "up")
@@ -187,15 +215,18 @@ def test_a194_second_up_of_the_same_sha_runs_the_same_commands(ctx: Any) -> None
     """A194, первая строка: второй `up` того же SHA — те же команды в том же порядке, файл сервера
     прежний побайтно, копия новая, ревизия прежняя; Id контейнеров и проходы migrate — живьём
     (6в-2б). Стек уже стоит целиком — первый `up` ничего не заводит, сверка обоих `up` видит те
-    же контейнеры (6в-3)."""
+    же контейнеры (6в-3). Кроме browser: у каждого `up` — новый контейнер службы с новым ключом
+    (К8), его Id в командах — метка."""
     stack_up(ctx)
     first, _log = up(ctx, *GOOD)
     done = len(ctx.runner.calls)
     written = ctx.paths.env_file.read_bytes()
     second, log = up(ctx, *GOOD)
     assert (first, second) == (0, 0)
-    calls = verbs(ctx)
+    browsers = ctx.runner.everything
+    calls = [tuple("<browser>" if arg in browsers else arg for arg in argv) for argv in verbs(ctx)]
     assert calls[done:] == calls[:done]
+    assert len(ctx.runner.raised) == 2
     assert ctx.paths.env_file.read_bytes() == written
     names = listed(copies(ctx))
     assert len(names) == 2
@@ -300,7 +331,7 @@ def test_a194_stack_not_up_is_a_refusal_naming_what_is_done(
         f"отказ после изменений: сделано — {LIST_STACK}",
         f"итог: отказ — {why}",
     ]
-    assert [argv for argv in verbs(ctx) if argv[:2] == ("docker", "rm")] == []
+    assert removals(verbs(ctx)) == []
     assert "didn't complete" not in log
     assert RAISED not in rows(log)  # строка успеха — только после проверки кода
 
@@ -407,8 +438,7 @@ def test_a190_migrate_log_hint_follows_the_overlay_tag() -> None:
     """П. 3 приёмки третьей к `cff4610`: подсказка журнала migrate ведёт в метку наложения —
     у migrate в `docker-compose.prod.yml` журнал journald, метка — та, что в `MIGRATE_LOG`;
     иначе переименование метки прошло бы зелёным, а подсказка вела бы в пустой журнал."""
-    text = (ROOT / "docker-compose.prod.yml").read_text(encoding="utf-8")
-    logging = yaml.safe_load(text.replace("!reset ", ""))["services"]["migrate"]["logging"]
+    logging = compose_file("docker-compose.prod.yml")["services"]["migrate"]["logging"]
     assert logging["driver"] == "journald"
     assert f"journalctl -t {logging['options']['tag']}" == tool.MIGRATE_LOG
 

@@ -245,7 +245,8 @@ def proxied(run: Run, said: list[str], prior: dict[str, str]) -> str:
         red = shown(str(failure), prior)
         raise StepError(red) from None
     finally:
-        done = sudo(HELPER, "clean")
+        # Проба: зелёный прокси остаётся стоять — его снимает блок «снять всё».
+        done = sudo(HELPER, "clean") if red else root("true")
         if done.returncode:
             why = f"уборка стенда прокси: код {done.returncode}"
             raise StepError(f"{red}; {why}" if red else why)

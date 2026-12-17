@@ -4,10 +4,10 @@
 `dev` и `test`, в бою их нет, маршрута oauth2-redirect нет ни в одном режиме (A51). Собранное
 приложение несёт в `app.state.open_paths` тот же список открытых, что его ворота. Запуск заводит
 клиента Redis входа в `app.state.login_redis` — им вход и смена пароля держат окна попыток
-(Ч1.9б); остановка закрывает его, затем движок процесса: соединения пула не живут до конца
-процесса (A37). `server_settings()`
-— все поля uvicorn явно: своё окружение (`FORWARDED_ALLOW_IPS`, `WEB_CONCURRENCY`) uvicorn тогда
-не читает.
+(Ч1.9б) — и клиента звонка очереди в `app.state.queue_redis` (Ч3.9в1; rq берёт только синхронный).
+Остановка закрывает обоих, затем движок процесса: соединения пула не живут до конца процесса (A37).
+`server_settings()` — все поля uvicorn явно: своё окружение (`FORWARDED_ALLOW_IPS`,
+`WEB_CONCURRENCY`) uvicorn тогда не читает.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import AsyncIterator, Mapping
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
@@ -25,6 +25,7 @@ from ai_geo_audit import config
 from ai_geo_audit.access import attempts
 from ai_geo_audit.api import (
     access,
+    audit_create,
     audit_form,
     audits,
     auth,
@@ -39,6 +40,7 @@ from ai_geo_audit.api import (
 from ai_geo_audit.api.middleware import EntryLayer
 from ai_geo_audit.config.startup_checks import check_startup
 from ai_geo_audit.logs.setup import setup_logging
+from ai_geo_audit.queue.ring import ring_client
 from ai_geo_audit.storage import dispose_engine, get_engine
 from ai_geo_audit.watch.loop import Watcher
 
@@ -48,23 +50,29 @@ GRACEFUL_SHUTDOWN_SECONDS = 20
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Запуск заводит клиента Redis входа и сторожа зависших аудитов (Ч3.4) — он живёт, пока живёт
-    процесс; клиент не соединяется до первой команды. Остановка — в обратном порядке: сторож,
-    клиент, движок процесса (A37): иначе соединения живут до конца процесса."""
+    """Запуск заводит клиентов Redis входа и звонка и сторожа зависших аудитов (Ч3.4) — он живёт,
+    пока живёт процесс; клиенты не соединяются до первой команды. Остановка — в обратном порядке:
+    сторож, клиенты, движок процесса (A37): иначе соединения живут до конца процесса. Сбой закрытия
+    одного не отменяет закрытия остальных."""
     url = config.storage.redis_url.get_secret_value()
-    app.state.login_redis = client = attempts.redis_client(url)
-    app.state.watcher = watcher = Watcher(get_engine, url)
-    watching = asyncio.create_task(watcher.run(), name="watch")
-    try:
+    async with AsyncExitStack() as closing:
+        closing.push_async_callback(dispose_engine)
+        queue = ring_client(url)
+        closing.callback(queue.close)
+        login = attempts.redis_client(url)
+        closing.push_async_callback(login.aclose)
+        app.state.login_redis, app.state.queue_redis = login, queue
+        app.state.watcher = watcher = Watcher(get_engine, url)
+        watching = asyncio.create_task(watcher.run(), name="watch")
+        closing.push_async_callback(_stopped, watching)
         yield
-    finally:
-        watching.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await watching
-        try:
-            await client.aclose()
-        finally:
-            await dispose_engine()
+
+
+async def _stopped(task: asyncio.Task[None]) -> None:
+    """Отмена задачи сторожа и ожидание её конца: он закрывает своего клиента Redis сам."""
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
 
 
 def create_app(
@@ -97,6 +105,7 @@ def create_app(
     app.include_router(health.router)
     app.include_router(auth.router)
     app.include_router(audits.router)
+    app.include_router(audit_create.router)
     app.include_router(audit_form.router)
     app.include_router(forecast.router)
     app.include_router(reference.router)

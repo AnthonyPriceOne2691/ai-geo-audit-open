@@ -114,7 +114,7 @@ class Setup:
             stranger=lambda: base.STRANGER,
             say=self.said.append,
             uid=os.getuid(),
-            gid=os.getgid(),
+            gid=os.getgid,
             settle=lambda: self.sites.settle(self.machine.loaded),
         )
 

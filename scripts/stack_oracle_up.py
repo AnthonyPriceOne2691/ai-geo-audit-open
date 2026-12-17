@@ -8,8 +8,8 @@ A191, A541, A545): четыре настоящих `deploy.py up --rehearsal` и
 повтор того же SHA, третий — смена пароля роли сервиса, четвёртый — на ревизии, которой нет в
 образе: после него `up` откажет на разовом migrate, пока базу не восстановят по рецепту памятки.
 `verify` — после каждого `up` и до третьего. Проверочная строка, восстановление и наблюдения
-памятки (6в-5) — модулем `stack_oracle_observe.py`. Значения — окружением; в строке шага — числа,
-коды и имена (A183).
+памятки (6в-5) — модулем `stack_oracle_observe.py`, стенд прокси хоста (6б-2) — до четвёртого
+`up`, `stack_oracle_proxy.py`. Значения — окружением; в строке шага — числа, коды и имена (A183).
 """
 
 from __future__ import annotations
@@ -33,12 +33,14 @@ from stack_oracle_logs import (
     ids_line,
     listed,
     mismatched,
+    no_values,
     record,
     recreate,
     removed,
     stored,
 )
 from stack_oracle_observe import observe, plant, restore
+from stack_oracle_proxy import proxied
 
 if TYPE_CHECKING:
     from stack_oracle import Run
@@ -440,7 +442,7 @@ def step_live_up(run: Run, core: ModuleType) -> str:
     sha, images = run_labels(run, core)
     start = listed(run, "volume", "тома до шага")  # машина джобы — одноразовая: новые тома — его
     must(sudo(HELPER, "roots", env={"NB_DECLARED_PORT": str(neighbor)}), "корни сервера")
-    red, said, told, left_up = "", list[str](), False, False
+    red, said, aside, told, left_up = "", list[str](), list[str](), False, False
     stub = Stub(OWNER["ALERT_TELEGRAM_BOT_TOKEN"], OWNER["ALERT_TELEGRAM_CHAT_ID"], sha)
     try:
         must(sudo(DEPLOY, "env-init"), "env-init")
@@ -459,15 +461,13 @@ def step_live_up(run: Run, core: ModuleType) -> str:
         clean = clean_line(green("verify --logs", said, env=prior, flags=("--logs",)))
         api = recreate(run, COMPOSE, images, (NAMES[0], after[NAMES[0]][0]))
         ids = ids_line(green("verify --journal", said, env=prior, flags=("--journal",)))
+        proxy = proxied(run, aside, prior)  # свой список: его `verify` в счёт сверок не идут
         refusal = fourth_up(run, sha, api, said, prior)
         storage = stored(said, CHECKS)
         restored = restore(run, core, ("--rehearsal", sha), said, prior)
         observed = observe(said, prior)
         searched = prior | {"NEIGHBOR_NAME": run.name}
-        leaks = sudo(HELPER, "leaks", data="\n".join(said), env=searched)
-        must(leaks, "поиск значений")
-        if leaks.stdout.strip() != "0":
-            raise StepError(f"значения в выводе, истории или журнале хода: {leaks.stdout.strip()}")
+        no_values(sudo(HELPER, "leaks", data="\n".join(said + aside), env=searched))
         hand_off(images, start)
         left_up = True
     except StepError as failure:
@@ -492,9 +492,9 @@ def step_live_up(run: Run, core: ModuleType) -> str:
         "сходятся, отказ только у меток образов репетиции, Id db, api и копий worker новые, "
         f"Id redis, web и migrate прежние, прежним адресом — {INVALID}, канарейка — нет связи, "
         f"verify — ок; verify --logs — {clean}; api пересоздан, verify --journal — {ids}; "
-        f"четвёртый — {refusal}, Id api прежний, ревизия {FAKE}, копий 3, строка «отказ», журнал "
-        "migrate — строка ошибки, verify — красная ревизия, канарейка — запись прежнего выката; "
-        f"{storage} — у всех {CHECKS} сверок; восстановление по рецепту памятки — {restored}; "
-        f"{observed}; значений файла сервера, прежней пары и имени соседа в выводе, истории и "
-        ".deploy — 0; стек оставлен стенду службы browser"
+        f"{proxy}; четвёртый — {refusal}, Id api прежний, ревизия {FAKE}, копий 3, строка «отказ», "
+        "журнал migrate — строка ошибки, verify — красная ревизия, канарейка — запись прежнего "
+        f"выката; {storage} — у всех {CHECKS} сверок; восстановление по рецепту памятки — "
+        f"{restored}; {observed}; значений файла сервера, прежней пары и имени соседа в выводе, "
+        "истории и .deploy — 0; стек оставлен стенду службы browser"
     )

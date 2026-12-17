@@ -23,6 +23,7 @@ from typing import Any
 
 import deploy_records as rec
 import envguard
+import iptables_model
 import params_sample
 import pytest
 import yaml
@@ -321,6 +322,10 @@ def journal_answer(journal: list[dict[str, object]], argv: tuple[str, ...]) -> t
     return 0, "".join(line + "\n" for line in lines)
 
 
+#: Команды правил хоста и юнитов (Ч4.1в).
+HOST_COMMANDS = {("iptables-save",), ("iptables-restore",), ("systemctl",)}
+
+
 class FakeRunner:
     """Подставной исполнитель: отвечает записями, пишет каждую команду; команда без записи и
     запрещённая (A186) — красное в момент вызова, то есть во всех сценариях тестов. Машина для
@@ -390,6 +395,8 @@ class FakeRunner:
         #: Журнал машины — записи journald по порядку (`rec.journal_entry`, `rec.dropped_entry`);
         #: `journalctl` отвечает из того состояния, в котором его зовут (L314, L344).
         self.journal: list[dict[str, object]] = []
+        #: Правила хоста и юниты systemd (Ч4.1в): модель таблицы `filter`; стены ещё нет.
+        self.host = iptables_model.Host()
         self.become(lines)
 
     def become(self, lines: list[str]) -> None:
@@ -412,6 +419,8 @@ class FakeRunner:
             return tool.Result(1, "", rec.NO_IMAGES)
         if argv[:1] == ("journalctl",):
             return tool.Result(*journal_answer(self.journal, argv), "")
+        if argv[:1] in HOST_COMMANDS:
+            return self.on_host(argv, stdin)
         if argv[:1] == ("git",):
             key = (
                 GIT_READS.get(argv[4:])
@@ -454,6 +463,21 @@ class FakeRunner:
         if answer_key(argv) == "pg_restore":
             return self.read_whole(stdin)
         return self.machine(argv)
+
+    def on_host(self, argv: tuple[str, ...], stdin: Any) -> Any:
+        """Правила хоста и юниты (Ч4.1в): чтение и набор — только таблицей `filter`, без очистки
+        чужого (`--noflush`); ответ по ключу сильнее модели."""
+        if answer := self.answers.get(argv[0]):
+            return tool.Result(*answer, "")
+        if argv == ("iptables-save", "-t", "filter"):
+            return tool.Result(0, self.host.save(), "")
+        if argv == ("iptables-restore", "--noflush", "--wait", "10"):
+            code, err = self.host.restore(stdin.decode())
+            return tool.Result(code, "", err)
+        if argv[0] == "systemctl":
+            code, out = self.host.systemctl(argv)
+            return tool.Result(code, out, "")
+        raise AssertionError("команда хоста без записи: " + " ".join(argv))
 
     def ours_env(self, ids: tuple[str, ...]) -> Any:
         """Окружение, Id образа и исход наших контейнеров (`verify`) — по Id из `envs`."""
@@ -607,6 +631,7 @@ def server_values(**over: str) -> dict[str, str]:
         "WEB_PORT": "18100",
         "FRONT_SUBNET": "198.51.100.0/28",
         "WEB_ADDRESS": "198.51.100.2",
+        "WORKER_SUBNET": iptables_model.SUBNET,
         "NEIGHBOR_HEALTH_URLS": URLS,
         **params_sample.ONE.env(),
         "REPORT_STOPLIST_HOST_FILE": "/etc/ai-geo-audit/stoplist.txt",
@@ -663,6 +688,14 @@ def tree_roles(ctx: Any) -> None:
     (ctx.paths.service / ROLES_SQL).parent.mkdir(parents=True)
     (ctx.paths.service / ROLES_SQL).write_bytes((ROOT / ROLES_SQL).read_bytes())
     tool.browser_up.seccomp_path(ctx.paths).parent.mkdir(parents=True, exist_ok=True)
+
+
+def wall_up(ctx: Any) -> None:
+    """Шаг правил хоста пройден (Ч4.1в): стена стоит, запись подсети — в своём каталоге `etc`."""
+    ctx.runner.host.stand()
+    ctx.paths.etc.mkdir(parents=True, exist_ok=True)
+    state = {"resolvers": [], "subnet": iptables_model.SUBNET}
+    (ctx.paths.etc / "wall.json").write_text(json.dumps(state), encoding="utf-8")
 
 
 def make_ctx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:

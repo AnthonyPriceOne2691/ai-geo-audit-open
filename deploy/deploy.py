@@ -35,6 +35,7 @@ sys.path.append(str(Path(__file__).resolve().parent))
 import browser_up
 import proxy_commands
 import proxy_verify
+import worker_wall as wall
 from deploy_files import Files, describe
 from proxy_cert import Allowed
 from worker_copies import (
@@ -708,7 +709,6 @@ PORT_RE = re.compile(r"[0-9]{1,5}")
 #: Переменная compose: `${VAR}`, `${VAR:-умолчание}`, `${VAR-умолчание}`, `${VAR:?…}`, `$VAR`.
 VARIABLE_RE = re.compile(r"\$\{(\w+)(?:(:?-)([^}]*)|[^}]*)\}|\$(\w+)")
 KEY_RE = re.compile(r"([a-z_]+):\s*(.*)")
-ROUTE_TYPES = frozenset({"unreachable", "prohibit", "blackhole", "throw"})
 NETWORK_FORMAT = (
     '{"id":{{json .Id}},"name":{{json .Name}},"labels":{{json .Labels}},'
     '"ipam":{{json .IPAM.Config}}}'
@@ -926,19 +926,6 @@ def listening(runner: Runner) -> set[int]:
     return {int(port) for _host, port in ss_rows(runner)}
 
 
-def host_routes(runner: Runner) -> list[IPNetwork]:
-    """Маршруты хоста (`ip route show`): назначение — первое слово, после типа — второе."""
-    done = runner.run(("ip", "route", "show"))
-    if done.code:
-        raise RefusedError(f"ip route: код {done.code} — запустить руками")
-    rows = [row.split() for row in done.out.splitlines() if row.strip()]
-    targets = [row[1] if row[0] in ROUTE_TYPES and len(row) > 1 else row[0] for row in rows]
-    try:
-        return [ipaddress.ip_network(t, strict=False) for t in targets if t != "default"]
-    except ValueError:
-        raise RefusedError("ответ ip route не разобран — запустить руками") from None
-
-
 def bound_ports(container: Container) -> set[int]:
     """Порты хоста, что контейнер публикует (`HostConfig.PortBindings`), — и остановленный."""
     found = [b for v in container.ports.values() if isinstance(v, list) for b in v]
@@ -963,29 +950,10 @@ def port_verdicts(ctx: Context, raw: str, found: list[Container], declared: Decl
 
 
 def subnet_verdicts(ctx: Context, values: Env, nets: list[Network], seen: Declared) -> list[Line]:
-    """`FRONT_SUBNET` и `WEB_ADDRESS` (A185, четвёртая строка): подсеть — против чужих сетей
-    докера, чужих файлов compose и маршрутов хоста; своя сеть и её маршрут не помеха."""
-    try:
-        front = ipaddress.ip_network(values.get("FRONT_SUBNET", ""))
-    except ValueError:
-        front = None
-    if not isinstance(front, ipaddress.IPv4Network):
-        return [verdict("подсеть", ["FRONT_SUBNET: не подсеть IPv4 вида a.b.c.d/N"])]
-    try:
-        inside = ipaddress.ip_address(values.get("WEB_ADDRESS", "")) in front
-        reasons = [] if inside else ["WEB_ADDRESS вне FRONT_SUBNET"]
-    except ValueError:
-        reasons = ["WEB_ADDRESS: не адрес IPv4"]
-    ours = [sub for _, project, subs in nets if project == PROJECT for sub in subs]
-    sources = {
-        "сетью докера": [sub for _, project, subs in nets if project != PROJECT for sub in subs],
-        "подсетью из файла compose соседа": seen[1],
-        "маршрутом хоста": [route for route in host_routes(ctx.runner) if route not in ours],
-    }
-    for name, subs in sources.items():
-        if any(isinstance(sub, ipaddress.IPv4Network) and front.overlaps(sub) for sub in subs):
-            reasons.append(f"FRONT_SUBNET пересекается с {name}")
-    lines = [verdict("подсеть", reasons)]
+    """Подсети `front` (A185, четвёртая строка) и worker (A537) — против чужих сетей докера, чужих
+    файлов compose и маршрутов хоста; своя сеть и её маршрут не помеха."""
+    sources = wall.foreign(ctx, [(project == PROJECT, subs) for _, project, subs in nets], seen[1])
+    lines = [verdict("подсеть", wall.stack_reasons(values, sources))]
     if "подсеть" in seen[2]:
         lines.append(("подсеть", "у соседа подсеть задана переменной — сверить", False))
     return lines
@@ -1751,12 +1719,13 @@ def checked_images(
     rehearsal: bool,
     growth: int,
 ) -> tuple[str, Snapshot, list[str], dict[str, Any]]:
-    """Порядок A187 до копии: `deploy.py check` → снимок чужих стеков → образы по метке
-    SHA со сверкой дайджестов (на репетиции без дайджестов — метки прогона на машине) → db и
-    redis, только если их нет → правила `--prod` в образе → разовый старт. Снимок чужих стеков
-    после — в конце `up` (A186): адреса, снимок до, ссылки и конфиг."""
-    urls = preflight(ctx, rep, rehearsal).values.get("NEIGHBOR_HEALTH_URLS", "")
-    before = neighbor_snapshot(ctx, urls)
+    """Порядок A187 до копии: `deploy.py check` → правила хоста (A538) → снимок чужих
+    стеков → образы по метке SHA со сверкой дайджестов (на репетиции без дайджестов — метки
+    прогона на машине) → db и redis, только если их нет → правила `--prod` в образе → разовый
+    старт. Снимок чужих стеков после — в конце `up` (A186): адреса, снимок до, ссылки и конфиг."""
+    values = preflight(ctx, rep, rehearsal).values
+    rep.line(wall.require(ctx, values[wall.SUBNET_KEY]))  # A538: до образов и изменений
+    before = neighbor_snapshot(ctx, urls := values.get("NEIGHBOR_HEALTH_URLS", ""))
     if rehearsal and by_label(args):
         pairs = zip(ROLES.values(), paths, strict=True)
         refs = [rehearsal_image(ctx, role, path, args.sha) for role, path in pairs]
@@ -2004,10 +1973,16 @@ def send_canary(ctx: Context, sha: str, values: Mapping[str, str], stub: str | N
     или `None` — доставлено; адрес не того вида и значения не того вида — без `curl`."""
     if stub is not None and not stub_fits(stub):
         return "адрес заглушки не на петле"
+    return telegram(ctx, values, f"[ai-geo-audit] выкат {sha[:12]} прошёл", stub or TELEGRAM)
+
+
+def telegram(ctx: Context, values: Mapping[str, str], text: str, base: str) -> str | None:
+    """Одно сообщение в чат тревог; в `text` кавычек, `\\` и перевода строки нет. Причина словами
+    или `None` — доставлено."""
     if why := values_why(values):
         return why
-    url = f"{stub or TELEGRAM}/bot{values[BOT[0]]}/sendMessage"
-    settings = curl_settings(url, values[BOT[1]], f"[ai-geo-audit] выкат {sha[:12]} прошёл")
+    url = f"{base}/bot{values[BOT[0]]}/sendMessage"
+    settings = curl_settings(url, values[BOT[1]], text)
     try:
         done = ctx.runner.run(CURL, timeout=CURL_TIMEOUT, stdin=settings)
     except TimedOutError:
@@ -2536,6 +2511,7 @@ NOT_SEARCHED = (
     "WEB_PORT",
     "FRONT_SUBNET",
     "WEB_ADDRESS",
+    wall.SUBNET_KEY,
     "NEIGHBOR_HEALTH_URLS",
     "ALERT_TELEGRAM_CHAT_ID",
     *PLAIN_KEYS,
@@ -2861,6 +2837,25 @@ def cmd_cert(ctx: Context, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_wall(ctx: Context, args: argparse.Namespace) -> int:
+    """Правила хоста для сети worker (Ч4.1в, A538); подсети судит, как `check`."""
+
+    def judged() -> tuple[Env, list[Line]]:
+        values = read_env(ctx.files, ctx.paths.env_file).values
+        nets, seen = docker_networks(ctx.runner), neighbor_files(ctx)
+        return values, subnet_verdicts(ctx, values, nets, seen)
+
+    with session(ctx, "wall") as rep:
+        wall.step(ctx, args, rep.line, judged)
+    return 0
+
+
+def cmd_wall_check(ctx: Context, _args: argparse.Namespace) -> int:
+    """Сверка таймера (A538): только читает, без журнала и замка; файл сервера — для тревоги."""
+    files, env, nets = ctx.files, ctx.paths.env_file, lambda: docker_networks(ctx.runner)
+    return wall.watch(ctx, lambda t: telegram(ctx, read_env(files, env).values, t, TELEGRAM), nets)
+
+
 COMMANDS: dict[str, tuple[Callable[[Context, argparse.Namespace], int], str]] = {
     "check": (
         cmd_check,
@@ -2873,6 +2868,8 @@ COMMANDS: dict[str, tuple[Callable[[Context, argparse.Namespace], int], str]] = 
     ),
     "env-init": (cmd_env_init, "файл окружения сервера, мастер-ключ и каталог входящих"),
     "put-secret": (cmd_put_secret, "секреты владельца из входящего файла в файл сервера"),
+    "wall": (cmd_wall, "правила хоста для сети worker: набор, юнит загрузки и таймер сверки"),
+    "wall-check": (cmd_wall_check, "стоят ли правила хоста; нет — тревога"),
     "up": (
         cmd_up,
         "выкат по полному SHA и дайджестам: копия базы, строки образов, db и redis, migrate, "
@@ -2890,6 +2887,7 @@ ARGUMENTS: dict[str, tuple[tuple[str, str], ...]] = {
         ("--journal", "журнал api за окно выката: Id прежнего и нового контейнера"),
         ("--proxy", "пробы прокси хоста: пароль, TLS, заголовки, частота, медленный клиент"),
     ),
+    "wall": wall.ARGUMENTS,
     "up": (
         ("sha", "полный SHA выката — 40 знаков hex"),
         ("--backend-digest", "дайджест образа backend из итога публикации"),
@@ -2909,7 +2907,7 @@ ARGUMENTS: dict[str, tuple[tuple[str, str], ...]] = {
 }
 #: Флаги без значения.
 SWITCHES = frozenset({"--rehearsal", "--logs", "--journal", "--proxy", "--replace"})
-SWITCHES |= {"--allow-directory-hooks", "--allow-shared-cli"}
+SWITCHES |= {"--allow-directory-hooks", "--allow-shared-cli", "--boot", "--off"}
 
 
 def main(argv: Sequence[str] | None = None, ctx: Context | None = None) -> int:

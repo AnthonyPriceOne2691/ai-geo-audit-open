@@ -35,6 +35,7 @@ from deploy_fakes import (
     server_values,
     tool,
     tree_roles,
+    wall_up,
     write_env,
 )
 from test_deploy_up import (
@@ -87,6 +88,7 @@ def stack_ctx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
         made.runner.images[tagged] = (0, rec.repo_digests(PINNED[role]))
     write_env(made, server_values())
     tree_roles(made)
+    wall_up(made)
     made.runner.volumes = [rec.volume_line("ai-geo-audit_db-data", "ai-geo-audit")]
     return made
 

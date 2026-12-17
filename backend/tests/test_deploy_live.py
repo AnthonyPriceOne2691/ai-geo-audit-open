@@ -555,12 +555,19 @@ def test_a187_live_up_steps_pass_the_plan_cases(
 ) -> None:
     """Случаи плана: короткий SHA без дайджестов; HEAD не на SHA; правка в дереве — лишний файл;
     origin — адрес ssh того же владельца; метки SHA нет в реестре — с SHA копии. Правку и origin
-    шаг возвращает."""
+    шаг возвращает; правила хоста ради последнего случая ставит и снимает (A538)."""
     live = load()
     monkeypatch.setattr(live, "SERVICE", tmp_path)
     sha = "a" * 40
     origin = fake_git(live, monkeypatch, sha)
     calls: list[tuple[tuple[str, ...], tuple[str, ...], str, bool]] = []
+    walls: list[tuple[int, tuple[str, ...]]] = []
+
+    def deploy(*args: str) -> subprocess.CompletedProcess[str]:
+        walls.append((len(calls), args))
+        return subprocess.CompletedProcess(["deploy.py", *args], 0, "", "")
+
+    monkeypatch.setattr(live, "deploy", deploy)
 
     def refused(said: tuple[str, ...], *args: str) -> None:
         calls.append((said, args, origin[0], (tmp_path / "live-stray.txt").exists()))
@@ -568,6 +575,7 @@ def test_a187_live_up_steps_pass_the_plan_cases(
     monkeypatch.setattr(live, "refused", refused)
     for _title, step in live.UP_STEPS:
         step()
+    assert walls == [(4, ("wall",)), (5, ("wall", "--off"))]
     no = "дайджест из итога публикации"
     ssh = "git@github.com:Example-Owner/ai-geo-audit.git"
     digests = "".join(f"; нет --{role}-digest — {no}" for role in tool.ROLES.values())

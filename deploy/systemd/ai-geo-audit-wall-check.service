@@ -1,0 +1,7 @@
+# Сверка правил хоста: только читает; стены нет — тревога в Telegram и код 1.
+[Unit]
+Description=AI GEO Audit: check of the host rules for the worker network
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /srv/ai-geo-audit/deploy/deploy.py wall-check

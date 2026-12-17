@@ -42,6 +42,7 @@ from deploy_fakes import (
     server_values,
     tool,
     tree_roles,
+    wall_up,
     write_env,
 )
 from test_deploy_check import check, refused, short
@@ -107,6 +108,7 @@ def browser_ctx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
         made.runner.images[f"{PATH}-{role}:{rec.SHA}"] = (0, pinned)
     write_env(made, server_values(BROWSER_IMAGE=""))
     tree_roles(made)
+    wall_up(made)
     monkeypatch.setattr(tool.browser_up, "APPARMOR_SHA256", hashlib.sha256(APPARMOR).hexdigest())
     made.runner.files[tool.browser_up.APPARMOR_IN_IMAGE] = APPARMOR
     return made
@@ -447,7 +449,8 @@ def test_a1440_up_installs_and_enables_the_reset_unit(
         path = made.paths.units / name
         assert path.read_text(encoding="utf-8") == text
         assert stat.S_IMODE(path.stat().st_mode) == 0o644
-    assert [argv for argv, _env in made.runner.calls if argv[0] == "systemctl"] == SYSTEMCTL
+    asked = [argv for argv, _env in made.runner.calls if argv[0] == "systemctl"]
+    assert [argv for argv in asked if "ai-geo-audit-wall" not in argv[-1]] == SYSTEMCTL
     found = rows(log)
     at = next(i for i, row in enumerate(found) if row.startswith(f"{SERVICE}: поднят"))
     assert found[at + 1] == UNIT_LINE

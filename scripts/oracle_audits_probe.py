@@ -2,8 +2,10 @@
 
 Оракул подаёт файл на вход `python -` в контейнере api: файл самодостаточен, из `scripts/` ничего
 не импортирует (L87). Засев — ролью сервиса: пустая редакция справочника, пара страны и языка,
-учётка; аудит заводит `create_audit` продукта. Пропуск выпускается здесь же и наружу не выходит:
-запросы идут отсюда по сети `front` в web, на выходе — одна строка JSON с кодами и номерами.
+учётка; аудит заводит `create_audit` продукта. Срок продолжения у него — завтра: сторож (Ч3.4) не
+позовёт за ним воркер, и аудит стоит «в очереди» до конца прогона. Пропуск выпускается здесь же и
+наружу не выходит: запросы идут отсюда по сети `front` в web, на выходе — одна строка JSON с кодами
+и номерами.
 
 Создания аудита по HTTP ещё нет, поэтому аудит и учётку заводят функции сервиса. Замена — в Ч3.9в1:
 запрос создания вместо засева и `POST /api/auth/login` вместо выпуска пропуска.
@@ -16,7 +18,7 @@ import json
 import sys
 import urllib.error
 import urllib.request
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ai_geo_audit.access.accounts import add_account
@@ -24,11 +26,12 @@ from ai_geo_audit.access.journal import CONSOLE
 from ai_geo_audit.access.models import Role
 from ai_geo_audit.access.passes import issue_pass
 from ai_geo_audit.audits.create import create_audit
+from ai_geo_audit.audits.models import Audit
 from ai_geo_audit.reference.models import ReferenceRevision, RevisionSource, RevisionStatus
 from ai_geo_audit.sets.models import CheckSet, CheckSetVersion, SetKind, VersionStatus
 from ai_geo_audit.settings import values
 from ai_geo_audit.storage.engine import build_engine
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 #: web в сети `front`: имя сервиса compose и порт nginx в контейнере.
@@ -65,6 +68,9 @@ async def seed(session: AsyncSession) -> tuple[int, str]:
     version = (await session.execute(builtin)).scalar_one()
     await session.commit()
     created = await create_audit(session, AUDIT, set_version_id=version)
+    waits = update(Audit).where(Audit.id == created.number)
+    await session.execute(waits.values(resume_at=now + timedelta(days=1)))
+    await session.commit()
     return created.number, token
 
 

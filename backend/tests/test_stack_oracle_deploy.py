@@ -283,5 +283,6 @@ def test_a186_a189_step_on_the_live_stack_after_web_and_before_hardening() -> No
     assert oracle.STEPS[at - 1] == web.WEB_STACK_STEPS[-1]
     assert oracle.STEPS[at + 1][2].__name__ == "step_live_check"
     assert oracle.STEPS[at + 2][2].__name__ == "step_live_up_on_core"
-    assert oracle.STEPS[at + 2][0] == "A401 A188 A194 A190 A213"
+    proxy = " ".join(f"A{n}" for n in (*range(199, 209), 210))
+    assert oracle.STEPS[at + 2][0] == f"A401 A188 A194 A190 A213 {proxy}"
     assert oracle.STEPS[at + 3] == hard.HARDENING_STEPS[0]

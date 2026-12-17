@@ -25,6 +25,7 @@ from ai_geo_audit import config
 from ai_geo_audit.access import attempts
 from ai_geo_audit.api import (
     access,
+    audit_actions,
     audit_create,
     audit_form,
     audits,
@@ -106,6 +107,7 @@ def create_app(
     app.include_router(auth.router)
     app.include_router(audits.router)
     app.include_router(audit_create.router)
+    app.include_router(audit_actions.router)
     app.include_router(audit_form.router)
     app.include_router(forecast.router)
     app.include_router(reference.router)

@@ -40,6 +40,7 @@ from test_audits_create import execute
 from test_checks_record import JOB_A, PAUSE, fetch
 from test_checks_stage import job_deadline
 
+from ai_geo_audit.audits import returns
 from ai_geo_audit.checks.stage import Ending
 from ai_geo_audit.reports import assemble, source, stage
 from ai_geo_audit.reports import xls as writer
@@ -473,16 +474,20 @@ async def test_a1021_failures_around_our_code_go_out_to_the_executor(
 async def test_a1019_a_check_without_a_result_stops_the_audit(
     committed: AsyncEngine, monkeypatch: pytest.MonkeyPatch, listed: bool
 ) -> None:
-    """A1019: у одной проверки набора нет итога — отказ выходит к исполнителю, аудит «остановлен
-    сбоем», строк и шагов нет; незаданный стоп-лист этого не заслоняет."""
+    """A1019: у одной проверки набора нет итога — отказ выходит к исполнителю; возвраты исчерпаны —
+    аудит «остановлен сбоем», строк и шагов нет; незаданный стоп-лист этого не заслоняет. Тревога
+    одна — об остановке аудита (Ч3.4), не о файле."""
     number = await at_file_stage(committed, skip=("23",))
     if not listed:
         use_stoplist(monkeypatch, "")
     with pytest.raises(SourceRefusedError, match="проверок без итога — 1 из 13"):
         await staged(committed, number)
+    await execute("UPDATE audits SET returns = $1", returns.LIMIT)
     monkeypatch.setattr(stages, "STAGES", (stages.FILE,))
     work = stages.Work(committed, number, JOB_A)
     assert await stages.execute(work, time.monotonic()) is Outcome.FAILED
     [audit] = await fetch("SELECT status, reason FROM audits")
     assert tuple(audit) == ("failed", "этап file: сбой SourceRefusedError")
-    assert (await files(), await file_steps(), outbox()) == ([], [], [])
+    heads = [lines[0] for lines in outbox()]
+    stopped = f"[ai-geo-audit · dev] СБОЙ: аудит № {number} остановлен"
+    assert (await files(), await file_steps(), heads) == ([], [], [stopped])

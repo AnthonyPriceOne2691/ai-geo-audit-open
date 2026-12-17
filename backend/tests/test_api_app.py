@@ -356,9 +356,10 @@ async def test_a37_session_returns_its_connection_idle(monkeypatch: pytest.Monke
 
 async def test_a37_shutdown_closes_the_process_engine(monkeypatch: pytest.MonkeyPatch) -> None:
     """A37: область `lifespan` прямо в приложение: `startup`, `GET` закрытой пробы чтения с
-    тестовым пропуском, `shutdown` (проба 1): оба `complete`; до `shutdown` одно соединение
-    `ai-geo-audit:api`, не позже 2 с после — ни одного. Без `dispose_engine()` в lifespan
-    соединение пула остаётся `idle` и через 2 с — тест красный."""
+    тестовым пропуском, `shutdown` (проба 1): оба `complete`; до `shutdown` соединения
+    `ai-geo-audit:api` есть, и все — `idle`: их одно или два — запрос и проход сторожа (Ч3.4) берут
+    пул независимо; не позже 2 с после — ни одного. Без `dispose_engine()` в lifespan соединение
+    пула остаётся `idle` и через 2 с — тест красный."""
     probes.use_database(monkeypatch, dbtools.own_url())
     app = probes.build()
     incoming: asyncio.Queue[dict[str, str]] = asyncio.Queue()
@@ -379,12 +380,12 @@ async def test_a37_shutdown_closes_the_process_engine(monkeypatch: pytest.Monkey
     await asyncio.wait_for(started.wait(), 5)
     async with probes.client(app) as http:
         read = await http.get(probes.DB_READ, headers={"X-Access-Token": probes.PASS})
-    before = await api_connections(lambda found: found == ["idle"])
+    before = await api_connections(lambda found: set(found) == {"idle"})
     await incoming.put({"type": "lifespan.shutdown"})
     await asyncio.wait_for(running, 5)
     after = await api_connections(lambda found: found == [])
     assert sent == ["lifespan.startup.complete", "lifespan.shutdown.complete"]
-    assert (read.status_code, before, after) == (200, ["idle"], [])
+    assert (read.status_code, set(before), after) == (200, {"idle"}, [])
 
 
 def login_connections(name: str, done: Callable[[int], bool]) -> int:
@@ -402,19 +403,20 @@ def login_connections(name: str, done: Callable[[int], bool]) -> int:
 async def test_shutdown_closes_the_login_redis_client(
     monkeypatch: pytest.MonkeyPatch, redis_url: str
 ) -> None:
-    """Ч1.9б, критерий 9, без номера: клиента Redis входа заводит запуск приложения, закрывает
-    остановка. Адрес Redis теста — с именем клиента; после запуска `PING` клиента приложения — на
-    настоящем Redis одно соединение с этим именем, не позже 2 с после остановки — ни одного. Без
-    `aclose()` в lifespan соединение живёт до конца процесса — тест красный."""
+    """Ч1.9б, критерий 9, без номера: клиентов Redis — входа и сторожа (Ч3.4) — заводит запуск
+    приложения, закрывает остановка. Адрес Redis теста — с именем клиента; после запуска `PING`
+    клиента входа и первого прохода сторожа — на настоящем Redis два соединения с этим именем, не
+    позже 2 с после остановки — ни одного. Без закрытия любого из двух соединение живёт до конца
+    процесса — тест красный."""
     name = f"ai-geo-audit-login-test-{redistools.session_db()}"
     named = urlunsplit(urlsplit(redis_url)._replace(query=f"client_name={name}"))
     probes.use_database(monkeypatch, dbtools.own_url(), redis=named)
     app = probes.build()
     async with app.router.lifespan_context(app):
         pong = await app.state.login_redis.ping()
-        before = login_connections(name, lambda count: count == 1)
+        before = login_connections(name, lambda count: count == 2)
     after = login_connections(name, lambda count: count == 0)
-    assert (pong, before, after) == (True, 1, 0)
+    assert (pong, before, after) == (True, 2, 0)
 
 
 PASS = {"X-Access-Token": probes.PASS}

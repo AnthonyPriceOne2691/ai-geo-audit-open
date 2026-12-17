@@ -6,11 +6,13 @@
 `(page − 1) × limit` — в тех же границах; статус фильтра — только из вида. Повтор одиночного
 параметра — последнее значение, как у FastAPI. Наружу у 422 — только `loc` и `type` (обработчик
 договора). `ready_at` — у идущих и ждущих, `duration.forecast` — у всех (Ч3.7). Поля элемента до
-своих сдач: `after_hang` — `false` (Ч3.4), `actions` — только `repeat` (Ч3.9г); у очереди
-`actions` пуст, `user_pause` — `true` (Ч3.5). Карточка — поля элемента и свои: набор с версией,
-параметры ввода как в базе, время взятия и причина словами; `launched_by` — `null` до Ч3.9в2.
-Номер в адресе — та же схема на уровне модуля: от 1 до 2^63−1, иначе 422; номера нет — 404
-`not-found`.
+своих сдач: `actions` — только `repeat` (Ч3.9г); у очереди `actions` пуст, `user_pause` — `true`
+(Ч3.5). `after_hang` — аудит вернулся после зависания и ещё не закончен, `waits_for` — чьего конца
+он ждёт на своём сайте (Ч3.4). `queue.limit` — сколько аудитов пойдёт разом на деле: меньшее из N и
+числа живых копий по последнему проходу сторожа; копий нет — `null`, сторож не знает — N. Карточка —
+поля элемента и свои: набор с версией, параметры ввода как в базе, время взятия и причина словами;
+`launched_by` — `null` до Ч3.9в2. Номер в адресе — та же схема на уровне модуля: от 1 до 2^63−1,
+иначе 422; номера нет — 404 `not-found`.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Annotated, Final, Literal, Self
 
-from fastapi import APIRouter, Path, Query, Security
+from fastapi import APIRouter, Depends, Path, Query, Request, Security
 from pydantic import BaseModel, Field, PlainSerializer, model_validator
 from pydantic_core import PydanticCustomError
 
@@ -31,6 +33,7 @@ from ai_geo_audit.audits.models import AuditMode, AuditStatus, LogsAiBots
 from ai_geo_audit.audits.ordering import STATUSES, View
 from ai_geo_audit.audits.stage_names import TITLES
 from ai_geo_audit.storage.session import session_scope
+from ai_geo_audit.watch.loop import Watcher
 
 #: Наибольшее целое `bigint`: край номеров и смещения.
 BIGINT_MAX: Final = 2**63 - 1
@@ -90,7 +93,8 @@ class ListItem(BaseModel):
     created_at: Moment
     finished_at: Moment | None
     duration: Duration
-    after_hang: bool = False
+    after_hang: bool
+    waits_for: int | None
     pause_reason: Literal["person"] | None
     actions: list[Literal["repeat"]]
 
@@ -159,39 +163,57 @@ def _item(item: Item, view: View) -> ListItem:
         created_at=item.created_at,
         finished_at=item.finished_at,
         duration=Duration(fact=item.fact, forecast=item.forecast),
+        after_hang=item.after_hang,
+        waits_for=item.waits_for,
         pause_reason="person" if item.status is AuditStatus.PAUSED else None,
         actions=["repeat"] if item.repeat else [],
     )
 
 
-def _answer(found: Listing, query: ListQuery) -> AuditList:
+def living_copies(request: Request) -> int | None:
+    """Живых копий воркера по последнему проходу сторожа — из памяти процесса, Redis здесь не
+    спрашивают; `None` — сторож ещё не прошёл, сорван или не запущен."""
+    watcher: Watcher | None = request.app.state.watcher
+    return None if watcher is None else watcher.copies
+
+
+def _at_once(parallel: int | None, copies: int | None) -> int | None:
+    """Сколько аудитов пойдёт разом: меньшее из N и живых копий; копий нет — `None`."""
+    if parallel is None or copies is None:
+        return parallel
+    return min(parallel, copies) or None
+
+
+def _answer(found: Listing, query: ListQuery, copies: int | None) -> AuditList:
     return AuditList(
         items=[_item(item, query.view) for item in found.items],
         total=found.total,
         page=query.page,
         limit=query.limit,
         queue=Queue(
-            limit=found.queue.limit,
+            limit=_at_once(found.queue.limit, copies),
             counts=found.queue.counts,
             waiting_max_id=found.queue.waiting_max_id,
         ),
     )
 
 
-async def listed(query: ListQuery) -> AuditList:
+async def listed(query: ListQuery, copies: int | None) -> AuditList:
     """Тело маршрута списка без декоратора — его видят порчи."""
     request = ListRequest(
         query.view, query.page, query.limit, tuple(query.status), query.mode, query.set
     )
     async with session_scope() as session:
         found = await read_list(session, request)
-    return _answer(found, query)
+    return _answer(found, query, copies)
 
 
 @router.get("")
-async def list_audits(query: Annotated[ListQuery, Query()]) -> AuditList:
+async def list_audits(
+    query: Annotated[ListQuery, Query()], copies: Annotated[int | None, Depends(living_copies)]
+) -> AuditList:
     """Страница вида с очередью; `no-store` ставит прослойка входа."""
-    return await listed(query)
+    return await listed(query, copies)
 
 
 def _card(found: Card) -> AuditCard:

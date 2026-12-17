@@ -66,6 +66,7 @@ async def test_a962_the_card_is_the_item_with_its_own_fields(
             "finished_at": None,
             "duration": {"fact": None, "forecast": took},
             "after_hang": False,
+            "waits_for": None,
             "pause_reason": None,
             "actions": [],
             "set": {"id": 10, "name": NAME, "version": 1},

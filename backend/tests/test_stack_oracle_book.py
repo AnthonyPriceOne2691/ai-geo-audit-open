@@ -30,7 +30,7 @@ docker_mod = importlib.import_module("stack_oracle_docker")
 MIB = 2**20
 COPY = Path("/stack/copy")
 GOOD = {
-    "target": 12 * MIB, "size": 12 * MIB - 9000, "stored": 12 * MIB - 9000, "peak": 128 * MIB,
+    "target": 12 * MIB, "size": 12 * MIB - 9000, "stored": 12 * MIB - 9000, "peak": 131 * MIB,
     "limit": 256 * MIB, "cache": 3 * MIB, "reason": None,
 }  # fmt: skip
 
@@ -40,8 +40,9 @@ GOOD = {
     [
         ({}, ""),
         (
-            {"peak": 128 * MIB + 1},
-            "пик 128.0 МиБ выше половины предела копии 256 МиБ: книга 12.0 МиБ",
+            {"peak": 131 * MIB + 1},
+            "пик 128.0 МиБ без кэша файлов 3.0 МиБ выше половины предела копии 256 МиБ:"
+            " книга 12.0 МиБ",
         ),
         ({"peak": None}, "memory.peak не прочитан — судить не по чему"),
         ({"limit": None}, "предел памяти контейнера — None, а не 268435456"),
@@ -56,8 +57,8 @@ GOOD = {
     ids=["годен", "пик", "нет пика", "нет предела", "другой предел", "мала", "запись", "вердикт"],
 )
 def test_a1012_book_answer_is_judged(change: dict[str, object], problem: str) -> None:
-    """A1012: пик — не выше половины предела копии; без пика, предела, полной книги, записи или
-    вердикта «годен» — красное своими словами, а не пропуск."""
+    """A1012: пик без кэша файлов — не выше половины предела копии; без пика, предела, полной книги,
+    записи или вердикта «годен» — красное своими словами, а не пропуск."""
     assert step.book_problems(GOOD | change, 256 * MIB) == ([problem] if problem else [])
 
 
@@ -98,7 +99,7 @@ def test_a1012_fresh_container_has_the_limit_of_a_worker_copy(
     assert env["BOOK_MEM_LIMIT"] == str(256 * MIB)
     assert run.docker.containers == ["стек-book"]
     assert "секрет" not in " ".join(command)
-    assert said == "книга 12.0 МиБ: пик 128.0 МиБ, допустимо 128 МиБ; кэш файлов 3.0 МиБ"
+    assert said == "книга 12.0 МиБ: пик 128.0 МиБ без кэша файлов 3.0 МиБ, допустимо 128 МиБ"
 
 
 @pytest.mark.parametrize("raw", ["256m", "256MB", "262144k", "268435456", 256 * MIB, "268435456b"])
@@ -108,8 +109,8 @@ def test_a1012_limit_is_read_in_every_form_of_compose(raw: object) -> None:
 
 
 def test_a1012_red_book_step_names_the_problem(monkeypatch: pytest.MonkeyPatch) -> None:
-    run = _run(monkeypatch, json.dumps(GOOD | {"peak": 130 * MIB}))
-    with pytest.raises(compose_mod.StepError, match=r"^пик 130\.0 МиБ выше половины предела"):
+    run = _run(monkeypatch, json.dumps(GOOD | {"peak": 133 * MIB}))
+    with pytest.raises(compose_mod.StepError, match=r"^пик 130\.0 МиБ без кэша файлов 3\.0 МиБ "):
         step.step_book(run)
 
 

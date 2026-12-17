@@ -2,8 +2,12 @@
 
 Свежий разовый контейнер сервиса `book` (`scripts/oracle_book/compose.yaml`) — worker с пределом
 памяти его копии из боевого наложения: сборка, проверка собранного и запись тела в базу одним
-процессом. Пик — `memory.peak` cgroup контейнера; красное — выше половины предела. Нет пика, предела
-или книги у предела — тоже красное своими словами: судить не по чему.
+процессом. Пик — `memory.peak` cgroup контейнера без кэша файлов; красное — выше половины предела.
+Нет пика, предела или книги у предела — тоже красное своими словами: судить не по чему.
+
+Кэш файлов ядро отдаёт само, копию он не убивает, а в счёт идёт той группе, что первой прочла файл
+образа: у свежего контейнера он то ноль, то весь вес библиотек, и пик скакал со 100–108 до 134–136
+МиБ (прогоны 49799970727 и 49837740519, 2026-12-16).
 
 Шаг стоит за шагами worker, до поиска секретов: `stack_oracle.py` берёт их одним списком.
 """
@@ -31,6 +35,11 @@ def mib(size: int) -> str:
     return f"{size / MIB:.1f} МиБ"
 
 
+def own_peak(found: dict[str, Any]) -> str:
+    """Пик без кэша файлов и сам кэш — словами."""
+    return f"{mib(found['peak'] - found['cache'])} без кэша файлов {mib(found['cache'])}"
+
+
 def book_problems(found: dict[str, Any], limit: int) -> list[str]:
     """A1012: ответ замера против предела памяти копии `limit`, байт."""
     size, target, peak = found["size"], found["target"], found["peak"]
@@ -42,9 +51,9 @@ def book_problems(found: dict[str, Any], limit: int) -> list[str]:
     lost = found["stored"] != size
     problems += [f"в базу дошло {found['stored']} байт, а не {size}"] * lost
     problems += [f"книга не годна: {found['reason']}"] * (found["reason"] is not None)
-    if peak is not None and peak * 2 > limit:
+    if peak is not None and (peak - found["cache"]) * 2 > limit:
         half = f"выше половины предела копии {limit // MIB} МиБ"
-        problems.append(f"пик {mib(peak)} {half}: книга {mib(size)}")
+        problems.append(f"пик {own_peak(found)} {half}: книга {mib(size)}")
     return problems
 
 
@@ -80,10 +89,7 @@ def step_book(run: Run) -> str:
     found = json.loads(said[-1])
     if problems := book_problems(found, limit):
         raise StepError("; ".join(problems))
-    return (
-        f"книга {mib(found['size'])}: пик {mib(found['peak'])}, допустимо {limit // 2 // MIB} МиБ; "
-        f"кэш файлов {mib(found['cache'])}"
-    )
+    return f"книга {mib(found['size'])}: пик {own_peak(found)}, допустимо {limit // 2 // MIB} МиБ"
 
 
 #: После шагов worker: копии уже подняты и здоровы, журналы судит поиск секретов следом.

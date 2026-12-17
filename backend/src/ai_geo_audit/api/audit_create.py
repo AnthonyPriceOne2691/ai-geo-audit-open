@@ -24,20 +24,25 @@ from fastapi.exceptions import RequestValidationError
 from pydantic import Field
 from redis import Redis
 
+from ai_geo_audit.access.rights import Actor
 from ai_geo_audit.api.access import Visitor, working_user
 from ai_geo_audit.api.audits import BIGINT_MAX, AuditCard, opened
 from ai_geo_audit.api.changes import fresh_session
 from ai_geo_audit.api.contract import Refusal, RequestModel
-from ai_geo_audit.audits.create import AuditBusyError, Created
+from ai_geo_audit.audits.actions import can_cancel
+from ai_geo_audit.audits.create import AuditBusyError
 from ai_geo_audit.audits.launch import LaunchRefusedError, launch
 from ai_geo_audit.audits.models import WORDS
 from ai_geo_audit.audits.request_keys import KeyTakenError, Launch
+from ai_geo_audit.audits.status import Same
 from ai_geo_audit.queue.ring import after_commit
 
 KEY_HEADER: Final = "Idempotency-Key"
 #: Маршрут в строке ключа: тот же ключ у другого маршрута — другой запрос.
 ROUTE: Final = "POST /api/audits"
 SAME: Final = "Такой же аудит уже идёт — № {}, «{}», {}; дождитесь его конца"
+#: Хвост тому, кто вправе отменить: Руководителю и Админу.
+OR_CANCEL: Final = " или отмените его"
 
 router = APIRouter(prefix="/api/audits")
 Working = Annotated[Visitor, Security(working_user)]
@@ -81,21 +86,27 @@ async def created(body: CreateBody, key: UUID, visitor: Visitor, queue: Redis) -
             reasons: list[dict[str, object]] = [reason._asdict() for reason in refused.reasons]
             raise Refusal("audit-refused", detail=str(refused), reasons=reasons) from None
         except KeyTakenError:
-            error = {"loc": ("header", KEY_HEADER), "type": "key_reused"}
-            raise RequestValidationError([error]) from None
+            raise reused() from None
         except AuditBusyError:
             raise Refusal("busy") from None
     await asyncio.to_thread(after_commit, queue, done)
-    card = await opened(done.number)
+    card = await opened(done.number, visitor)
     if not (done.written or done.replay):
-        raise same(done, card.domain)
+        raise same(Same(done.number, done.status, card.domain), visitor.actor)
     return card
 
 
-def same(found: Created, domain: str) -> Refusal:
-    """Отказ «такой же»: статус — тот, что видело создание под замком."""
-    detail = SAME.format(found.number, WORDS[found.status], domain)
-    audit = {"id": found.number, "status": found.status, "domain": domain}
+def reused() -> RequestValidationError:
+    """422 `key_reused` у заголовка: ключ учётки уже сделал другую работу."""
+    return RequestValidationError([{"loc": ("header", KEY_HEADER), "type": "key_reused"}])
+
+
+def same(found: Same, actor: Actor) -> Refusal:
+    """Отказ «такой же» у создания и у повтора после сбоя: статус — тот, что видела работа под
+    замком; кто вправе отменить, узнаёт и об этом."""
+    detail = SAME.format(found.number, WORDS[found.status], found.domain)
+    detail += OR_CANCEL if can_cancel(actor) else ""
+    audit = {"id": found.number, "status": found.status, "domain": found.domain}
     return Refusal("same-audit", detail=detail, audit=audit)
 
 

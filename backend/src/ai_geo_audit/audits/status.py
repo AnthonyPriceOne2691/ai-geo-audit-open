@@ -74,13 +74,23 @@ BY_MAX: Final = 2**63 - 1
 _VALUES: Final = frozenset(AuditStatus)
 
 
+class Same(NamedTuple):
+    """Такой же аудит, что уже идёт: номер, статус из базы и домен в виде для показа."""
+
+    number: int
+    status: AuditStatus
+    domain: str
+
+
 class Changed(NamedTuple):
-    """Исход смены: номер аудита, его статус из базы, слова исхода, записан ли."""
+    """Исход смены: номер аудита, его статус из базы, слова исхода, записан ли; не записан из-за
+    такого же — он сам: маршрут строит из него свой ответ (Ч3.5б)."""
 
     number: int
     status: AuditStatus
     words: str
     written: bool
+    same: Same | None = None
 
 
 async def change_status(
@@ -97,9 +107,10 @@ async def change_status(
     source = audit.status
     _check_pair(source, target)
     if target in ACTIVE and source not in ACTIVE:
-        same = await _same(session, audit)
+        same = await same_running(session, audit)
         if same is not None:
-            return await _outcome(session, audit, same, written=False)
+            await session.refresh(audit, ["status"])
+            return not_returned(audit, same)
     setting = text("SELECT set_config('ai_geo_audit.author', :author, true)")
     await session.execute(setting, {"author": author})
     query = (
@@ -111,7 +122,7 @@ async def change_status(
     )
     written = (await session.execute(query)).first() is not None
     reset = tuple(RESETS.get((source, target), {}))
-    return await _outcome(session, audit, None, written=written, reset=reset)
+    return await _outcome(session, audit, written=written, reset=reset)
 
 
 def _target(to: object) -> AuditStatus:
@@ -140,9 +151,11 @@ def _check_pair(source: AuditStatus, target: AuditStatus) -> None:
     raise AuditRefusedError(NOT_ALLOWED.format(WORDS[source], WORDS[target], names))
 
 
-async def _same(session: AsyncSession, audit: Audit) -> str | None:
+async def same_running(session: AsyncSession, audit: Audit) -> Same | None:
     """Замок `AUDIT_START` без ожидания до конца транзакции вызывающего; занят — отказ. Такой же
-    незаконченный той же тройки, кроме самого аудита, — столбцами из базы: слова о нём."""
+    незаконченный той же тройки, кроме самого аудита, — столбцами из базы. Тот же суд у входа в
+    `ACTIVE` и у Ч3.5а: им она называет нарушение индекса «такого же», когда вставка обогнала
+    поиск без замка."""
     taken = text("SELECT pg_try_advisory_xact_lock(:key)")
     if not (await session.execute(taken, {"key": locks.AUDIT_START})).scalar_one():
         raise AuditRefusedError(BUSY)
@@ -157,19 +170,18 @@ async def _same(session: AsyncSession, audit: Audit) -> str | None:
     if found is None:
         return None
     number, status, domain = found
-    return NOT_RETURNED.format(audit.id, number, WORDS[status], display(domain))
+    return Same(number, status, display(domain))
 
 
-async def same_words(session: AsyncSession, audit: Audit) -> str | None:
-    """Слова «такой же уже идёт» для `audit` — тот же суд, что у входа в `ACTIVE`: им Ч3.5а
-    называет нарушение индекса «такого же», когда вставка обогнала поиск без замка."""
-    return await _same(session, audit)
+def not_returned(audit: Audit, same: Same) -> Changed:
+    """Исход «не возвращён: такой же уже идёт» — со статусом, который у аудита сейчас."""
+    words = NOT_RETURNED.format(audit.id, same.number, WORDS[same.status], same.domain)
+    return Changed(audit.id, audit.status, words, written=False, same=same)
 
 
 async def _outcome(
     session: AsyncSession,
     audit: Audit,
-    words: str | None,
     *,
     written: bool,
     reset: tuple[str, ...] = (),
@@ -177,7 +189,5 @@ async def _outcome(
     """Статус из базы — в объект, с ним — колонки, что сбросил UPDATE пары (`RESETS`):
     иначе объект держал бы прежние время захвата и причину. Исход — со статусом из базы."""
     await session.refresh(audit, ["status", *reset])
-    status = audit.status
-    if words is None:
-        words = (CHANGED if written else NOT_CHANGED).format(audit.id, WORDS[status])
-    return Changed(audit.id, status, words, written)
+    words = (CHANGED if written else NOT_CHANGED).format(audit.id, WORDS[audit.status])
+    return Changed(audit.id, audit.status, words, written)

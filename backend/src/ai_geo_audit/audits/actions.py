@@ -32,8 +32,16 @@ from ai_geo_audit.access.rights import DISABLED, Actor, Role
 from ai_geo_audit.audits.domain import AuditRefusedError
 from ai_geo_audit.audits.hold import NO_AUDIT
 from ai_geo_audit.audits.models import Audit, AuditStatus, PauseReason
-from ai_geo_audit.audits.status import BUSY, Changed, change_status, same_words
+from ai_geo_audit.audits.status import (
+    BUSY,
+    Changed,
+    Same,
+    change_status,
+    not_returned,
+    same_running,
+)
 from ai_geo_audit.settings import registry, values
+from ai_geo_audit.storage.models import constraint_of
 
 _S = AuditStatus
 #: Предел ожидания замка действия, с — на транзакцию; запас ответа воркера — вдвое больше.
@@ -79,12 +87,14 @@ class Refused(StrEnum):
 
 
 class ActionRefusedError(Exception):
-    """Отказ действия после проверок до базы: вид и слова для человека."""
+    """Отказ действия после проверок до базы: вид и слова для человека; у `same-audit` — ещё такой
+    же аудит, что идёт."""
 
-    def __init__(self, kind: Refused, words: str) -> None:
+    def __init__(self, kind: Refused, words: str, same: Same | None = None) -> None:
         super().__init__(words)
         self.kind = kind
         self.words = words
+        self.same = same
 
 
 class Seen(NamedTuple):
@@ -148,6 +158,15 @@ def allowed(actor: Actor, seen: Seen, user_pause: bool) -> tuple[Action, ...]:
     if seen.status == _S.PAUSED and not _by_user(seen):
         return ()
     return (_USER if user_pause else _USER_OFF).get(seen.status, ())
+
+
+async def switch_on(session: AsyncSession) -> bool:
+    """Выключатель «Пауза для Юзеров» из базы, без кэша (A1789). Негодное значение — «выкл.»: о нём
+    уже сказал строкой журнала `values.current`, а список и отказ говорят одно."""
+    try:
+        return (await values.current(session, USER_PAUSE)).value is True
+    except values.SettingInvalid:
+        return False
 
 
 def can_cancel(actor: Actor) -> bool:
@@ -243,7 +262,7 @@ async def _act(
     if audit is None:
         raise ActionRefusedError(Refused.NOT_FOUND, NO_AUDIT.format(number))
     # Выключатель судит только Юзера: негодное значение в базе не закроет отмену Руководителю.
-    switch = actor.role in MANAGERS or (await values.current(session, USER_PAUSE)).value is True
+    switch = actor.role in MANAGERS or await switch_on(session)
     seen = Seen(audit.status, audit.pause_reason, audit.paused_role)
     if action not in allowed(actor, seen, switch):
         raise _refusal(actor, action, switch)
@@ -287,30 +306,25 @@ async def _change(session: AsyncSession, audit: Audit, to: AuditStatus, by: int)
             raise
         raise ActionRefusedError(Refused.BUSY, BUSY) from None
     if not changed.written:
-        raise ActionRefusedError(Refused.SAME_AUDIT, changed.words)
+        raise ActionRefusedError(Refused.SAME_AUDIT, changed.words, changed.same)
     return changed
 
 
 async def _saved_change(session: AsyncSession, audit: Audit, to: AuditStatus, by: int) -> Changed:
     """`change_status` на точке сохранения. Вставку такого же, обогнавшую поиск, ловит индекс
     «такого же»: откат точки, строка — из базы (после отката точки карта сессии ей не верна),
-    слова — тем же судом `same_words`; такого же уже нет — `busy`, повторить."""
+    исход — тем же судом `same_running`; такого же уже нет — `busy`, повторить."""
     try:
         async with session.begin_nested():
             return await change_status(session, audit, to, by=by)
     except IntegrityError as failure:
-        if _constraint(failure) != SAME_TARGET:
+        if constraint_of(failure) != SAME_TARGET:
             raise
     await session.refresh(audit)
-    words = await same_words(session, audit)
-    if words is None:
+    same = await same_running(session, audit)
+    if same is None:
         raise AuditRefusedError(BUSY)
-    return Changed(audit.id, audit.status, words, written=False)
-
-
-def _constraint(error: IntegrityError) -> str | None:
-    """Имя нарушенного ограничения из ответа базы, не из текста ошибки."""
-    return getattr(getattr(error.orig, "__cause__", None), "constraint_name", None)
+    return not_returned(audit, same)
 
 
 async def _cancel_queue(

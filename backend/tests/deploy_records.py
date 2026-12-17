@@ -242,6 +242,7 @@ def volume_line(name: str, project: str = "") -> str:
 #: у worker — предел на копию, копий — `REPLICAS`.
 LIMITS: dict[str, str | None] = {
     "api": "512m",
+    "browser": "1g",
     "db": "1g",
     "migrate": "256m",
     "redis": "256m",
@@ -267,7 +268,8 @@ def compose_config(
     for name, copies in (REPLICAS if replicas is None else replicas).items():
         services[name]["deploy"] = {"replicas": copies}
     nets = {key: {"name": f"ai-geo-audit_{key}"} for key in ("data", "edge", "front", "out")}
-    volumes = {"db-data": {"name": "ai-geo-audit_db-data"}}
+    named = ("db-data", "render-socket", "render-state")
+    volumes = {key: {"name": f"ai-geo-audit_{key}"} for key in named}
     config = {"name": "ai-geo-audit", "networks": nets, "services": services, "volumes": volumes}
     return json.dumps(config, indent=2) + "\n"
 
@@ -293,21 +295,21 @@ DUBIOUS = (
 #: Правила `--prod` (6в-1, срез 2): вывод `python -m ai_geo_audit.ops.stack_rules --prod` — проба
 #: 2026-11-30 около 09:17Z на настоящем `compose config --no-interpolate` наших файлов (код 0), на
 #: его копии с двумя порчами (код 1) и на вводе не JSON (код 2); в CI тот же итог — шаг A89.
-#: Числа — после Ч3.2б (сервис worker и правило `db-connections`): прогон 2026-12-08 на настоящих
-#: файлах.
-RULES_OK = "итог: сервисов 6, правил 32, нарушений 0\n"
+#: Числа — после Ч4.7а (служба browser и три правила браузера); прогон на настоящих файлах — на
+#: verify Ч4.7а.
+RULES_OK = "итог: сервисов 7, правил 35, нарушений 0\n"
 RULES_BAD = (
     "image-digest: сервис web — образ из реестра — не «имя:тег линии@sha256:…» из списка\n"
     "read-only: сервис api — корень на запись, а сервиса нет в исключениях\n"
     "image-from-server: сервис web — образ — не ${WEB_IMAGE:?…} из файла сервера\n"
-    "итог: сервисов 6, правил 32, нарушений 3\n"
+    "итог: сервисов 7, правил 35, нарушений 3\n"
 )
 RULES_REFUSED = "отказ: ввод не JSON\n"
 #: Ответ правил `--prod` на файл, где у api сеть `out` (A536 (2)): настоящий вывод модуля правил на
 #: боевой модели стека с этой поломкой — его сверяет `test_deploy_egress.py`.
 RULES_OUT_AT_API = (
     "segments: сервис api — обычные сети: out; положено: нет\n"
-    "итог: сервисов 6, правил 32, нарушений 1\n"
+    "итог: сервисов 7, правил 35, нарушений 1\n"
 )
 #: Ответы реестра на `docker pull` — раннер, прогон CI закрытого репозитория (джоба stack,
 #: 2026-11-30), временный шаг среза 2: код и первая строка stderr, адрес под маской шага. Нет пакета
@@ -398,15 +400,17 @@ WORKER_TIMING: dict[str, object] = {
 def prod_config(db: str, redis: str) -> str:
     """Ответ `docker compose … --env-file /dev/null --profile '*' config --no-interpolate --format
     json` наших файлов — форма пробы 2026-11-30 (compose 5.7.1 на машине исполнителя): JSON с
-    отступом 2; у db и redis — образ по дайджесту из файла, у migrate, api, worker (Ч3.2б) и web —
-    `${…_IMAGE:?…}`; у db — тома, у тома данных — имя с именем проекта. Прочие ключи ответа шагу не
-    нужны и опущены (в настоящем — абсолютные пути машины)."""
+    отступом 2; у db и redis — образ по дайджесту из файла, у migrate, api, worker (Ч3.2б), web и
+    browser (Ч4.7а) — `${…_IMAGE:?…}`; у db — тома, у тома данных — имя с именем проекта. Прочие
+    ключи ответа шагу не нужны и опущены (в настоящем — абсолютные пути машины)."""
     own = {"backend": "${BACKEND_IMAGE:?образ бэкенда по дайджесту — пишет выкат}"}
     own["web"] = "${WEB_IMAGE:?образ фронта по дайджесту — пишет выкат}"
+    own["browser"] = "${BROWSER_IMAGE:?образ браузера по дайджесту — пишет выкат}"
     services = {"db": {"image": db, "volumes": DB_MOUNTS}, "redis": {"image": redis}}
     services |= {name: {"image": own["backend"]} for name in ("migrate", "api", "worker")}
     services["worker"] |= WORKER_TIMING
     services["web"] = {"image": own["web"]}
+    services["browser"] = {"image": own["browser"]}
     volumes = {"db-data": {"name": "ai-geo-audit_db-data"}}
     config = {"name": "ai-geo-audit", "services": services, "volumes": volumes}
     return json.dumps(config, indent=2) + "\n"

@@ -1,7 +1,8 @@
 """Чтение карточки аудита (Ч3.9б; Р7) одной короткой транзакцией REPEATABLE READ READ ONLY, как
 список (`SNAPSHOT`): строка аудита с набором, версией, местом, временем окончания и фактом
 (`timeline.attach`) и `repeat`; затем цели и сделанные по номеру — второй запрос; у идущего и
-ждущего затем N и снимок очереди для даты готовности (Ч3.7) — те же, что у списка. Нет аудита —
+ждущего затем N и снимок очереди для даты готовности (Ч3.7) — те же, что у списка; последним —
+выключатель «Пауза для Юзеров»: без него не сказать, что можно вошедшему (Ч3.5б). Нет аудита —
 `None` после первого запроса. Причина — словами (`reasons`). Из `listing.py` — `Item` и его сборка
 `item_of` (общая со списком), `SNAPSHOT` и `REPEATABLE`; `repeat` — то же условие, что у списка:
 активная версия набора аудита у «готов», «отменён» и «остановлен сбоем».
@@ -18,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from ai_geo_audit.audits import forecast, reasons, timeline
+from ai_geo_audit.audits.actions import switch_on
 from ai_geo_audit.audits.listing import REPEATABLE, SNAPSHOT, Item, item_of
 from ai_geo_audit.audits.models import Audit, AuditStep, LogsAiBots, StepStatus
 from ai_geo_audit.audits.ordering import places
@@ -57,6 +59,7 @@ class Card:
     logs_ai_bots: LogsAiBots | None
     started_at: datetime | None
     reason: str | None
+    user_pause: bool
 
 
 def _row(number: int) -> Select[Any]:
@@ -69,7 +72,7 @@ def _row(number: int) -> Select[Any]:
     query, finished_at, fact = timeline.attach(select(Audit.id).where(Audit.id == number))
     return (
         query.add_columns(*columns, Audit.created_at, finished_at, fact, repeat, *OWN)
-        .add_columns(Audit.forecast_seconds)
+        .add_columns(Audit.forecast_seconds, Audit.pause_reason, Audit.paused_role)
         .add_columns(place.c.place, CheckSet.id.label("set_id"), CheckSet.name.label("set_name"))
         .add_columns(own.number.label("version"), Audit.hung, waits_for().label("waits_for"))
         .join(own, own.id == Audit.check_set_version_id)
@@ -92,9 +95,10 @@ async def read_card(session: AsyncSession, number: int) -> Card | None:
         dates = {}
         if r.status in forecast.DATED:
             dates = await forecast.dates(session, await forecast.current_parallel(session))
+        user_pause = await switch_on(session)
     finally:
         await session.rollback()
     item = item_of(r, made, targets, dates)
     own = {column.key: getattr(r, column.key) for column in OWN}
     own["reason"] = reasons.in_words(r.status, r.reason)
-    return Card(item, r.set_id, r.set_name, r.version, **own)
+    return Card(item, r.set_id, r.set_name, r.version, **own, user_pause=user_pause)

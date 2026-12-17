@@ -490,14 +490,12 @@ async def test_an_unfit_switch_in_the_base_stops_only_a_user(
     committed: AsyncEngine, password_hash: str
 ) -> None:
     """Без номера примера (чтение риска): в базе мимо `put_setting` негодный выключатель —
-    Руководитель аудит отменяет, Юзеру — сбой настройки, а не умолчание, и ничего не записано."""
+    Руководитель аудит отменяет, Юзеру — отказ как при выключенном, и ничего не записано."""
     numbers = await world(password_hash, audit("a"), audit("b", minute=1))
     await fetch(UNFIT_SWITCH)
     acted = await do(committed, "m", numbers["a"], Action.CANCEL)
-    async with AsyncSession(committed, expire_on_commit=False) as session:
-        with pytest.raises(values.SettingInvalid):
-            await act(session, ACTORS["u"], numbers["b"], Action.PAUSE, at=AT)
-        await session.rollback()
+    no = await refused(committed, "u", numbers["b"], Action.PAUSE)
+    assert no == (Refused.PAUSE_OFF, PAUSE_OFF)
     assert (acted.status, (await state())["b"][1]) == (_S.CANCELLED, "queued")
     assert [e[1] for e in await entries()] == ["audit_cancelled"]
 

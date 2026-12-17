@@ -12,6 +12,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 
@@ -37,7 +39,8 @@ from ai_geo_audit.api import (
 from ai_geo_audit.api.middleware import EntryLayer
 from ai_geo_audit.config.startup_checks import check_startup
 from ai_geo_audit.logs.setup import setup_logging
-from ai_geo_audit.storage import dispose_engine
+from ai_geo_audit.storage import dispose_engine, get_engine
+from ai_geo_audit.watch.loop import Watcher
 
 #: Мягкая остановка: запросы в работе доживают до этого предела, затем процесс кончается.
 GRACEFUL_SHUTDOWN_SECONDS = 20
@@ -45,15 +48,23 @@ GRACEFUL_SHUTDOWN_SECONDS = 20
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Запуск заводит клиента Redis входа; остановка закрывает его, затем движок процесса (A37):
-    иначе соединения живут до конца процесса. Клиент не соединяется до первой команды."""
-    client = attempts.redis_client(config.storage.redis_url.get_secret_value())
-    app.state.login_redis = client
-    yield
+    """Запуск заводит клиента Redis входа и сторожа зависших аудитов (Ч3.4) — он живёт, пока живёт
+    процесс; клиент не соединяется до первой команды. Остановка — в обратном порядке: сторож,
+    клиент, движок процесса (A37): иначе соединения живут до конца процесса."""
+    url = config.storage.redis_url.get_secret_value()
+    app.state.login_redis = client = attempts.redis_client(url)
+    app.state.watcher = watcher = Watcher(get_engine, url)
+    watching = asyncio.create_task(watcher.run(), name="watch")
     try:
-        await client.aclose()
+        yield
     finally:
-        await dispose_engine()
+        watching.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await watching
+        try:
+            await client.aclose()
+        finally:
+            await dispose_engine()
 
 
 def create_app(
@@ -79,6 +90,8 @@ def create_app(
     )
     listed = dict(access.open_paths() if open_paths is None else open_paths)
     app.state.open_paths = listed
+    # Сторожа ставит запуск; до него живых копий не знает никто — предел в списке равен N.
+    app.state.watcher = None
     app.add_exception_handler(HTTPException, contract.on_http_exception)
     app.add_exception_handler(RequestValidationError, contract.on_validation_error)
     app.include_router(health.router)

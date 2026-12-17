@@ -281,3 +281,54 @@ def test_a1749_without_n_only_the_running_have_a_date() -> None:
     assert fc().before_launch(READ, None, lines, URGENT, SPEC_PAGES) is None
     assert [fc().forecast_of(item) for item in lines] == [103, 144, 144, 103, 144]
     assert fc().seconds(URGENT, SPEC_PAGES) == 103
+
+
+#: Один сайт (Ч3.4, A1885): прогноз каждого — записанный, с; страницы на дату не влияют.
+def on_site(number: int, status: AuditStatus, site: str | None, stored: int, **extra: Any) -> Any:
+    """Строка снимка с сайтом и записанным прогнозом."""
+    return line(number, status, site=site, stored=stored, **extra)
+
+
+def test_a1885_the_second_of_a_site_starts_after_the_first() -> None:
+    """A1885: N = 2, № 1 сайта x в работе, осталось 100 с; ждут № 2 сайта x и № 3 сайта y, каждому
+    60 с: № 3 — через 60 с, № 2 — через 160 с."""
+    lines = [
+        on_site(1, RUNNING, "x", 100),
+        on_site(2, QUEUED, "x", 60),
+        on_site(3, QUEUED, "y", 60),
+    ]
+    assert fc().ready(READ, 2, lines) == {1: at("12:01:40"), 2: at("12:02:40"), 3: at("12:01:00")}
+
+
+def test_a1885_a_site_is_held_by_every_running_audit_even_over_n() -> None:
+    """A1885: N уменьшили до 2, идут трое: ждущий сайта x — после конца № 1, ждущий сайта y — в
+    первый свободный слот, хотя его сайт освободился раньше."""
+    lines = [
+        on_site(1, RUNNING, "x", 300),
+        on_site(2, RUNNING, "y", 100),
+        on_site(3, RUNNING, "z", 200),
+        on_site(4, QUEUED, "x", 60),
+        on_site(5, QUEUED, "y", 60),
+    ]
+    found = fc().ready(READ, 2, lines)
+    assert (found[4], found[5]) == (at("12:06:00"), at("12:04:20"))
+
+
+def test_a1885_a_late_running_audit_frees_its_site_at_the_read_moment() -> None:
+    """A1885: идущий опоздал — сайт свободен в момент чтения, как и слот."""
+    lines = [on_site(1, RUNNING, "x", 60, fact=90), on_site(2, QUEUED, "x", 60)]
+    assert fc().ready(READ, 1, lines)[2] == at("12:01:00")
+
+
+def test_a1885_audits_without_a_site_share_nothing() -> None:
+    """A1885: до запуска сайта в модели нет — такие друг друга не ждут."""
+    lines = [on_site(1, RUNNING, None, 100), on_site(2, QUEUED, None, 60)]
+    assert fc().ready(READ, 2, lines)[2] == at("12:01:00")
+
+
+async def test_a1885_the_snapshot_carries_the_site(committed: AsyncEngine) -> None:
+    """A1885: снимок читает домен аудита."""
+    await seed(*BASE, audit("a"))
+    async with AsyncSession(committed) as session:
+        snap = await fc().snapshot(session, 1)
+    assert [found.site for found in snap.lines] == ["a.example.org"]

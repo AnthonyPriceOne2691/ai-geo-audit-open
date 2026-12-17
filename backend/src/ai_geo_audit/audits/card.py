@@ -21,6 +21,7 @@ from ai_geo_audit.audits import forecast, reasons, timeline
 from ai_geo_audit.audits.listing import REPEATABLE, SNAPSHOT, Item, item_of
 from ai_geo_audit.audits.models import Audit, AuditStep, LogsAiBots, StepStatus
 from ai_geo_audit.audits.ordering import places
+from ai_geo_audit.audits.ready import waits_for
 from ai_geo_audit.sets.models import CheckSet, CheckSetVersion, VersionStatus
 
 #: Колонки аудита карточки сверх элемента списка — по именам договора.
@@ -70,7 +71,7 @@ def _row(number: int) -> Select[Any]:
         query.add_columns(*columns, Audit.created_at, finished_at, fact, repeat, *OWN)
         .add_columns(Audit.forecast_seconds)
         .add_columns(place.c.place, CheckSet.id.label("set_id"), CheckSet.name.label("set_name"))
-        .add_columns(own.number.label("version"))
+        .add_columns(own.number.label("version"), Audit.hung, waits_for().label("waits_for"))
         .join(own, own.id == Audit.check_set_version_id)
         .join(CheckSet, CheckSet.id == own.set_id)
         .outerjoin(place, place.c.id == Audit.id)

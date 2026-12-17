@@ -39,10 +39,21 @@ TRANSITIONS: Final[dict[AuditStatus, tuple[AuditStatus, ...]]] = {
 }
 #: Пары, чей условный UPDATE сбрасывает колонки (Ч3.3а, [П]5): повтор упавшего — без времени
 #: первого захвата и причины; этап и номер задачи остаются — повтор продолжает с места, но срочных
-#: не обгоняет. Выход из «на паузе» — без колонок паузы (Ч3.5а): они живут только у паузы.
-_UNPAUSED: Final[dict[str, None]] = {"pause_reason": None, "paused_by": None, "paused_role": None}
-RESETS: Final[dict[tuple[AuditStatus, AuditStatus], dict[str, None]]] = {
-    (_S.FAILED, _S.QUEUED): {"started_at": None, "reason": None},
+#: не обгоняет; счёт продолжений, пометка и срок продолжения (Ч3.4) — заново. Выход из «на паузе» —
+#: без колонок паузы (Ч3.5а): они живут только у паузы.
+_UNPAUSED: Final[dict[str, object]] = {
+    "pause_reason": None,
+    "paused_by": None,
+    "paused_role": None,
+}
+RESETS: Final[dict[tuple[AuditStatus, AuditStatus], dict[str, object]]] = {
+    (_S.FAILED, _S.QUEUED): {
+        "started_at": None,
+        "reason": None,
+        "returns": 0,
+        "hung": False,
+        "resume_at": None,
+    },
     (_S.PAUSED, _S.QUEUED): _UNPAUSED,
     (_S.PAUSED, _S.CANCELLED): _UNPAUSED,
 }

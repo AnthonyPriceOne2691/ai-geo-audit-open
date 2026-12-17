@@ -24,6 +24,7 @@ from deploy_fakes import (
     server_values,
     tool,
     tree_roles,
+    wall_up,
     write_env,
 )
 
@@ -84,6 +85,7 @@ def ctx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
         made.runner.images[tagged] = (0, rec.repo_digests(PINNED[role]))
     write_env(made, server_values())
     tree_roles(made)
+    wall_up(made)
     return made
 
 
@@ -114,6 +116,9 @@ READS = (
     ("docker", "network", "ls"),
     ("docker", "network", "inspect"),
     ("docker", "volume", "ls"),
+    ("iptables-save",),
+    ("systemctl", "is-enabled"),
+    ("systemctl", "is-active"),
 )
 
 

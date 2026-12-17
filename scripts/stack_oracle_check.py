@@ -23,8 +23,8 @@ from stack_oracle_compose import (
     SUBNETS,
     StepError,
     busy_on,
+    net_values,
     slot,
-    web_address,
     web_slot,
 )
 
@@ -98,8 +98,7 @@ def free_slot(run: Run, step: str = "check") -> tuple[int, str]:
 
 def check_with(port: int, subnet: str, url: str) -> tuple[int, str, dict[str, str]]:
     """Файл владельца с этими значениями, `put-secret`, `deploy.py check`: код, вывод, значения."""
-    values = OWNER | {"WEB_PORT": str(port), "FRONT_SUBNET": subnet}
-    values |= {"WEB_ADDRESS": web_address(subnet), "NEIGHBOR_HEALTH_URLS": url}
+    values = OWNER | net_values(port, subnet) | {"NEIGHBOR_HEALTH_URLS": url}
     must(sudo(HELPER, "owner", env=values), "файл владельца")
     must(sudo(DEPLOY, "put-secret", INCOMING), "put-secret")
     done = sudo(DEPLOY, "check")

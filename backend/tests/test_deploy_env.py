@@ -36,6 +36,7 @@ OWNER = [
     "WEB_PORT",
     "FRONT_SUBNET",
     "WEB_ADDRESS",
+    "WORKER_SUBNET",
     "NEIGHBOR_HEALTH_URLS",
     "ALERT_TELEGRAM_BOT_TOKEN",
     "ALERT_TELEGRAM_CHAT_ID",
@@ -235,7 +236,7 @@ def test_a182_dangling_link_in_place_of_the_server_file_is_refused_at_once(
 
 def test_a182_server_block_ends_at_the_first_line_outside_comments(ctx: Any) -> None:
     """A182, мелочь 1 третьей проверяющей: блок «сервер» кончается первой строкой не-комментарием —
-    `LATER_SETTING=1` и `# LATER_EXAMPLE=x` после него в файл сервера не идут: имён 21, не 22."""
+    `LATER_SETTING=1` и `# LATER_EXAMPLE=x` после него в файл сервера не идут: имён 22, не 23."""
     sample = ctx.paths.service / ".env.example"
     text = sample.read_text(encoding="utf-8")
     sample.write_text(text + "\nLATER_SETTING=1\n# LATER_EXAMPLE=x\n", encoding="utf-8")

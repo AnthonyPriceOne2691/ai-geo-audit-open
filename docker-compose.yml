@@ -303,11 +303,15 @@ services:
 
 # data — db, redis, migrate, api, worker; front — api и web: обе без выхода наружу (A86). Обычные
 # сети — по одной у тех, кому нужен выход: edge — у web, опубликованному порту нужна сеть с
-# выходом; out — у worker, обходу нужны чужие сайты, а адреса проверяет защита в его процессе. У
-# browser сети нет.
+# выходом; out — у worker, обходу нужны чужие сайты, а адреса проверяет защита в его процессе и
+# правила хоста (Ч4.1в, deploy/README.md): источник — подсеть out, только IPv4. У моста data адреса
+# машины нет: у worker там второй адрес, и мимо правил хоста он дошёл бы до служб машины. У browser
+# сети нет.
 networks:
   data:
     internal: true
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
   front:
     internal: true
     ipam:
@@ -315,6 +319,10 @@ networks:
         - subnet: ${FRONT_SUBNET:?задайте подсеть front — /28 вне пулов докера}
   edge:
   out:
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: ${WORKER_SUBNET:?задайте подсеть worker — /28 вне пулов докера}
 
 volumes:
   db-data:

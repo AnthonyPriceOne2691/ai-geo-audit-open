@@ -196,10 +196,11 @@ async def _work(
 async def replayed(session: AsyncSession, launch: Launch) -> Created | None:
     """Исход повтора — аудит, который этот запрос уже создал, с нынешним статусом; `None` — запрос
     новый. Ключ другого запроса — `KeyTakenError`."""
-    number = await request_keys.seen(session, launch)
-    if number is None:
+    done = await request_keys.seen(session, launch)
+    if done is None:
         return None
-    status = (await session.execute(select(Audit.status).where(Audit.id == number))).scalar_one()
+    query = select(Audit.id, Audit.status).where(Audit.id == done.audit_id)
+    number, status = (await session.execute(query)).one()
     return Created(number, status, REPLAY.format(number, WORDS[status]), False, replay=True)
 
 

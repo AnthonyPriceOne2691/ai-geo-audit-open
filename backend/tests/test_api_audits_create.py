@@ -280,13 +280,14 @@ async def test_a977_crawl_settings_follow_the_role_of_the_pass(site: Site) -> No
 
 async def test_a979_the_same_audit_is_named(site: Site) -> None:
     """A979: такой же идёт — 409 образцом договора: номер, статус и домен того, что идёт; статус —
-    нынешний; ключ отказа не занимает."""
+    нынешний; ключ отказа не занимает. A2034: слова об отмене — только тому, кто вправе отменить."""
     await site.post("u")
     assert authtools.refused(await site.post("m", K2), "same-audit") == []
     await execute("UPDATE audits SET status = 'paused'")
     paused = (await site.post("m", K2)).json()
     said = "Такой же аудит уже идёт — № 1, «на паузе», example.org; дождитесь его конца"
-    assert paused["detail"] == said
+    assert paused["detail"] == said + " или отмените его"
+    assert (await site.post("u", K2)).json()["detail"] == said
     assert paused["audit"] == {"id": 1, "status": "paused", "domain": "example.org"}
     assert len(await fetch(KEYS)) == 1
 

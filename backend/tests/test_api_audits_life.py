@@ -17,7 +17,7 @@ import watchtools
 from api_probes import PASS, build, client, use_database
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession
-from test_api_audits_list import CREATED, row
+from test_api_audits_list import CREATED, USER, row
 from test_audits_claim import parallel
 from test_audits_models import BASE, insert_committed
 from watchtools import World, put_copy
@@ -36,7 +36,7 @@ def app(world: World, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
     """Приложение на базе и Redis теста; сторож — его, проходы делает тест."""
     use_database(monkeypatch, dbtools.own_url(), redis=world.url)
     made = build()
-    made.dependency_overrides[access.working_user] = lambda: None
+    made.dependency_overrides[access.working_user] = lambda: USER
     made.state.watcher = world.watcher
     return made
 

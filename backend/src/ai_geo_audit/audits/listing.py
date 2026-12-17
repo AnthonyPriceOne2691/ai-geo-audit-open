@@ -7,7 +7,8 @@
 Страница — подзапрос с номером строки по ключам порядка (`ordering.keys`), `LIMIT` и `OFFSET` —
 по нему, и внешний запрос сортируется по тому же номеру: соединение с целями порядок не держит
 (проба 2). Цели и сделанные — группой по номерам страницы, без подзапроса на строку. Место — по
-всей очереди, фильтры его не сужают. Исход — датаклассы без объектов ORM.
+всей очереди, фильтры его не сужают. Кого ждёт ждущий (`ready.waits_for`, Ч3.4) — подзапросом на
+строку страницы. Исход — датаклассы без объектов ORM.
 """
 
 from __future__ import annotations
@@ -25,11 +26,14 @@ from ai_geo_audit.audits import forecast, timeline
 from ai_geo_audit.audits.models import Audit, AuditMode, AuditStatus, AuditStep, StepStatus
 from ai_geo_audit.audits.ordering import STATUSES, View, keys, places
 from ai_geo_audit.audits.progress import percent
+from ai_geo_audit.audits.ready import waits_for
 from ai_geo_audit.sets.models import CheckSetVersion, VersionStatus
 
 #: Статусы, у которых есть действие «повторить», если у набора есть активная версия.
 REPEATABLE: Final = (AuditStatus.DONE, AuditStatus.CANCELLED, AuditStatus.FAILED)
 WAITING: Final = (AuditStatus.QUEUED, AuditStatus.PAUSED)
+#: Законченным пометка «вернулся после зависания» не нужна (Ч3.4): они уже ничего не ждут.
+ENDED: Final = (AuditStatus.DONE, AuditStatus.CANCELLED)
 SNAPSHOT: Final = {"isolation_level": "REPEATABLE READ", "postgresql_readonly": True}
 
 
@@ -62,6 +66,8 @@ class Item:
     forecast: int
     ready_at: datetime | None
     repeat: bool
+    after_hang: bool
+    waits_for: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +132,7 @@ def _page(request: ListRequest) -> Select[Any]:
         select(*columns, Audit.stage, place.c.place, steps.c.targets, steps.c.done)
         .add_columns(Audit.page_limit, Audit.forecast_seconds)
         .add_columns(Audit.created_at, page.c.finished_at, page.c.fact, _repeat().label("repeat"))
+        .add_columns(Audit.hung, waits_for().label("waits_for"))
         .join(page, page.c.id == Audit.id)
         .outerjoin(place, place.c.id == Audit.id)
         .outerjoin(steps, steps.c.audit_id == Audit.id)
@@ -152,6 +159,8 @@ def item_of(r: Row[Any], made: int, targets: int, dates: Mapping[int, datetime |
         forecast=forecast.of_audit(r.mode, r.page_limit, r.forecast_seconds),
         ready_at=dates.get(r.id),
         repeat=bool(r.repeat),
+        after_hang=r.hung and r.status not in ENDED,
+        waits_for=r.waits_for,
     )
 
 

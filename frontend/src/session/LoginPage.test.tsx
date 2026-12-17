@@ -44,7 +44,8 @@ const TOO_MANY_PROXY = 'Слишком много запросов (ответ 4
 const NO_RESPONSE = 'Ответа нет: связь оборвалась или запрос не ушёл — проверьте сеть и повторите';
 const NOT_SERVICE =
   'Ответил не сервис: вместо данных пришло другое — проверьте, что адрес /api ведёт к сервису';
-const ENDED = 'Сеанс закончился — войдите снова';
+// Причина «ended» — словами спеки Ч1.10б (A1601, A1605): «Вход», а не «Сеанс», как у примеров Ч1.10а.
+const ENDED = 'Вход закончился — войдите снова';
 
 const field = (label: 'Почта' | 'Пароль'): HTMLInputElement => screen.getByLabelText(label);
 const submit = (): HTMLButtonElement => screen.getByRole('button', { name: 'Войти' });

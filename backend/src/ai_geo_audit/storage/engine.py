@@ -20,6 +20,9 @@ from ai_geo_audit import config
 
 #: Запас пула задачи сверх постоянных соединений.
 TASK_MAX_OVERFLOW = 1
+#: Простой внутри транзакции у соединений задачи, с (Ч3.4): дольше — база рвёт соединение. Иначе
+#: задача, застрявшая с замком строки аудита, не отдала бы его до потолка — а это сутки.
+TASK_IDLE_IN_TRANSACTION_SECONDS = 300
 
 _process: dict[str, tuple[AsyncEngine, asyncio.AbstractEventLoop]] = {}
 
@@ -35,12 +38,14 @@ def build_engine(
     pool_size: int = 0,
     max_overflow: int = 0,
     storage: config.StorageSettings | None = None,
+    idle_in_transaction_seconds: int | None = None,
 ) -> AsyncEngine:
     """Движок сервиса: имя `<сервис>:<name>` в `pg_stat_activity`, пояс UTC, проверка соединения
     перед выдачей. Параметры запроса в ошибках и журнале не печатаются, значения строки из DETAIL
     ошибок Postgres вырезаются, у ошибок класса данных — и значения в самом сообщении (A26).
     `DB_ECHO_SQL` пишет запросы через общий журнал. `pool_size=0` — без пула: соединение на каждую
-    сессию.
+    сессию. `idle_in_transaction_seconds` — предел простоя внутри транзакции, без него — умолчание
+    базы.
     """
     storage = storage or config.storage
     if storage.echo_sql:
@@ -51,6 +56,8 @@ def build_engine(
         else {"poolclass": NullPool}
     )
     settings = {"application_name": f"{config.app.service_name}:{name}", "timezone": "UTC"}
+    if idle_in_transaction_seconds is not None:
+        settings["idle_in_transaction_session_timeout"] = f"{idle_in_transaction_seconds}s"
     engine = create_async_engine(
         url or storage.database_url.get_secret_value(),
         hide_parameters=True,
@@ -127,7 +134,12 @@ async def dispose_engine() -> None:
 async def task_engine(name: str = "task") -> AsyncIterator[AsyncEngine]:
     """Движок задачи воркера: свой малый пул на время задачи, закрытие в конце, даже при сбое."""
     storage = config.storage
-    engine = build_engine(name, pool_size=storage.task_pool_size, max_overflow=TASK_MAX_OVERFLOW)
+    engine = build_engine(
+        name,
+        pool_size=storage.task_pool_size,
+        max_overflow=TASK_MAX_OVERFLOW,
+        idle_in_transaction_seconds=TASK_IDLE_IN_TRANSACTION_SECONDS,
+    )
     try:
         yield engine
     finally:

@@ -25,8 +25,9 @@ import pytest
 STATUS_WRITERS = frozenset(
     {("audits/status.py", "change_status"), ("audits/create.py", "insert_audit")}
 )
-#: Развёртки без статуса, с причиной: этап и причина задачи Ч3.3б.
-SPREADS = frozenset({("worker/stages.py", "_write")})
+#: Развёртки без статуса, с причиной: этап и причина задачи Ч3.3б; счёт возвратов, срок
+#: продолжения и причина возврата Ч3.4 — статус там меняет `change_status`.
+SPREADS = frozenset({("worker/stages.py", "_write"), ("audits/returns.py", "_put")})
 #: Таблица в тексте SQL: после `TABLE` и `ONLY` и без них, со схемой `public.` и без, в кавычках
 #: и без.
 TABLE = r'(?:\s+table)?(?:\s+only)?\s+(?:"?public"?\.)?"?{}"?(?!\w)'
@@ -177,6 +178,7 @@ LISTED = {
     "audits/status.py": "async def change_status():\n    update(Audit).values(status=1)\n",
     "audits/create.py": "async def insert_audit():\n    insert(Audit).values(**columns)\n",
     "worker/stages.py": "async def _write():\n    update(Audit).values(**given)\n",
+    "audits/returns.py": "async def _put():\n    update(Audit).values(**columns)\n",
 }
 
 
@@ -241,6 +243,7 @@ def test_a966_a_list_row_without_a_write_is_extra(tmp_path: Path) -> None:
     (tmp_path / "audits" / "status.py").write_text("async def change_status():\n    pass\n")
     assert problems(tmp_path) == [
         "лишняя: audits/create.py insert_audit",
+        "лишняя: audits/returns.py _put",
         "лишняя: audits/status.py change_status",
         "лишняя: worker/stages.py _write",
     ]

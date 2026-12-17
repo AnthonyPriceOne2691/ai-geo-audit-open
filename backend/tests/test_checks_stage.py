@@ -360,7 +360,8 @@ async def test_a762_each_audit_keeps_the_threshold_of_its_revision(
     committed: AsyncEngine,
 ) -> None:
     """A762: аудиты № 1 и № 2 A741 — № 1 при редакции 1, № 2 при редакции 2 с правкой порога
-    `92`; этап у обоих — у выводов страниц `92` пороги своих редакций."""
+    `92`; этап у обоих — у выводов страниц `92` пороги своих редакций. Сайт у них
+    один: второй берут, когда первый кончен (Ч3.4)."""
     built_in = await ready(committed)
     await run(committed, built_in)
     second = [{"name": "max_seconds", "value": SECOND, "unit": "s"}]
@@ -376,6 +377,7 @@ async def test_a762_each_audit_keeps_the_threshold_of_its_revision(
         assert number is not None
         ending = await run_checks(Work(committed, number, job_id), rules=rules, facts=slow)
         assert ending is Ending.DONE
+        await execute("UPDATE audits SET status = 'done' WHERE id = $1", number)
     found = await fetch(
         "SELECT r.audit_id, min(p.threshold) AS low, max(p.threshold) AS high"
         " FROM check_results r JOIN check_result_pages p ON p.result_id = r.id"

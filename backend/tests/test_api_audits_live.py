@@ -63,8 +63,9 @@ async def test_live_list_answers_with_only_the_keys_of_api(
     accounts: dict[str, User],  # noqa: F811 -- фикстура
     tmp_path: Path,
 ) -> None:
-    """Юзер с настоящим пропуском: 200, один аудит «в очереди» на первом месте, N — умолчание из
-    окружения; `no-store` ставит сам сервер. Без пропуска — 403 `signed-out`."""
+    """Юзер с настоящим пропуском: 200, один аудит «в очереди» на первом месте; предел очереди — N,
+    умолчание из окружения, а после первого прохода сторожа — `null`: живых копий воркера нет
+    (Ч3.4); `no-store` ставит сам сервер. Без пропуска — 403 `signed-out`."""
     sample = params_sample.ONE
     await insert_committed(*BASE, row(1, "queued"))
     async with (
@@ -76,7 +77,8 @@ async def test_live_list_answers_with_only_the_keys_of_api(
         out = await http.get("/api/audits")
     assert found.status_code == 200, found.text
     body = found.json()
-    assert (body["total"], body["queue"]["limit"]) == (1, sample.parallel_default)
+    assert body["total"] == 1
+    assert body["queue"]["limit"] in (None, sample.parallel_default)
     assert [(item["id"], item["place"]) for item in body["items"]] == [(1, 1)]
     assert headers_wrong(headers_of(found)) == []
     assert authtools.refused(out, "signed-out") == []

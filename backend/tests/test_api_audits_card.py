@@ -16,7 +16,7 @@ from api_probes import PASS, build, client, use_database
 from authtools import accounts, hashes  # noqa: F401 -- фикстуры по именам
 from passtools import signing  # noqa: F401 -- фикстура по имени: секрет `S`
 from sqlalchemy.ext.asyncio import AsyncEngine
-from test_api_audits_list import CREATED, freeze, row, started_at_read
+from test_api_audits_list import CREATED, USER, freeze, row, started_at_read
 from test_audits_models import BASE, insert_committed
 from test_sets_models import NAME
 
@@ -31,7 +31,7 @@ async def api(
 ) -> AsyncIterator[httpx.AsyncClient]:
     use_database(monkeypatch, dbtools.own_url())
     app = build()
-    app.dependency_overrides[access.working_user] = lambda: None
+    app.dependency_overrides[access.working_user] = lambda: USER
     async with client(app) as found:
         found.headers[access.TOKEN_HEADER] = PASS
         yield found
@@ -68,7 +68,7 @@ async def test_a962_the_card_is_the_item_with_its_own_fields(
             "after_hang": False,
             "waits_for": None,
             "pause_reason": None,
-            "actions": [],
+            "actions": ["pause"],
             "set": {"id": 10, "name": NAME, "version": 1},
             "page_limit": 300,
             "queries": ["q"],
@@ -89,8 +89,9 @@ async def test_a962_the_card_is_the_same_for_every_role(
     accounts: dict[str, User],  # noqa: F811 -- фикстура
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A962: с `pu`, `pm`, `pa` — 200 и одна и та же карточка при одном времени чтения; без пропуска
-    и с `pn` карточки нет."""
+    """A962: с `pu`, `pm`, `pa` — 200 и одна и та же карточка при одном времени чтения, кроме
+    `actions`: что кому можно, судит таблица действий (Ч3.5б, A2033); без пропуска и с `pn` карточки
+    нет."""
     freeze(monkeypatch)
     await insert_committed(*BASE, row(1, "queued"), journal=False)
     async with client(create_app()) as http:
@@ -103,7 +104,10 @@ async def test_a962_the_card_is_the_same_for_every_role(
     assert authtools.refused(out, "signed-out") == []
     assert authtools.refused(flagged, "change-password") == []
     assert [(r.status_code, r.json()["id"]) for r in roles] == [(200, 1)] * 3
-    assert roles[0].json() == roles[1].json() == roles[2].json()
+    bodies = [r.json() for r in roles]
+    may = [body.pop("actions") for body in bodies]
+    assert may == [["pause"], ["pause", "cancel"], ["pause", "cancel"]]
+    assert bodies[0] == bodies[1] == bodies[2]
 
 
 @pytest.mark.parametrize(

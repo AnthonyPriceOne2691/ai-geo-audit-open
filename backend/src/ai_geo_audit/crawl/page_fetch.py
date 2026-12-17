@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import enum
+import io
 import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -76,7 +77,8 @@ class PageFetch:
     `cause` — «сертификат»; `chain` — ответы по порядку; `seconds` — всего, `final_seconds` —
     последнего запроса от его начала до конца тела; `body_bytes` — байт распакованного тела;
     `truncated` — отметка потолка Ч4.1а; `copy` — тело в gzip без отметки времени; `retry` —
-    «повтор поможет»: сбой сети и сроки."""
+    «повтор поможет»: сбой сети и сроки; `late` — запрос кончился сроком: по нему обход замедляется
+    (Ч4.5), а отказ соединения — не ответ сайта."""
 
     url: str
     path: str | None
@@ -94,6 +96,7 @@ class PageFetch:
     truncated: bool = False
     copy: bytes | None = None
     retry: bool = False
+    late: bool = False
 
 
 def page_client() -> httpx.AsyncClient:
@@ -125,6 +128,7 @@ async def fetch_page(
             raise
         shown = f"{seconds:g}".replace(".", ",")
         walk.fail(f"адрес дольше {shown} с с перенаправлениями — оборван", retry=True)
+        walk.late = True
     return walk.value()
 
 
@@ -168,6 +172,7 @@ class _Walk:
         self.reason = ""
         self.cause: str | None = None
         self.retry = False
+        self.late = False
         self.body_bytes = 0
         self.truncated = False
         self.copy: bytes | None = None
@@ -181,6 +186,7 @@ class _Walk:
                 self.fail(BAD_CERTIFICATE, cause=CERTIFICATE)
             else:
                 self.fail(str(error) or type(error).__name__, retry=True)
+                self.late = isinstance(error, httpx.TimeoutException)
         except httpx.RequestError as error:
             self.fail(str(error) or type(error).__name__)
         except httpx.InvalidURL:
@@ -262,14 +268,14 @@ class _Walk:
     async def _read(self, response: httpx.Response) -> None:
         """Тело под потолком Ч4.1а — счётом байт и копией gzip по ходу чтения."""
         packer = zlib.compressobj(COPY_LEVEL, zlib.DEFLATED, zlib.MAX_WBITS | 16)
-        parts: list[bytes] = []
+        copy = io.BytesIO()
         size = 0
         async for chunk in response.aiter_raw():
             size += len(chunk)
-            parts.append(packer.compress(chunk))
-        parts.append(packer.flush())
+            copy.write(packer.compress(chunk))
+        copy.write(packer.flush())
         self.outcome = Outcome.READ
-        self.body_bytes, self.copy = size, b"".join(parts)
+        self.body_bytes, self.copy = size, copy.getvalue()
         self.truncated = "guard_truncated" in response.extensions
 
     def _path(self, url: str) -> str | None:
@@ -303,4 +309,5 @@ class _Walk:
             truncated=self.truncated,
             copy=self.copy,
             retry=self.retry,
+            late=self.late,
         )

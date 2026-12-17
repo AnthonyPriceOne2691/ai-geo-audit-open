@@ -188,6 +188,17 @@ def strip_www(labels: list[str]) -> tuple[list[str], bool]:
     return stripped, stripped is not labels
 
 
+def page_host(url: str) -> str | None:
+    """Хост адреса каноном меток, `www` на месте; адреса разборщик не берёт или хост длиннее
+    имени домена (253) — `None` (Ч4.5: куда ведёт главная)."""
+    try:
+        _parts, host, _port = parse(url, bare=False)
+        name = ".".join(canon_labels(strip_dot(host)[0]))
+    except RefusedError:
+        return None
+    return name if len(name) <= 253 else None
+
+
 def page_path(raw: object, canon: str | None) -> str | PageRefusal:
     """Путь с запросом страницы домена `canon` или причина отказа; хост — тем же нормализатором,
     что домен; процентная форма сведена; длина — на каноне, а адрес длиннее `ADDRESS_LIMIT` отказан

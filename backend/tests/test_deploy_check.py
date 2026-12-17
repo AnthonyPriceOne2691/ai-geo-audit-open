@@ -17,8 +17,15 @@ from urllib.parse import quote
 import deploy_records as rec
 import params_sample
 import pytest
-import yaml
-from deploy_fakes import GIB, ROOT, copies_tool, make_ctx, server_values, tool, write_env
+from deploy_fakes import (
+    GIB,
+    compose_file,
+    copies_tool,
+    make_ctx,
+    server_values,
+    tool,
+    write_env,
+)
 
 #: Строка вывода: время UTC с Z, тема — до первого двоеточия, текст.
 LINE_RE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ ([^:]+): (.*)")
@@ -26,6 +33,7 @@ DIGEST = "sha256:" + "ab" * 32
 GOOD_IMAGES = {
     "BACKEND_IMAGE": f"ai-geo-audit-backend@{DIGEST}",
     "WEB_IMAGE": f"registry.example.test:5000/ai-geo-audit/web@{DIGEST}",
+    "BROWSER_IMAGE": f"ai-geo-audit-browser@{DIGEST}",
 }
 NOT_DIGEST = "не <путь>@sha256:<64 знака>"
 PAIRS = "пары «пароль — адрес»"
@@ -33,6 +41,7 @@ FIRST_DEPLOY = ["образов ещё нет — первый выкат"]
 #: Наш стек поднят: пределы наложения у запущенных сервисов (worker — одной копией); миграции —
 #: разовые, остановлены.
 UP = {"api": 512 << 20, "db": 1 << 30, "redis": 256 << 20, "web": 128 << 20, "worker": 256 << 20}
+UP["browser"] = 1 << 30
 #: Копии worker по ключу файла сервера `server_values` — условное число набора `ONE`.
 COPIES = params_sample.ONE.parallel_default
 
@@ -113,10 +122,7 @@ def test_records_compose_config_follow_our_compose_files() -> None:
     """Запись ответа `docker compose config` — по нашим файлам: сервисы, сети и том основного
     файла, пределы памяти боевого, копии (`deploy`) — из наложения, что выкат пишет по ключу файла
     сервера (в основном файле числа нет); иначе подставной ответ молча отстал бы от файлов."""
-    main, prod = (
-        yaml.safe_load((ROOT / name).read_text(encoding="utf-8").replace("!reset ", ""))
-        for name in ("docker-compose.yml", "docker-compose.prod.yml")
-    )
+    main, prod = (compose_file(name) for name in ("docker-compose.yml", "docker-compose.prod.yml"))
     config = json.loads(rec.compose_config())
     assert set(config["services"]) == set(main["services"]) == set(prod["services"])
     limits = {name: service["mem_limit"] for name, service in prod["services"].items()}
@@ -202,7 +208,10 @@ def test_a185_check_refuses_the_server_file_by_name_and_reason(
             GOOD_IMAGES | {"WEB_IMAGE": "ai-geo-audit-web@sha256:" + "AB" * 32},
             refused(f"WEB_IMAGE: {NOT_DIGEST}"),
         ),
-        ({"BACKEND_IMAGE": GOOD_IMAGES["BACKEND_IMAGE"]}, refused(f"WEB_IMAGE: {NOT_DIGEST}")),
+        (
+            {"BACKEND_IMAGE": GOOD_IMAGES["BACKEND_IMAGE"]},
+            refused(f"WEB_IMAGE: {NOT_DIGEST}; BROWSER_IMAGE: {NOT_DIGEST}"),
+        ),
         # Против порч «`match` вместо `fullmatch`» (находка 4 третьей): лишний знак и хвост.
         (
             GOOD_IMAGES | {"WEB_IMAGE": f"ai-geo-audit-web@{DIGEST}c"},
@@ -227,9 +236,9 @@ def test_a185_check_refuses_the_server_file_by_name_and_reason(
 def test_a181_check_images_in_the_server_file(
     ctx, images: dict[str, str], expected: list[str]
 ) -> None:
-    """A181, третья строка: до первого выката оба образа пусты — строка «образов ещё нет — первый
-    выкат», не отказ; потом — только `<путь>@sha256:<64 знака>`, иначе отказ `deploy.py check` с
-    именем переменной, без значения."""
+    """A181, третья строка: до первого выката все три образа пусты — строка «образов ещё нет —
+    первый выкат», не отказ; потом — только `<путь>@sha256:<64 знака>`, иначе отказ `deploy.py
+    check` с именем переменной, без значения."""
     write_env(ctx, server_values(**images))
     code, lines = check(ctx)
     assert (code, lines["образы"]) == (int(expected[0].startswith("отказ")), expected)
@@ -683,7 +692,7 @@ def test_check_names_a_server_block_name_missing_from_the_file(ctx) -> None:
 
 
 #: Доступно на первом выкате так, что набор `ONE` проходит ровно, а набор `TWO` — нет.
-EDGE_KB = 13 * rec.GIB_KB
+EDGE_KB = 14 * rec.GIB_KB
 
 
 @pytest.mark.parametrize("sample", [params_sample.ONE, params_sample.TWO], ids=["one", "two"])

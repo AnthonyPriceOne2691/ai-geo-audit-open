@@ -5,11 +5,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from types import ModuleType
 
 import pytest
 import test_stack_oracle_up as up
-from test_stack_oracle_up import Machine, compose_mod, live
+from test_stack_oracle_up import LEFT, Machine, compose_mod, live
 
 #: Фикстуры шага — ответы ядра, машина и шаг — те же, что у прочих `up`: pytest берёт их по именам
 #: этого модуля.
@@ -32,10 +33,39 @@ def test_a401_volume_list_failed_at_teardown_is_named(
     step: ModuleType | None, monkeypatch: pytest.MonkeyPatch, machine: Machine, at: int
 ) -> None:
     """`volume ls` уборки с кодом не 0 — до снятия томов шага или после — «не снято» с причиной, а
-    не «тома сняты»; корни уборка снимает и тогда. До уборки `volume ls` — один до шага и два у
-    пересоздания api."""
+    не «тома сняты»; корни уборка снимает и тогда. Уборка шага — только на красном (К7), здесь
+    — на поиске значений. До неё `volume ls` — один до шага и два у пересоздания api."""
     machine.listings = [0] * at + [1]
-    why = r"^уборка: не снято — тома: docker volume — код 1: x$"
+    machine.answers["leaks"] = (2, "")
+    why = r"^поиск значений: код 2; уборка: не снято — тома: docker volume — код 1: x$"
     with pytest.raises(compose_mod.StepError, match=why):
         live(step, monkeypatch, machine)
     assert machine.modes()[-1] == "clean"
+
+
+@pytest.mark.parametrize(
+    ("spoil", "why"),
+    [
+        (lambda machine: machine.stuck.add(LEFT), "уборка: не снято — тома"),
+        (lambda machine: machine.answers.__setitem__("down", (1, "")), "уборка: не снято — стек"),
+        (lambda machine: machine.answers.__setitem__("clean", (2, "")), "уборка: не снято — корни"),
+        (
+            lambda machine: machine.stub.lefts.extend([[], ["поток жив"]]),
+            "уборка: не снято — заглушка — поток жив",
+        ),
+    ],
+    ids=["тома", "стек", "корни", "заглушка"],
+)
+def test_a401_teardown_left_behind_is_red(
+    step: ModuleType | None,
+    monkeypatch: pytest.MonkeyPatch,
+    machine: Machine,
+    spoil: Callable[[Machine], None],
+    why: str,
+) -> None:
+    """Уборка на красном не снята — красное с именем неснятого после причины: иначе
+    `deploy_live.py` откажет на корнях."""
+    spoil(machine)
+    machine.answers["leaks"] = (2, "")
+    with pytest.raises(compose_mod.StepError, match=f"^поиск значений: код 2; {why}$"):
+        live(step, monkeypatch, machine)

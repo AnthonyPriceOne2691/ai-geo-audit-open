@@ -1,11 +1,11 @@
 // Т8 (A1684, A1685), Т10 (A1686), Т12 (A1687): правила сборки набора чистыми функциями — галочка
 // блока, счёт, слово блока AI-видимости теми же случаями, что у правила слоя данных; имя, описание и
 // состав на краях; знак правки и тела шагов. Списку, карточке и шагам (A1680–A1682, A1688, A1689) —
-// строки страниц без повторов, слова состояния, показанные версии и источник копии. Наборы и каталог
-// выдуманы (`test/sets.ts`).
+// слова состояния, показанные версии и источник копии; строки страниц — `api/sets.test.ts`. Наборы и
+// каталог выдуманы (`test/sets.ts`).
 import { describe, expect, it } from 'vitest';
 
-import type { SetItem, SetPage, SetVersion } from '../api/sets';
+import type { SetItem, SetVersion } from '../api/sets';
 import { ALL_CHECKS, ALPHA, BETA, CATALOG_K, GAMMA, ITEMS_N } from '../test/sets';
 import { words } from '../words';
 
@@ -22,10 +22,8 @@ import {
   draftSign,
   markedOf,
   nameProblem,
-  nextOffset,
   onlyAllChecks,
   partsOf,
-  rowsOf,
   saveSign,
   shownVersions,
   startOf,
@@ -225,25 +223,10 @@ describe('A1687: знак правки и тела шагов', () => {
   });
 });
 
-const [ALL, A, B, G] = ITEMS_N as [SetItem, SetItem, SetItem, SetItem];
-const page = (items: SetItem[], total: number): SetPage => ({ items, total });
+const [ALL, A] = ITEMS_N as [SetItem, SetItem];
 const numbers = (versions: readonly SetVersion[]): number[] => versions.map((v) => v.number);
 
 describe('A1680, A1681: строки списка, слова состояния и пустой список', () => {
-  it('A1680: страницы — строки по порядку, съехавший набор — один раз, первым приходом', () => {
-    const moved = { ...B, name: 'Бета позже' };
-    expect(rowsOf([page([ALL, A, B], 5), page([moved, G], 5)])).toEqual([ALL, A, B, G]);
-    expect(rowsOf([])).toEqual([]);
-  });
-
-  it('A1680: следующая страница — сдвиг по пришедшим строкам; всё пришло или пусто — конца', () => {
-    expect(nextOffset([page([ALL, A], 4)])).toBe(2);
-    expect(nextOffset([page([ALL, A], 4), page([B], 4)])).toBe(3);
-    expect(nextOffset([page([ALL, A], 4), page([B, G], 4)])).toBeUndefined();
-    expect(nextOffset([page([ALL, A], 4), page([], 4)])).toBeUndefined();
-    expect(nextOffset([])).toBeUndefined();
-  });
-
   it('A1680: состояние словами — черновик, активен, активен с черновиком N, в архиве', () => {
     expect(ITEMS_N.map(statusWord)).toEqual([
       'активен',

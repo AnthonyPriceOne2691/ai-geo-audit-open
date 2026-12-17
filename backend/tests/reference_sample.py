@@ -176,10 +176,11 @@ async def _empty() -> None:
         # журнала; с Ч4.4 — и `audit_pages`: ключ страницы (A789); с Ч5.1б — и итоги проверок с
         # выводами их страниц; с Ч5.6б — и версии файла отчёта, с Ч4.8б — и `audit_speed`: ключ
         # строки замера; с Ч5.2а2 — и `audit_page_facts`: ключ фактов (A1146), с Ч3.9в1 — и ключи
-        # запросов. Без них `TRUNCATE` — отказ.
+        # запросов, с Ч4.5 — и `audit_crawls`: ключ записи обхода. Без них `TRUNCATE` — отказ.
         truncate = (
-            "TRUNCATE report_files, audit_page_facts, check_result_pages, check_results,"
-            " audit_speed, audit_pages, audit_transitions, request_keys, audit_steps, audits,"
+            "TRUNCATE report_files, audit_crawls, audit_page_facts, check_result_pages,"
+            " check_results, audit_speed, audit_pages, audit_transitions, request_keys,"
+            " audit_steps, audits,"
             " reference_params,"
             " reference_checks, reference_revisions"
         )

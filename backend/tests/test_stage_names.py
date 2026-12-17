@@ -11,7 +11,7 @@ from typing import Protocol
 import pytest
 
 from ai_geo_audit.audits.stage_names import TITLES
-from ai_geo_audit.worker.stages import STAGES
+from ai_geo_audit.worker.stage_list import STAGES
 
 
 class Named(Protocol):

@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import signal
@@ -229,6 +230,14 @@ def with_tests(where: Path, body: str) -> Path:
     head += "import pytest\n\nimport pkg\nfrom pkg.calc import x_add\n\nFLAG = []\n"
     head += 'ONCE = Path(os.environ["RUN_LOG"] + ".once")\n'
     (where / "mutants" / "tests" / "test_calc.py").write_text(head + body, encoding="utf-8")
+    return where
+
+
+def named(where: Path, mutant: str, test: str) -> Path:
+    """Прогон доли (`mutation_run`) назвал тест, убивший порчу."""
+    said = where / "mutants" / "killers" / hashlib.sha256(mutant.encode()).hexdigest()
+    said.parent.mkdir()
+    said.write_text(T + test, encoding="utf-8")
     return where
 
 
@@ -692,6 +701,82 @@ def test_guard_in_another_order_is_not_a_kill(tmp_path: Path) -> None:
     code, seen, _, out = recheck(where, ALIVE)
     said = "страж чистоты: порядок тестов без порчи другой"
     assert (code, seen) == (0, [(said, ALIVE)]), out
+
+
+def test_the_named_killer_alone_proves_the_kill(tmp_path: Path) -> None:
+    """Прогон доли назвал убивший тест: под порчей, без неё и снова под порчей идёт он один —
+    быстрые тесты, что стоят в списке перед ним, не гоняются."""
+    where = tree(tmp_path, {FN: [("test_add", 0.01), ("test_slow", 0.5)]})
+    code, seen, runs, out = recheck(named(where, KILLED, "test_slow"), KILLED)
+    assert (code, seen) == (0, [("killed", KILLED)]), out
+    assert runs[1:] == [("test_slow", KILLED), ("test_slow", ""), ("test_slow", KILLED)], out
+
+
+STRANGER = """
+
+def test_own():
+    x_add(1)
+
+
+def test_other():
+    assert x_add(1) == 2
+"""
+PAIR = [("test_a", 0.01), ("test_b", 0.02)]
+
+
+@pytest.mark.parametrize(
+    ("body", "order", "mutant", "killer", "said"),
+    [
+        (NEIGHBOUR, PAIR, ALIVE, "test_b", "страж чистоты: без порчи"),
+        (ONE_OFF, [("test_f", 0.01)], ALIVE, "test_f", "survived"),
+        (STRANGER, [("test_own", 0.01)], KILLED, "test_other", "survived"),
+    ],
+    ids=["neighbour", "once", "not-its-test"],
+)
+def test_a_named_killer_that_proves_nothing_leaves_the_whole_list(
+    tmp_path: Path, body: str, order: list[tuple[str, float]], mutant: str, killer: str, said: str
+) -> None:
+    """Названный тест один не падает, упал разово или порче не принадлежит — судит полный список:
+    не `killed`."""
+    where = named(with_tests(tree(tmp_path, {FN: order}), body), mutant, killer)
+    code, seen, _, out = recheck(where, mutant)
+    assert (code, [status.startswith(said) for status, _ in seen]) == (0, [True]), (seen, out)
+
+
+JOINT = """import sys
+
+sys.path.insert(0, sys.argv[1])
+from mutation_recheck import KILLERS, killer_of
+from mutation_run import Naming, Started
+
+KILLERS.mkdir(parents=True)
+node = "tests/test_calc.py::test_add[\\r\\n]"
+Started(Naming(KILLERS.absolute()).file_of("порча")).pytest_runtest_logstart(node)
+print(killer_of(KILLERS, "порча") == node, killer_of(KILLERS, "другая") == "")
+"""
+
+
+def test_the_share_run_writes_the_name_where_the_recheck_reads_it(tmp_path: Path) -> None:
+    """Стык: имя убившего теста пишет прогон доли, читает самопроверка — тот же файл и те же знаки.
+    Разойдутся — короткий путь молча пропал бы, и вернулась бы «не уложилась»."""
+    (tmp_path / "pyproject.toml").write_text('[tool.mutmut]\nsource_paths = ["src"]\n')
+    done = subprocess.run(
+        [sys.executable, "-B", "-c", JOINT, str(RUNNER.parent)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert done.stdout.split() == ["True", "True"], done.stderr
+
+
+def test_a_named_killer_that_fails_without_the_mutant_is_not_a_kill(tmp_path: Path) -> None:
+    """Названный тест падает и без порчи — короткий довод не засчитан, страж чистоты полного списка
+    говорит то же."""
+    where = named(tree(tmp_path, {FN: [("test_broken", 0.01)]}), KILLED, "test_broken")
+    code, seen, _, out = recheck(where, KILLED)
+    assert (code, [status.startswith("страж чистоты") for status, _ in seen]) == (0, [True]), out
 
 
 FLAKY_PAIR = """

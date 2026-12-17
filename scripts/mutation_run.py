@@ -19,7 +19,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import sys
 import time
 from collections.abc import Iterable, Sequence
@@ -27,15 +26,13 @@ from fnmatch import filter as matching
 from pathlib import Path
 
 import mutmut.__main__ as engine
-from mutation_recheck import Report, run_pytest
+from mutation_recheck import KILLERS, Report, killer_file, killer_of, run_pytest
 from mutmut.mutation.trampoline import set_mutant_under_test
 from mutmut.runners.harness import PytestRunner
 from mutmut.state import state
 from mutmut.stats import status_by_exit_code
 from mutmut.utils.file_utils import change_cwd
 from mutmut.workers.isolation import ForkRunner
-
-KILLERS = Path("mutants") / "killers"
 
 
 def quickest(names: Iterable[str]) -> list[str]:
@@ -67,8 +64,7 @@ class Naming(PytestRunner):
         self.killers = killers
 
     def file_of(self, mutant: str) -> Path:
-        """Имя порчи бывает длиннее имени файла — берётся хеш."""
-        return self.killers / hashlib.sha256(mutant.encode()).hexdigest()
+        return killer_file(self.killers, mutant)
 
     def run_tests(self, *, mutant_name: str | None, tests: Iterable[str]) -> int:
         if mutant_name is None:
@@ -98,9 +94,7 @@ def killers_of(names: Sequence[str], naming: Naming) -> dict[str, list[str]]:
     found: dict[str, list[str]] = {}
     for _, mutant, code in engine.collect_source_file_mutation_data(mutant_names=list(names))[0]:
         if status_by_exit_code[code] == "killed":
-            said = naming.file_of(mutant)
-            test = said.read_text(encoding="utf-8") if said.exists() else ""
-            found.setdefault(test, []).append(mutant)
+            found.setdefault(killer_of(naming.killers, mutant), []).append(mutant)
     return found
 
 

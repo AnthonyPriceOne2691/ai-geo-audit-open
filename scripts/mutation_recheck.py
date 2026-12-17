@@ -11,6 +11,10 @@ venv: `python scripts/mutation_recheck.py <файл исходов> <порча>
 проходит — падение от порчи, а не от соседа, L151) и повтор порчи (тот же тест падает снова —
 падение не разовое).
 
+Первым порче даётся один тест — тот, что убил её в прогоне доли (имя пишет `mutation_run`): упал,
+без порчи прошёл, упал снова — «убита». Перед поздним тестом длинного списка стоят минуты быстрых,
+и трижды они в предел самопроверки не влезали. Не подтвердил или имени нет — весь список, как выше.
+
 Родитель — процесс mutmut для `backend/tests/mutation_db.py` (A281). Первая его сессия — сбор
 тестов выборки без порчи, как у mutmut: модули загружены и шаблон базы построен чистым кодом, уборка
 поставлена на выход родителя. Страж связи — вторая: под `fail` первой она роняла бы не тест, а
@@ -27,6 +31,7 @@ SIGTERM внешнего `timeout` до неё не доходит — груп�
 from __future__ import annotations
 
 import gc
+import hashlib
 import json
 import math
 import os
@@ -64,6 +69,8 @@ USAGE = 2
 TERMINATED = 128 + signal.SIGTERM
 POLL_SEC = 0.02
 STATS = Path("mutants") / "mutmut-stats.json"
+#: Имена убивших тестов от прогона доли (`mutation_run`): файл на порчу.
+KILLERS = Path("mutants") / "killers"
 #: Пришедшие SIGTERM: сессия pytest в родителе кончает сигнал своим кодом, а тест с
 #: `except BaseException` глотает его вовсе — после сессии смотрят сюда (`unless_terminated`).
 TERMS: list[int] = []
@@ -132,6 +139,18 @@ class Report:
                 report.note(*json.loads(line))
         report.failed = report.failed or report.running
         return report
+
+
+def killer_file(folder: Path, mutant: str) -> Path:
+    """Файл с именем теста, убившего порчу. Имя порчи бывает длиннее имени файла — берётся хеш."""
+    return folder / hashlib.sha256(mutant.encode()).hexdigest()
+
+
+def killer_of(folder: Path, mutant: str) -> str:
+    """Тест, убивший порчу в прогоне доли; имени нет — пусто. Байтами: `read_text` заменил бы
+    возврат каретки в параметре теста, и имя стало бы чужим."""
+    said = killer_file(folder, mutant)
+    return said.read_bytes().decode("utf-8") if said.is_file() else ""
 
 
 class Stats:
@@ -320,13 +339,25 @@ def repeated(mutant: str, prefix: list[str], limits: Limits) -> str | None:
     return f"повтор порчи: {prefix[-1]} второй раз не упал ({status_of(code)})"
 
 
-def judge(mutant: str, tests: list[str], stats: Stats) -> str:
-    """Исход порчи: под порчей — её тесты; упал тест — всё, что шло до него, без порчи и ещё раз
-    под порчей. Срок у трёх прогонов один — по всем тестам порчи: mutmut пишет тесту только время
-    тела, без фикстур, и срок по короткому списку снимал бы здоровый прогон."""
+def alone(mutant: str, killer: str, limits: Limits) -> bool:
+    """Порчу убивает один тест, без соседей: под порчей упал он, без порчи прошёл, под порчей упал
+    снова. Нет — это ещё не «жива»: судит полный список."""
+    code, report = forked(mutant, [killer], limits)
+    if code != pytest.ExitCode.TESTS_FAILED or report.failed != killer:
+        return False
+    return clean_guard([killer], limits) is None and repeated(mutant, [killer], limits) is None
+
+
+def judge(mutant: str, tests: list[str], stats: Stats, killer: str) -> str:
+    """Исход порчи. Сначала — один тест, убивший её в прогоне доли (`alone`); не убедил — все её
+    тесты: упал тест — всё, что шло до него, без порчи и ещё раз под порчей. Срок у всех прогонов
+    один — по всем тестам порчи: mutmut пишет тесту только время тела, без фикстур, и срок по
+    короткому списку снимал бы здоровый прогон."""
     if not tests:
         return NO_TESTS
     limits = stats.limits(tests)
+    if killer in tests and alone(mutant, killer, limits):
+        return KILLED
     code, report = forked(mutant, tests, limits)
     status = status_of(code)
     if status is not None:
@@ -338,7 +369,7 @@ def judge(mutant: str, tests: list[str], stats: Stats) -> str:
 
 
 def run(seen: Path, names: Sequence[str]) -> None:
-    stats = Stats(STATS)
+    stats, killers = Stats(STATS), {name: killer_of(KILLERS, name) for name in names}
     # Срок сторожа порчи (`hang_guard.mutant_hang`) — по замерам теста в состоянии mutmut.
     state().duration_by_test.update(stats.duration)
     setup_source_paths()
@@ -351,7 +382,7 @@ def run(seen: Path, names: Sequence[str]) -> None:
     gc.freeze()  # как `ForkRunner.startup` mutmut: мусор родителя ребёнок не собирает
     with seen.open("w", encoding="utf-8") as out:
         for name, tests in sample:
-            status = " ".join(judge(name, tests, stats).split())
+            status = " ".join(judge(name, tests, stats, killers[name]).split())
             out.write(f"{status}\t{name}\n")
             out.flush()
             print(f"mutation_recheck: {name} — {status}", flush=True)

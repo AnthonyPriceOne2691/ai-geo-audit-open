@@ -1,14 +1,13 @@
-"""Проба списка и карточки аудита через web изнутри контейнера api (Ч3.9б, долг Ч3.9а).
+"""Проба входа, создания, списка и карточки аудита через web изнутри контейнера api (Ч3.9в1; до неё
+Ч3.9а и Ч3.9б).
 
 Оракул подаёт файл на вход `python -` в контейнере api: файл самодостаточен, из `scripts/` ничего
 не импортирует (L87). Засев — ролью сервиса: пустая редакция справочника, пара страны и языка,
-учётка; аудит заводит `create_audit` продукта. Срок продолжения у него — завтра: сторож (Ч3.4) не
-позовёт за ним воркер, и аудит стоит «в очереди» до конца прогона. Пропуск выпускается здесь же и
-наружу не выходит: запросы идут отсюда по сети `front` в web, на выходе — одна строка JSON с кодами
-и номерами.
-
-Создания аудита по HTTP ещё нет, поэтому аудит и учётку заводят функции сервиса. Замена — в Ч3.9в1:
-запрос создания вместо засева и `POST /api/auth/login` вместо выпуска пропуска.
+учётка без смены пароля. Дальше — путь человека запросами по сети `front` в web: вход почтой и
+паролем, создание аудита встроенным набором, тот же запрос тем же ключом, ожидание воркера по
+карточке, список. Пароль и пропуск наружу не выходят: на выходе — одна строка JSON с кодами и
+номерами. Этапов у воркера пока нет, и взятый аудит сразу кончается сбоем: каким статусом — проба не
+судит, только то, что из очереди он вышел.
 """
 
 from __future__ import annotations
@@ -16,27 +15,30 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import time
 import urllib.error
 import urllib.request
-from datetime import UTC, datetime, timedelta
+import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 from ai_geo_audit.access.accounts import add_account
 from ai_geo_audit.access.journal import CONSOLE
 from ai_geo_audit.access.models import Role
-from ai_geo_audit.access.passes import issue_pass
-from ai_geo_audit.audits.create import create_audit
-from ai_geo_audit.audits.models import Audit
-from ai_geo_audit.reference.models import ReferenceRevision, RevisionSource, RevisionStatus
-from ai_geo_audit.sets.models import CheckSet, CheckSetVersion, SetKind, VersionStatus
+from ai_geo_audit.reference.models import (
+    ReferenceRevision,
+    RevisionSource,
+    RevisionStatus,
+)
+from ai_geo_audit.sets.models import CheckSet, SetKind
 from ai_geo_audit.settings import values
 from ai_geo_audit.storage.engine import build_engine
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 #: web в сети `front`: имя сервиса compose и порт nginx в контейнере.
 WEB = "http://web:8080"
-PATH, HEADER = "/api/audits", "X-Access-Token"
+PATH, LOGIN, HEADER = "/api/audits", "/api/auth/login", "X-Access-Token"
 EMAIL, COUNTRY, LANGUAGE = "oracle@example.test", "DE", "de"
 AUDIT = {
     "domain": "example.com",
@@ -45,63 +47,89 @@ AUDIT = {
     "language": LANGUAGE,
     "mode": "economy",
 }
+#: Сколько ждать, пока воркер возьмёт аудит, и как часто смотреть карточку, с.
+TAKEN_SECONDS, POLL_SECONDS = 30.0, 0.5
 
 
 async def seed(session: AsyncSession) -> tuple[int, str]:
-    """Номер аудита «в очереди» и пропуск учётки без смены пароля — на пустой базе стека."""
+    """Номер встроенного набора и пароль учётки без смены пароля — на пустой базе стека."""
     revision = ReferenceRevision(
-        number=1, status=RevisionStatus.ACTIVE, source=RevisionSource.EDIT, reason="оракул"
+        number=1,
+        status=RevisionStatus.ACTIVE,
+        source=RevisionSource.EDIT,
+        reason="оракул",
     )
     session.add(revision)
     await values.put_setting(session, "audit_locales", [[COUNTRY, LANGUAGE]])
     now = datetime.now(UTC)
-    user, _ = await add_account(session, EMAIL, Role.admin, now=now, author=CONSOLE)
+    user, password = await add_account(session, EMAIL, Role.admin, now=now, author=CONSOLE)
     user.must_change_password, user.otp_expires_at = False, None
-    await session.flush()
-    await session.refresh(user)
-    token = issue_pass(user)
-    builtin = (
-        select(CheckSetVersion.id)
-        .join(CheckSet, CheckSet.id == CheckSetVersion.set_id)
-        .where(CheckSet.kind == SetKind.ALL_CHECKS, CheckSetVersion.status == VersionStatus.ACTIVE)
-    )
-    version = (await session.execute(builtin)).scalar_one()
+    builtin = select(CheckSet.id).where(CheckSet.kind == SetKind.ALL_CHECKS)
+    set_id = (await session.execute(builtin)).scalar_one()
     await session.commit()
-    created = await create_audit(session, AUDIT, set_version_id=version)
-    waits = update(Audit).where(Audit.id == created.number)
-    await session.execute(waits.values(resume_at=now + timedelta(days=1)))
-    await session.commit()
-    return created.number, token
+    return set_id, password
 
 
-def get(path: str, token: str | None = None) -> tuple[int, list[str], dict[str, Any]]:
-    """Ответ web на `GET`: код, значения `Cache-Control`, тело; не JSON — пустое тело."""
+def call(
+    path: str, headers: dict[str, str] | None = None, body: dict[str, Any] | None = None
+) -> tuple[int, list[str], dict[str, Any]]:
+    """Ответ web на `GET` или на `POST` с телом: код, значения `Cache-Control`, тело; не JSON —
+    пустое тело."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    opener.addheaders += [(HEADER, token)] if token else []
+    sent = None if body is None else json.dumps(body).encode()
+    kind = {} if body is None else {"Content-Type": "application/json"}
+    given = (headers or {}) | kind
+    request = urllib.request.Request(WEB + path, sent, given)  # noqa: S310 -- адрес web постоянный
     try:
-        with opener.open(WEB + path, timeout=10) as response:
-            code, headers, body = response.status, response.headers, response.read()
+        with opener.open(request, timeout=10) as response:
+            code, got, text = response.status, response.headers, response.read()
     except urllib.error.HTTPError as error:
-        code, headers, body = error.code, error.headers, error.read()
+        code, got, text = error.code, error.headers, error.read()
     try:
-        found = json.loads(body)
+        found = json.loads(text)
     except ValueError:
         found = {}
-    return code, headers.get_all("Cache-Control") or [], found if isinstance(found, dict) else {}
+    return (
+        code,
+        got.get_all("Cache-Control") or [],
+        found if isinstance(found, dict) else {},
+    )
 
 
-def ask(number: int, token: str) -> dict[str, object]:
-    """Список, карточка аудита, номер следом за ним и список без пропуска — по кодам и номерам."""
-    code, cache, body = get(PATH, token)
-    items = [[item.get("id"), item.get("place")] for item in body.get("items", [])]
-    limit = body.get("queue", {}).get("limit")
-    card_code, card_cache, card = get(f"{PATH}/{number}", token)
-    stranger, _, refused = get(f"{PATH}/{number + 1}", token)
-    out, _, signed_out = get(PATH)
+def taken(number: object, entry: dict[str, str]) -> bool:
+    """Вышел ли аудит из очереди за `TAKEN_SECONDS`: звонок дошёл, воркер его взял."""
+    until = time.monotonic() + TAKEN_SECONDS
+    while call(f"{PATH}/{number}", entry)[2].get("status") == "queued":
+        if time.monotonic() >= until:
+            return False
+        time.sleep(POLL_SECONDS)
+    return True
+
+
+def ask(set_id: int, password: str) -> dict[str, object]:
+    """Вход, создание и его повтор, взятие воркером, список, карточка, номер следом за ней и список
+    без пропуска — по кодам и номерам. Идущие читаются раньше завершённых: аудит переходит только в
+    эту сторону и мимо обоих чтений не пройдёт."""
+    login, login_cache, entered = call(LOGIN, body={"email": EMAIL, "password": password})
+    entry = {HEADER: str(entered.get("pass", {}).get("token", ""))}
+    key = entry | {"Idempotency-Key": str(uuid.uuid4())}
+    made = [call(PATH, key, AUDIT | {"set_id": set_id}) for _ in range(2)]
+    number = made[0][2].get("id")
+    left = taken(number, entry)
+    views = [call(f"{PATH}?view={view}", entry) for view in ("current", "finished")]
+    items = {item.get("id") for _, _, body in views for item in body.get("items", [])}
+    card_code, card_cache, card = call(f"{PATH}/{number}", entry)
+    stranger, _, refused = call(f"{PATH}/{int(number or 0) + 1}", entry)
+    out, _, signed_out = call(PATH)
     return {
         "audit": number,
-        "list": [code, body.get("total"), items, limit, cache],
-        "card": [card_code, card.get("id"), card.get("status"), card_cache],
+        "login": [login, login_cache],
+        "created": [[code, cache, body.get("id")] for code, cache, body in made],
+        "taken": left,
+        "list": [[code, cache] for code, cache, _ in views],
+        "items": sorted(items, key=str),
+        "limit": views[0][2].get("queue", {}).get("limit", 0),
+        "card": [card_code, card.get("id"), card_cache],
         "stranger": [stranger, refused.get("kind")],
         "signed-out": [out, signed_out.get("kind")],
     }
@@ -112,10 +140,10 @@ async def probe(url: str | None = None) -> dict[str, object]:
     engine = build_engine("oracle-audits", url=url)
     try:
         async with AsyncSession(engine, expire_on_commit=False) as session:
-            number, token = await seed(session)
+            set_id, password = await seed(session)
     finally:
         await engine.dispose()
-    return await asyncio.to_thread(ask, number, token)
+    return await asyncio.to_thread(ask, set_id, password)
 
 
 if __name__ == "__main__":

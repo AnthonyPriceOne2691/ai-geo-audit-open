@@ -371,6 +371,8 @@ def test_a43_kinds_in_code_are_exactly_the_samples() -> None:
 CH23_KINDS = ("conflict", "rejected", "too-many-changes")
 #: Образец вида Ч3.11 — ответ маршрута формы на 201 действующий набор: его судит A1401.
 FORM_KINDS = ("too-many-sets",)
+#: Образцы видов Ч3.9в1 — ответы маршрута создания: их судят A975 и A979.
+CREATE_KINDS = ("audit-refused", "same-audit")
 
 
 @pytest.mark.parametrize(
@@ -378,7 +380,7 @@ FORM_KINDS = ("too-many-sets",)
     [
         s["id"]
         for s in probes.SAMPLES["samples"]
-        if s["id"] not in LOGIN_KINDS + CH23_KINDS + FORM_KINDS
+        if s["id"] not in LOGIN_KINDS + CH23_KINDS + FORM_KINDS + CREATE_KINDS
     ],
 )
 async def test_a43_every_answer_is_its_sample(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:

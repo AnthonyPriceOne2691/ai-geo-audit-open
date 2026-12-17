@@ -1,13 +1,14 @@
-"""Список аудитов (Ч3.9а) и форма создания (Ч3.11) у живого сервера: `python -m ai_geo_audit.api`
-подпроцессом на настоящем сокете, как A55. Из ключей параметров в окружении — только те, что
-проверка старта требует от api: маршрут, которому нужен чужой ключ, ответил бы 500 только в бою —
-сборка приложения в процессе теста видит ключи всех процессов."""
+"""Список аудитов (Ч3.9а), форма создания (Ч3.11) и действия (Ч3.5б) у живого сервера:
+`python -m ai_geo_audit.api` подпроцессом на настоящем сокете, как A55. Из ключей параметров в
+окружении — только те, что проверка старта требует от api: маршрут, которому нужен чужой ключ,
+ответил бы 500 только в бою — сборка приложения в процессе теста видит ключи всех процессов."""
 
 from __future__ import annotations
 
 import asyncio
 import signal
 import sys
+import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -101,3 +102,25 @@ async def test_a1400_live_form_answers_with_only_the_keys_of_api(
     body = found.json()
     assert (body["limits"], body["locales"], body["crawl"]) == (expected_limits(sample), [], True)
     assert headers_wrong(headers_of(found)) == []
+
+
+async def test_live_actions_answer_with_only_the_keys_of_api(
+    accounts: dict[str, User],  # noqa: F811 -- фикстура
+    tmp_path: Path,
+) -> None:
+    """Ч3.5б: Юзер ставит аудит на паузу и снимает её у настоящего сервера — оба раза 200 и карточка
+    с новым статусом: звонок очереди и чтение карточки чужих ключей настроек не требуют."""
+    sample = params_sample.ONE
+    await insert_committed(*BASE, row(1, "queued"))
+    async with (
+        asyncio.timeout(50),
+        served(api_keys(sample) | {"JWT_SECRET": passtools.S}, tmp_path) as base,
+        httpx.AsyncClient(base_url=base) as http,
+    ):
+        found = []
+        for action in ("pause", "resume"):
+            headers = authtools.pass_of(accounts["u"]) | {"Idempotency-Key": str(uuid.uuid4())}
+            found.append(await http.post(f"/api/audits/1/{action}", headers=headers))
+    assert [answer.status_code for answer in found] == [200, 200], [a.text for a in found]
+    assert [answer.json()["status"] for answer in found] == ["paused", "queued"]
+    assert [headers_wrong(headers_of(answer)) for answer in found] == [[], []]

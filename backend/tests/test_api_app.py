@@ -454,12 +454,16 @@ OPEN_IN_DEVELOPMENT = [
     "/api/redoc",
 ]
 #: Пути схемы `create_app()` (A51, правило списков): форма создания Ч3.11, список и карточка аудитов
-#: Ч3.9, прогноз формы Ч3.7, маршруты входа Ч1.9, здоровье, 14 маршрутов Ч2.3 на 13 путях и семь
-#: маршрутов Ч1.12б: настройки и ключи.
+#: Ч3.9, шесть действий Ч3.5б, прогноз формы Ч3.7, маршруты входа Ч1.9, здоровье, 14 маршрутов Ч2.3
+#: на 13 путях и семь маршрутов Ч1.12б: настройки и ключи.
 SCHEMA_PATHS = [
     "/api/audit-form",
     "/api/audits",
     "/api/audits/{id}",
+    "/api/audits/{id}/cancel",
+    "/api/audits/{id}/pause",
+    "/api/audits/{id}/resume",
+    "/api/audits/{id}/retry",
     "/api/auth/login",
     "/api/auth/logout",
     "/api/auth/me",
@@ -470,6 +474,8 @@ SCHEMA_PATHS = [
     "/api/keys",
     "/api/keys/{name}",
     "/api/keys/{name}/drop",
+    "/api/queue/cancel",
+    "/api/queue/user-pause",
     "/api/reference",
     "/api/reference/changes",
     "/api/reference/checks/{code}",

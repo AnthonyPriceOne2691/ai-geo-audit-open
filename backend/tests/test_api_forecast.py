@@ -24,7 +24,7 @@ from authtools import accounts, hashes  # noqa: F401 -- фикстуры по и
 from passtools import signing  # noqa: F401 -- фикстура по имени: секрет `S`
 from sqlalchemy import DateTime, event, func, insert, literal, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
-from test_api_audits_list import row
+from test_api_audits_list import USER, row
 from test_audit_forecast import at, expect
 from test_audits_models import BASE, insert_committed
 from test_audits_timeline import path
@@ -85,7 +85,7 @@ async def api(
     use_database(monkeypatch, dbtools.own_url())
     reads_at(monkeypatch, READ)
     app = build()
-    app.dependency_overrides[access.working_user] = lambda: None
+    app.dependency_overrides[access.working_user] = lambda: USER
     async with client(app) as found:
         found.headers[access.TOKEN_HEADER] = PASS
         yield found

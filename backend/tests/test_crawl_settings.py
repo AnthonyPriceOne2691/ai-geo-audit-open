@@ -68,6 +68,8 @@ BAD = {
     "страница без хоста": ({"CRAWL_BOT_INFO_URL": "https://"}, PAGE + "«https://»"),
     "попыток 0": ({"CRAWL_ROBOTS_ATTEMPTS": "0"}, "CRAWL_ROBOTS_ATTEMPTS — от 1 до 5, а не 0"),
     "попыток 6": ({"CRAWL_ROBOTS_ATTEMPTS": "6"}, "CRAWL_ROBOTS_ATTEMPTS — от 1 до 5, а не 6"),
+    "попыток страницы 0": ({"CRAWL_PAGE_ATTEMPTS": "0"}, "CRAWL_PAGE_ATTEMPTS — от 1 до 5, а не 0"),
+    "попыток страницы 6": ({"CRAWL_PAGE_ATTEMPTS": "6"}, "CRAWL_PAGE_ATTEMPTS — от 1 до 5, а не 6"),
     "шаг 0,09": (
         {"CRAWL_ROBOTS_RETRY_SECONDS": "0.09"},
         "CRAWL_ROBOTS_RETRY_SECONDS — от 0,1 до 30 с, а не 0,09",
@@ -109,12 +111,28 @@ BAD = {
         "CRAWL_MAX_DELAY_SECONDS — не меньше CRAWL_ECONOMY_PAUSE_SECONDS (20), а не 10",
     ),
     "адрес 601": ({"CRAWL_PAGE_SECONDS": "601"}, "CRAWL_PAGE_SECONDS — до 600 с, а не 601"),
+    "бюджет копий 0": (
+        {"CRAWL_COPY_BUDGET_MIB": "0"},
+        "CRAWL_COPY_BUDGET_MIB — от 1 до 102400 МиБ, а не 0",
+    ),
+    "бюджет копий 102401": (
+        {"CRAWL_COPY_BUDGET_MIB": "102401"},
+        "CRAWL_COPY_BUDGET_MIB — от 1 до 102400 МиБ, а не 102401",
+    ),
+    "бюджет копий меньше ответа": (
+        {"CRAWL_COPY_BUDGET_MIB": "1", "CRAWL_MAX_RESPONSE_BYTES": "1048577"},
+        "CRAWL_COPY_BUDGET_MIB — не меньше CRAWL_MAX_RESPONSE_BYTES (1048577 байт), а не 1 МиБ",
+    ),
 }
 GOOD = {
     "имя 1": {"CRAWL_BOT_NAME": "a"},
+    "бюджет копий 1": {"CRAWL_COPY_BUDGET_MIB": "1", "CRAWL_MAX_RESPONSE_BYTES": "1048576"},
+    "бюджет копий 102400": {"CRAWL_COPY_BUDGET_MIB": "102400"},
     "имя 64": {"CRAWL_BOT_NAME": "a" * 64},
     "попыток 1": {"CRAWL_ROBOTS_ATTEMPTS": "1"},
     "попыток 5": {"CRAWL_ROBOTS_ATTEMPTS": "5"},
+    "попыток страницы 1": {"CRAWL_PAGE_ATTEMPTS": "1"},
+    "попыток страницы 5": {"CRAWL_PAGE_ATTEMPTS": "5"},
     "шаг 0,1": {"CRAWL_ROBOTS_RETRY_SECONDS": "0.1"},
     "шаг 30": {"CRAWL_ROBOTS_RETRY_SECONDS": "30"},
     "срочная 0,05": {"CRAWL_URGENT_PAUSE_SECONDS": "0.05"},

@@ -37,9 +37,12 @@ RUN apt-get update \
         libc6=2.41-12+deb13u6 libc-bin=2.41-12+deb13u6 \
         passwd=1:4.17.5-0+deb13u1 login.defs=1:4.17.5-0+deb13u1 \
     && rm -rf /var/lib/apt/lists/*
+# /var/lib/render-state — точка тома `render-state` у worker (Ч4.7а, К8): пустой том Docker берёт
+# владельца и права папки образа; без неё том от root, и запрос сброса worker не записать.
 RUN groupadd --gid 10001 app \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent \
-        --shell /usr/sbin/nologin app
+        --shell /usr/sbin/nologin app \
+    && install -d -o 10001 -g 10001 -m 0700 /var/lib/render-state
 COPY --from=install /opt/venv /opt/venv
 WORKDIR /app
 COPY backend/alembic.ini ./

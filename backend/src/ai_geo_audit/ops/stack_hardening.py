@@ -94,7 +94,11 @@ def trusted_is_web(stack: Stack) -> Iterator[Finding]:
 
 
 def _nets(service: dict[str, Any]) -> set[str]:
-    """Сети сервиса; без поля — сеть default, которую compose даёт сам: она обычная."""
+    """Сети сервиса; без поля — сеть default, которую compose даёт сам: она обычная. У
+    `network_mode: none` сетей нет совсем (служба браузера, A1430); у прочих `network_mode` —
+    как без поля."""
+    if service.get("network_mode") == "none":
+        return set()
     return set(service.get("networks") or ["default"])
 
 

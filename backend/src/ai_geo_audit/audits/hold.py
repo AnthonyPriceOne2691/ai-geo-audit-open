@@ -5,7 +5,8 @@
 `FOR NO KEY UPDATE` (Р1, L255): смену статуса — паузу и отмену — держит до фиксации пачки, вставки
 со ссылкой на аудит (шаги, `FOR KEY SHARE`) не держит. Строка перечитывается под замком
 (`populate_existing`): сессии — с `expire_on_commit=False`, и объект из карты сессии держал бы
-прежние статус и номер. Держит, если «в работе» и номер тот же. Транзакция —
+прежние статус и номер. Держит, если «в работе» и номер тот же; держит — той же записью отметка
+жизни `beat_at` (Ч3.4), не чаще раза в `BEAT_SECONDS`: откат снимет и её. Транзакция —
 вызывающего: здесь нет фиксации, отката и своей транзакции, ошибки базы не перехватываются (L9).
 
 Ответ начатой попытки (Ч3.5а, вопрос владельца 2) сверяет `hold_answer`: ответ принадлежит
@@ -16,15 +17,17 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Final, NamedTuple
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ai_geo_audit.audits.claim import BAD_JOB, JOB_ID
 from ai_geo_audit.audits.domain import AuditRefusedError
 from ai_geo_audit.audits.models import WORDS, Audit, AuditStatus
 from ai_geo_audit.audits.steps import checked_number
+from ai_geo_audit.config.watch_limits import BEAT_SECONDS
 
 BAD_AUDIT: Final = "номер аудита не целое число"
 NO_AUDIT: Final = "аудита № {} нет"
@@ -68,7 +71,17 @@ async def hold(session: AsyncSession, audit_id: object, job_id: object) -> Held:
         return Held(False, NOT_RUNNING.format(audit_id, WORDS[audit.status]))
     if audit.job_id != job_id:
         return Held(False, OTHER_JOB.format(audit_id))
+    await _beat(session, audit_id)
     return Held(True, HELD.format(audit_id))
+
+
+async def _beat(session: AsyncSession, audit_id: int) -> None:
+    """Отметка жизни под замком строки — часы базы в миг записи: `now()` стоял бы на начале
+    транзакции, до ожидания замка."""
+    moment = func.clock_timestamp()
+    old = or_(Audit.beat_at.is_(None), Audit.beat_at < moment - timedelta(seconds=BEAT_SECONDS))
+    query = update(Audit).where(Audit.id == audit_id, old).values(beat_at=moment)
+    await session.execute(query.execution_options(synchronize_session=False))
 
 
 async def hold_answer(session: AsyncSession, audit_id: object) -> Held:

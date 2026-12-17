@@ -1,5 +1,6 @@
 """Исполнитель этапов аудита (Ч3.3б): этапы по списку с этапа из строки аудита; граница перед
-этапом — одна фиксация (Р4); сбой этапа — причина новой сессией (Р5); потолок задачи — наружу (Р6);
+этапом — одна фиксация (Р4); сбой этапа — новой сессией (Р5): продолжение со сроком, а на
+исчерпанном счёте — остановка с причиной (Ч3.4); потолок задачи — наружу (Р6);
 мягкий срок — от захвата этой задачей (Р7).
 
 Боевой список в Ч3.3 пуст (В5): этапы и их пачки — Части 4–7, тесты дают свой. Этап — имя (оно в
@@ -19,15 +20,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import enum
 import logging
 import time
 import traceback
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import Final, NamedTuple
 
 from rq.timeouts import JobTimeoutException
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from ai_geo_audit.audits.closing import LIMIT as ATTEMPT_LIMIT
@@ -35,11 +38,14 @@ from ai_geo_audit.audits.closing import expire_step, finish_step
 from ai_geo_audit.audits.domain import AuditRefusedError
 from ai_geo_audit.audits.hold import hold, hold_answer
 from ai_geo_audit.audits.models import Audit, AuditStatus
+from ai_geo_audit.audits.returns import after_failure
 from ai_geo_audit.audits.status import change_status
 from ai_geo_audit.audits.steps import LIMIT as TRIES_LIMIT
 from ai_geo_audit.audits.steps import Claim, ClaimState, claim_step, next_attempt
+from ai_geo_audit.config.watch_limits import ANSWER_MARGIN_SECONDS
 from ai_geo_audit.reports.stage import run_file
 from ai_geo_audit.reports.state import FILE_STAGE
+from ai_geo_audit.watch import notices
 from ai_geo_audit.worker import stop
 
 log = logging.getLogger("ai_geo_audit.worker")
@@ -48,9 +54,6 @@ NO_STAGES: Final = "этапов аудита ещё нет"
 NOT_LISTED: Final = "этап {}: нет в списке этапов"
 SOFT_LATE: Final = "этап {}: мягкий срок вышел"
 STAGE_FAILED: Final = "этап {}: сбой {}"
-#: Запас на запись ответа сверх срока запроса, с: вдвое больше предела ожидания замка действия
-#: (Ч3.5а) — ответ у самого срока не проигрывает закрытию попытки новой задачей.
-ANSWER_MARGIN_SECONDS: Final = 10
 
 
 class Ended(enum.Enum):
@@ -65,6 +68,7 @@ class Outcome(enum.Enum):
 
     GOING = "идёт"
     QUEUED = "в очереди"
+    LATER = "в очереди до срока"
     DONE = "готов"
     FAILED = "остановлен сбоем"
     LOST = "потерян"
@@ -211,7 +215,7 @@ async def _stage(work: Work, stage: Stage, claimed: float) -> Outcome:
     except Exception as error:
         kind = type(error).__name__
         log.warning("этап %s: сбой %s; кадры: %s", stage.name, kind, _frames(error))
-        return await _write(work, None, AuditStatus.FAILED, STAGE_FAILED.format(stage.name, kind))
+        return await _failed(work, STAGE_FAILED.format(stage.name, kind))
     if ended is Ended.STOPPED:
         return await _write(work, None, AuditStatus.QUEUED, None)
     return Outcome.GOING
@@ -249,8 +253,10 @@ async def _row_stage(work: Work) -> str | Outcome | None:
 async def _write(
     work: Work, stage: str | None, to: AuditStatus | None, reason: str | None
 ) -> Outcome:
-    """Одна фиксация под `hold`: этап, причина, статус; не держит — откат, записи нет."""
+    """Одна фиксация под `hold`: этап, причина, статус; не держит — откат, записи нет. Остановка
+    (у неё есть причина) — с сообщением инженеру после фиксации."""
     async with AsyncSession(work.engine, expire_on_commit=False) as session:
+        beat = None if reason is None else await last_beat(session, work.audit)
         held = await hold(session, work.audit, work.job)
         if not held.holds:
             await session.rollback()
@@ -262,7 +268,38 @@ async def _write(
         if to is not None:
             await change_status(session, await session.get_one(Audit, work.audit), to)
         await session.commit()
+    if reason is not None and beat is not None:
+        await tell_stopped(work.audit, reason, beat)
     return Outcome.GOING if to is None else _BY_STATUS[to]
+
+
+async def _failed(work: Work, reason: str) -> Outcome:
+    """Сбой этапа — одна фиксация под `hold`: «в очередь» со сроком или, когда счёт исчерпан,
+    «остановлен сбоем» с сообщением инженеру; не держит — откат, записи нет."""
+    async with AsyncSession(work.engine, expire_on_commit=False) as session:
+        beat = await last_beat(session, work.audit)
+        held = await hold(session, work.audit, work.job)
+        if not held.holds:
+            await session.rollback()
+            return Outcome.LOST
+        status = await after_failure(session, await session.get_one(Audit, work.audit), reason)
+        await session.commit()
+    if status is not AuditStatus.FAILED:
+        return Outcome.LATER
+    await tell_stopped(work.audit, reason, beat)
+    return Outcome.FAILED
+
+
+async def last_beat(session: AsyncSession, number: int) -> datetime:
+    """Последняя отметка жизни аудита; нет её — сейчас. Читают до `hold`: сверка сама отмечает
+    жизнь, и после неё в строке — миг остановки, а не последней вести."""
+    beat = (await session.execute(select(Audit.beat_at).where(Audit.id == number))).scalar()
+    return beat or datetime.now(UTC)
+
+
+async def tell_stopped(number: int, reason: str, beat: datetime) -> None:
+    """Сообщение об остановке — вне цикла событий; не принято — строку ERROR пишет постановка."""
+    await asyncio.to_thread(notices.stopped, number, reason, beat)
 
 
 def _frames(error: BaseException) -> str:

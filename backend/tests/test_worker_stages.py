@@ -17,6 +17,7 @@ from typing import Any
 import asyncpg
 import dbtools
 import pytest
+import watchtools
 from rq.timeouts import JobTimeoutException
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from test_audits_claim import audit, job, reason, state, take
@@ -27,9 +28,10 @@ from ai_geo_audit.audits.status import change_status
 from ai_geo_audit.worker import stages, stop
 from ai_geo_audit.worker.stages import Ended, Outcome, Stage, Work
 
-pytestmark = pytest.mark.usefixtures("hang_dump")
-
 Run = Callable[[Work], Awaitable[Ended]]
+#: Остановка аудита ставит сообщение инженеру (Ч3.4) — в Redis теста, а не машины.
+on_stand = watchtools.on_stand
+pytestmark = pytest.mark.usefixtures("hang_dump", "on_stand")
 
 
 @pytest.fixture(autouse=True)
@@ -130,14 +132,15 @@ async def test_a525_an_audit_paused_during_a_is_lost_at_the_boundary_without_a_w
 async def test_a526_a_failing_stage_stops_the_audit_by_class_without_the_text(
     committed: AsyncEngine, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A526 (1), исполнителем: «b» бросает исключение с меткой — «остановлен сбоем», этап «b»,
-    причина «этап b: сбой ValueError»; метки нет в базе и в журнале, в журнале — этап и класс."""
+    """A526 (1), исполнителем: «b» бросает исключение с меткой, продолжений больше нет (Ч3.4: счёт
+    2) — «остановлен сбоем», этап «b», причина «этап b: сбой ValueError»; метки нет в базе и в
+    журнале, в журнале — этап и класс."""
     mark = secrets.token_hex(16)
 
     async def fails(work: Work) -> Ended:
         raise ValueError(mark)
 
-    await insert_committed(*BASE, audit("first"))
+    await insert_committed(*BASE, audit("first", returns=2))
     listed(monkeypatch, a=done, b=fails)
     with caplog.at_level(logging.INFO, logger="ai_geo_audit.worker"):
         number, ended = await go(committed)

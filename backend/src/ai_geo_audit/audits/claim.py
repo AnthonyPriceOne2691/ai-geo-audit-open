@@ -2,7 +2,8 @@
 
 Порядок спеки: в начатой транзакции — отказ до запросов, её не трогаем; номер задачи и первый
 этап — до базы; первыми запросами — предел ожидания 5 с и замок; N — из настройки без кэша; счёт
-«в работе»; охрана номера; первый ждущий по `QUEUE_ORDER`; `change_status` и колонки захвата той же
+«в работе»; охрана номера; первый по `QUEUE_ORDER` из ждущих, кому пора (`ready`, Ч3.4: срок
+продолжения наступил, сайт свободен); `change_status` и колонки захвата с отметкой жизни той же
 транзакцией; фиксация. Код 55P03 — откат, затем исход «захват занят дольше 5 с»: транзакция после
 55P03 сорвана (проба 1 шага 0); числа — взятые до отката (L354). Иной сбой, и на фиксации, —
 откат и он же наружу: его читает воркер — строка журнала с именем класса, аудит как был (спека
@@ -16,12 +17,13 @@ import re
 from dataclasses import dataclass
 from typing import Final, NamedTuple, cast
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import exists, func, select, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ai_geo_audit.audits.domain import AuditRefusedError
-from ai_geo_audit.audits.models import Audit, AuditMode, AuditStatus
+from ai_geo_audit.audits.models import Audit, AuditStatus
+from ai_geo_audit.audits.ready import queue_order, ready
 from ai_geo_audit.audits.status import change_status
 from ai_geo_audit.settings import values
 from ai_geo_audit.storage import locks
@@ -31,15 +33,8 @@ LOCK_WAIT_SECONDS: Final = 5
 _LOCK_NOT_AVAILABLE: Final = "55P03"
 JOB_ID: Final = re.compile(r"ring-[0-9a-f]{32}")
 STAGE: Final = re.compile(r"[a-z][a-z_]{0,39}")
-#: Порядок очереди — одним выражением, его берёт место в очереди Ч3.9: продолженный (`started_at`
-#: есть) раньше нового, срочный раньше экономного, затем время создания и номер; по возрастанию
-#: «ложь» раньше «истины».
-QUEUE_ORDER: Final = (
-    Audit.started_at.is_(None),
-    Audit.mode != AuditMode.URGENT,
-    Audit.created_at,
-    Audit.id,
-)
+#: Порядок очереди — одним выражением (`queue_order`), его берёт место в очереди Ч3.9.
+QUEUE_ORDER: Final = queue_order(Audit)
 NOT_FRESH: Final = "захват — с новой транзакции: закройте начатую и повторите"
 BAD_JOB: Final = "номер задачи не по образцу: ring- и 32 знака 0–9, a–f"
 BAD_STAGE: Final = "первый этап не по образцу: строчная латиница и _, с буквы, до 40 знаков"
@@ -47,6 +42,7 @@ BUSY: Final = "захват занят дольше {} с"
 NO_SLOTS: Final = "слотов нет: в работе {} из {}"
 HOLDS: Final = "задача {} уже держит аудит № {}"
 NO_WAITING: Final = "в очереди нет ждущих аудитов"
+NOT_YET: Final = "ждущим аудитам пока не пора: ждут срока продолжения или своего сайта"
 TAKEN: Final = "взят аудит № {}: в работе {} из {}"
 
 
@@ -117,14 +113,16 @@ async def _work(
         return Claimed(None, running, limit, HOLDS.format(job_id, held))
     first = (
         select(Audit)
-        .where(Audit.status == AuditStatus.QUEUED)
+        .where(ready())
         .order_by(*QUEUE_ORDER)
         .limit(1)
         .execution_options(populate_existing=True)
     )
     audit = (await session.execute(first)).scalar()
     if audit is None:
-        return Claimed(None, running, limit, NO_WAITING)
+        queued = select(exists().where(Audit.status == AuditStatus.QUEUED))
+        waiting = (await session.execute(queued)).scalar_one()
+        return Claimed(None, running, limit, NOT_YET if waiting else NO_WAITING)
     changed = await change_status(session, audit, AuditStatus.RUNNING)
     if not changed.written:
         return Claimed(None, running, limit, changed.words)
@@ -135,6 +133,8 @@ async def _work(
             job_id=job_id,
             started_at=func.coalesce(Audit.started_at, func.now()),
             stage=func.coalesce(Audit.stage, first_stage),
+            beat_at=func.clock_timestamp(),
+            resume_at=None,
         )
         .execution_options(synchronize_session=False)
     )

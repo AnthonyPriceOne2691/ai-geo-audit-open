@@ -1,7 +1,8 @@
 """Подставные команды памятки для шага живого подъёма (6в-5; A213): проверочная строка,
-восстановление по рецепту и разовые наблюдения. Сами команды и их суд — в
-`test_stack_oracle_observe.py`; здесь — их место в ходе шага: позиция среди команд подставной
-машины, аргументы `up` восстановления, вывод — в `said` шага, красное — по имени."""
+восстановление по рецепту, разовые наблюдения и стенд прокси хоста (6б-2). Сами команды и их суд —
+в `test_stack_oracle_observe.py` и `test_stack_oracle_proxy.py`; здесь — их место в ходе шага:
+позиция среди команд подставной машины, аргументы `up` восстановления, вывод — в `said` шага,
+красное — по имени."""
 
 from __future__ import annotations
 
@@ -19,7 +20,8 @@ RESTORED = (
 OBSERVED = "наблюдений памятки 10 — по ожидаемому"
 #: Вывод рецепта и наблюдений — в `said`: его ищет поиск значений.
 RECIPE_OUT, SEEN_OUT = "вывод рецепта памятки\n", "вывод наблюдений памятки\n"
-NAMES = ("plant", "restore", "observe")
+PROXY, PROXY_OUT = "прокси: стенд — ок", "вывод стенда прокси\n"
+NAMES = ("plant", "proxied", "restore", "observe")
 
 
 class Memo:
@@ -39,6 +41,13 @@ class Memo:
 
     def plant(self, _run: Any) -> None:
         self.mark("plant")
+
+    def proxied(self, _run: Any, said: list[str], prior: dict[str, str]) -> str:
+        """Стенд прокси зовёт и `verify --proxy` — со строкой хранилища: в общем `said` она сбила бы
+        счёт сверок шага."""
+        said.append(PROXY_OUT + self.up_out)
+        self.mark("proxied", prior)
+        return PROXY
 
     def restore(
         self,

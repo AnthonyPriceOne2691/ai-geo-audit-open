@@ -7,6 +7,7 @@ TLS. Подставной прокси пишет строки журналов 
 from __future__ import annotations
 
 import base64
+import dataclasses
 import hashlib
 import importlib
 import json
@@ -48,6 +49,8 @@ GATEWAY = "203.0.113.9"
 NOW = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
 #: Сжатые сроки: прокси закрывает молчащее соединение через 0,3 с.
 QUIET = 0.3
+#: Окно незаконченных заголовков — своё: их срок у настоящего nginx чужой.
+HEADERS = (0.1, 2.0)
 
 
 def probes() -> ModuleType:
@@ -104,6 +107,8 @@ class Fake:
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server: Any
+    #: Срок тела и молчания после ответа; срок первых заголовков — `timeout`.
+    quiet = QUIET
 
     def log_message(self, *_args: object) -> None:
         pass
@@ -130,7 +135,12 @@ class Handler(BaseHTTPRequestHandler):
             status = 502 if "health-down" in fake.spoils else 200
             return status, list(WEB_HEALTH), b'{"status": "ok"}' * (status == 200)
         if path.startswith("/api/"):
-            return 404, [("Content-Type", "application/json")], b'{"detail": "nope"}'
+            gate = api_probes.sample("signed-out")
+            body = json.dumps(gate["body"], ensure_ascii=False).encode()
+            if "no-gate" in fake.spoils:
+                return 404, [("Content-Type", "application/json")], b'{"detail": "nope"}'
+            mine = "other-403" not in fake.spoils
+            return gate["status"], [*gate["headers"].items()] if mine else [], body
         if path == "/assets/app.js":
             status = 404 if "no-asset" in fake.spoils else 200
             return status, [("Content-Type", "text/javascript")], b"app"
@@ -179,6 +189,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def answer(self, method: str) -> None:
         fake: Fake = self.server.fake
+        self.connection.settimeout(self.quiet)
         path = self.path.split("?")[0]
         addr = self.client_address[0]
         auth = self.headers.get("Authorization")
@@ -298,11 +309,17 @@ def direct(path: str) -> Any:
 
 class Stand:
     """Подставной прокси, обычный порт и проба к ним; `quiet` — через сколько прокси закрывает
-    молчащее соединение."""
+    молчащее соединение, `first` — через сколько незаконченные заголовки нового соединения."""
 
-    def __init__(self, spoils: set[str], quiet: float = QUIET, password: str | None = PASSWORD):
+    def __init__(
+        self,
+        spoils: set[str],
+        quiet: float = QUIET,
+        password: str | None = PASSWORD,
+        first: float = QUIET,
+    ):
         self.fake = Fake(spoils)
-        handler = type("Quiet", (Handler,), {"timeout": quiet})
+        handler = type("Quiet", (Handler,), {"timeout": first, "quiet": quiet})
         self.servers = [serve(handler, self.fake), serve(Plain, self.fake)]
         target = http().Target(
             SITE,
@@ -310,7 +327,9 @@ class Stand:
             plain_port=self.servers[1].server_address[1],
             secure=False,
         )
-        pace = probes().Pace(closed=(0.2, 0.8), idle=0.8, burst=40, threads=10, refused=15)
+        pace = probes().Pace(
+            closed=(0.2, 0.8), headers=HEADERS, idle=0.8, burst=40, threads=10, refused=15
+        )
         self.probe = probes().Probe(
             target=target,
             journals=Journals(self.fake),
@@ -766,11 +785,14 @@ def test_a202_broken_connection_and_plain_port_are_not_a_refusal() -> None:
         ("server-version", "отказ 429: Server не nginx без версии"),
         ("web-header", "страница: заголовки web изменены: cache-control"),
         ("no-asset", "файл сборки: 404 вместо 200"),
+        ("no-gate", "api без пропуска: 404 вместо 403"),
+        ("other-403", "api без пропуска: 403, но не «signed-out» сервиса"),
     ],
 )
 def test_a203_each_answer_has_the_three_headers_once(stand: Any, spoil: str, why: str) -> None:
     """A203, вторая строка: шесть видов ответов — по одному своему заголовку, `Server` без
-    версии; заголовки web проходят без изменений."""
+    версии; заголовки web проходят без изменений. Без пропуска api отвечает воротами входа —
+    образцом `signed-out` договора, а не 404: незнакомый путь закрыт раньше маршрута."""
     rows = probes().verify(stand(spoil).probe)
     assert [item.state for item in rows if why in item.text] == ["красное"], rows
 
@@ -828,11 +850,61 @@ def test_a210_slow_answer_is_408_and_does_not_reach_api(stand: Any, spoil: str, 
 
 
 def test_a210_slow_client_is_closed_in_time(stand: Any) -> None:
-    """A210, вторая строка: заголовки не закончены и тело не дошло — соединение закрыто в окне
-    срока, ответ только 408, до api не дошло; молчащее соединение после ответа закрыто в срок.
-    Прокси, что держит молчащего дольше окна, — красное."""
+    """A210, вторая строка: тело не дошло — соединение закрыто в окне своего срока, ответ только
+    408, до api не дошло; молчащее соединение после ответа закрыто в срок. Прокси, что держит
+    молчащего дольше окна, — красное."""
     assert probes().slow(stand().probe).state == "ок"
     began = time.monotonic()
     found = probes().slow(stand(quiet=1.5).probe)
-    assert found.state == "красное" and "закрыто через" in found.text
+    assert found.state == "красное" and "тело не дошло: закрыто через" in found.text
+    assert "заголовки не закончены" not in found.text
     assert time.monotonic() - began < 15
+
+
+def test_a210_unfinished_headers_are_judged_by_their_own_window(
+    stand: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A210, вторая строка: срок незаконченных заголовков — у сервера по умолчанию на порту, а не у
+    нашего блока: дольше окна тела — ещё «ок», и строка называет секунды; раньше своего окна —
+    красное; позже — «предупреждение» с секундами, и закрыто ли к концу пробы, не важно."""
+    found = probes().slow(stand(first=1.2).probe)
+    assert (found.state, found.text) == (
+        "ок",
+        "медленный клиент закрыт в срок, до api не дошёл; заголовки — через 1 с",
+    )
+    late = probes().slow(stand(first=2.6).probe)
+    assert late.state == "предупреждение"
+    assert "заголовки держат соединение 3 с и дольше, ждали до 2;" in late.text
+    quick = stand().probe
+    quick.pace = dataclasses.replace(quick.pace, headers=(0.6, 2.0))
+    soon = probes().slow(quick)
+    assert soon.state == "красное" and "заголовки не закончены: закрыто через 0 с" in soon.text
+    monkeypatch.setattr(probes(), "GRACE", 0.2)
+    never = probes().slow(stand(first=5).probe)
+    assert never.state == "предупреждение" and "держат соединение 2 с" in never.text
+
+
+@pytest.mark.parametrize("first", [0.3, 2.6])
+@pytest.mark.parametrize("journal", ["web", "api"])
+def test_a210_an_unfinished_request_in_a_journal_is_red(
+    stand: Any, journal: str, first: float
+) -> None:
+    """A210, вторая строка: незаконченный запрос в журнале web или api — красное, сколько бы ни
+    держалось соединение; «предупреждение» остаётся только за тем, что до сервиса не дошёл."""
+    made = stand(first=first)
+    path = probes().UNFINISHED
+    if journal == "web":
+        made.fake.web.append(f"2026-12-14T09:00:00+00:00 GET {path} 408 0.001 127.0.0.1")
+    else:
+        made.fake.log_api(uuid.uuid4().hex, "127.0.0.1", path)
+    found = probes().slow(made.probe)
+    assert found.state == "красное"
+    assert "незаконченный запрос дошёл до web или api: 1" in found.text
+
+
+def test_a210_the_header_window_covers_the_default_of_nginx() -> None:
+    """A210: у сервера по умолчанию своего срока заголовков может не быть — тогда у него обычные
+    60 с nginx: окно их вмещает, а срок тела — прежний, наш."""
+    pace = probes().Pace()
+    assert pace.headers[0] < 10 and 60 < pace.headers[1] < 65
+    assert pace.closed == (10.0, 13.0)

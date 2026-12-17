@@ -1,7 +1,9 @@
-// A1621: слова экрана — из одного словаря. Тексты причин, отказов и подсказок Ч1.10б — значения
-// `words.ts`; в модулях экрана сеанса строк на русском нет — ни в строках кода, ни в тексте разметки.
-// Обход модулей читает их разбором TypeScript: комментарии и имена — не строки экрана. Прежней
-// причины «Сеанс закончился» нет нигде на экране: ни в словаре, ни в строках модулей приложения.
+// A1621, A1645: слова экрана — из одного словаря. Тексты причин, отказов и подсказок Ч1.10б, слова
+// меню, «нет права», «нет такой страницы» и заголовки рамы Ч1.11 — значения `words.ts`; слова прав —
+// те же, что у сервера (Ч1.7в). В модулях экрана сеанса и рамы строк на русском нет — ни в строках
+// кода, ни в тексте разметки. Обход модулей читает их разбором TypeScript: комментарии и имена — не
+// строки экрана. Прежней причины «Сеанс закончился» нет нигде на экране: ни в словаре, ни в строках
+// модулей приложения.
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,11 +11,16 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
+import { PAGES } from './shell/pages';
 import { words } from './words';
 
 const SRC = dirname(fileURLToPath(import.meta.url));
 const CYRILLIC = /\p{Script=Cyrillic}/u;
 const OLD_ENDED = /сеанс закончился/iu;
+/** Право образца для слов-функций: фраза «нет права» называет его словами. */
+const RIGHT = 'Основные настройки';
+/** Слова прав сервера — таблица `RIGHT_WORDS` модуля прав (Ч1.7в). */
+const RIGHTS_PY = join(SRC, '..', '..', 'backend', 'src', 'ai_geo_audit', 'access', 'rights.py');
 
 /** Строки критериев 1–7 спеки Ч1.10б — литералами спеки (L36, L317). */
 const PHRASES = [
@@ -58,7 +65,11 @@ function texts(value: unknown): string[] {
   if (typeof value === 'string') return [value];
   if (typeof value === 'function') {
     const say = value as (n: number) => unknown;
-    return [...texts(say(2)), ...texts(say(30))];
+    return [
+      ...texts(say(2)),
+      ...texts(say(30)),
+      ...texts((value as (s: string) => unknown)(RIGHT)),
+    ];
   }
   if (typeof value === 'object' && value !== null) return Object.values(value).flatMap(texts);
   return [];
@@ -83,12 +94,22 @@ function screenStrings(source: string, name: string): string[] {
   return found;
 }
 
-/** Модули экрана сеанса и заглушки с блоком «кто я» — без тестов. */
+/** Модули экрана сеанса, рамы и заглушки — без тестов. */
 function screenModules(): string[] {
-  const session = readdirSync(join(SRC, 'session'))
-    .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file))
-    .map((file) => join('session', file));
-  return [...session, 'StubPage.tsx'];
+  const inDir = (dir: string): string[] =>
+    readdirSync(join(SRC, dir))
+      .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file))
+      .map((file) => join(dir, file));
+  return [...inDir('session'), ...inDir('shell'), 'StubPage.tsx'];
+}
+
+/** Слова прав сервера: строки `Right.<код>: "<слова>"` блока `RIGHT_WORDS`. */
+function serverRightWords(): Record<string, string> {
+  const source = readFileSync(RIGHTS_PY, 'utf8');
+  const block = /RIGHT_WORDS = \{([^}]*)\}/.exec(source)?.[1] ?? '';
+  return Object.fromEntries(
+    [...block.matchAll(/Right\.(\w+): "([^"]+)"/g)].map(([, k, v]) => [k, v]),
+  );
 }
 
 /** Все модули приложения без тестов и их помощников из `test/`. */
@@ -132,5 +153,31 @@ describe('A1621: слова экрана — из words.ts', () => {
       "const d = 'latin';",
     ].join('\n');
     expect(screenStrings(source, 'probe.tsx')).toEqual(['строка', 'шаблон', 'хвост', 'разметка']);
+  });
+});
+
+/** Строки критериев 1–8 спеки Ч1.11 — литералами спеки (L36, L317). */
+const FRAME_PHRASES = [
+  'Меню',
+  'На начальную',
+  'Такой страницы нет',
+  'Действие «Основные настройки» не выдано этой учётке — права выдаёт Админ',
+];
+
+describe('A1645: слова рамы — из words.ts', () => {
+  it('A1645: «нет права», «нет такой страницы», название меню и ссылка на начальную — значения словаря', () => {
+    const all = new Set(texts(words));
+    expect(FRAME_PHRASES.filter((phrase) => !all.has(phrase))).toEqual([]);
+  });
+
+  it('A1645: слова меню и заголовков — слова страниц сборки из словаря', () => {
+    const all = new Set(texts(words));
+    expect(PAGES.map((page) => page.title).filter((title) => !all.has(title))).toEqual([]);
+  });
+
+  it('A1645: слова прав — те же, что у сервера: таблица прав модуля сервиса', () => {
+    const server = serverRightWords();
+    expect(Object.keys(server)).toHaveLength(5);
+    expect(words.rights).toEqual(server);
   });
 });

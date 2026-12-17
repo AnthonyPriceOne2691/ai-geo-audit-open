@@ -1,7 +1,7 @@
 // Сборка набора (A1684–A1687): блоки каталога и галочка блока, счёт отмеченного, слово блока
 // AI-видимости, проверка имени, описания и состава до отправки, знак правки и тела шагов — по
 // договору маршрутов наборов Ч2.3 и правилам слоя данных наборов.
-import type { Catalog, Models, SetCard, SetItem, SetPage, SetVersion } from '../api/sets';
+import type { Catalog, Models, SetCard, SetItem, SetVersion } from '../api/sets';
 import { words } from '../words';
 
 const NAME_LIMIT = 200;
@@ -167,22 +167,6 @@ export const draftBody = (expected: Sign, chosen: ReadonlySet<string>, models: M
   codes: sorted(chosen),
   platform_models: models,
 });
-
-/** Строки списка по страницам — без повторов: набор, что съехал на следующую страницу, — один раз. */
-export function rowsOf(pages: readonly SetPage[]): SetItem[] {
-  const seen = new Map<number, SetItem>();
-  for (const item of pages.flatMap((page) => page.items)) {
-    if (!seen.has(item.id)) seen.set(item.id, item);
-  }
-  return [...seen.values()];
-}
-
-/** Сдвиг следующей страницы — сколько строк уже пришло; всё пришло или страница пуста — конец. */
-export function nextOffset(pages: readonly SetPage[]): number | undefined {
-  const last = pages.at(-1);
-  const loaded = pages.reduce((sum, page) => sum + page.items.length, 0);
-  return last !== undefined && last.items.length > 0 && loaded < last.total ? loaded : undefined;
-}
 
 /** Состояние набора словами (A1680). */
 export function statusWord(item: SetItem): string {

@@ -14,6 +14,31 @@
   white-space: nowrap;
 }
 
+/* Ряд отборов (Ч3.12г1, A1907): в ряд с переносом, подписями по верху; кнопка сброса — по низу
+   полей. Списки — своей ширины токеном, а не по самому длинному имени набора. */
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--mantine-spacing-md);
+  align-items: flex-start;
+  margin-top: var(--mantine-spacing-md);
+}
+
+.filters > button {
+  align-self: flex-end;
+}
+
+.choice {
+  flex: 0 1 var(--audit-choice-width);
+  min-width: 0;
+}
+
+.statuses {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--mantine-spacing-xs) var(--mantine-spacing-md);
+}
+
 /* Сообщение строкой во всю ширину — «пусто» и сбой с «Повторить запрос» — переносится: запрет
    темы (`.cell`) растянул бы ячейку по тексту, и карточка обрезала бы кнопку. */
 .table td[colspan] {
@@ -21,6 +46,25 @@
 }
 
 @media (max-width: 48em) {
+  /* Отборы — в столбец, поля во всю ширину. */
+  .filters {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .filters > button {
+    align-self: stretch;
+  }
+
+  .choice {
+    flex: none;
+  }
+
+  .statuses {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
   .table thead {
     display: none;
   }

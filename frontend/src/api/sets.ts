@@ -131,6 +131,33 @@ export const isOutcome = exactly<Outcome>({
 export const getSets = (offset = 0, options: GetOptions = {}): Promise<SetPage> =>
   getJson(`${SETS_PATH}?limit=${PAGE}&offset=${offset}`, isSetPage, options);
 
+/** Строки списка по страницам — без повторов: набор, что съехал на следующую страницу, — один раз. */
+export function rowsOf(pages: readonly SetPage[]): SetItem[] {
+  const seen = new Map<number, SetItem>();
+  for (const item of pages.flatMap((page) => page.items)) {
+    if (!seen.has(item.id)) seen.set(item.id, item);
+  }
+  return [...seen.values()];
+}
+
+/** Сдвиг следующей страницы — сколько строк уже пришло; всё пришло или страница пуста — конец. */
+export function nextOffset(pages: readonly SetPage[]): number | undefined {
+  const last = pages.at(-1);
+  const loaded = pages.reduce((sum, page) => sum + page.items.length, 0);
+  return last !== undefined && last.items.length > 0 && loaded < last.total ? loaded : undefined;
+}
+
+/** Все наборы списка, страницами до `total`: сбой любой страницы — ошибка, части списка нет. */
+export async function getAllSets(options: GetOptions = {}): Promise<SetItem[]> {
+  const pages: SetPage[] = [];
+  let next: number | undefined = 0;
+  while (next !== undefined) {
+    pages.push(await getSets(next, options));
+    next = nextOffset(pages);
+  }
+  return rowsOf(pages);
+}
+
 export const getCatalog = (options: GetOptions = {}): Promise<Catalog> =>
   getJson(`${SETS_PATH}/catalog`, isCatalog, options);
 

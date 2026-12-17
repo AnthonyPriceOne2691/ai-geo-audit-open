@@ -149,8 +149,31 @@ export const setPath = (id: number): string => `/api/sets/${id}`;
 /** Только «Все проверки» — своих наборов нет. */
 export const ONLY_ALL: SetPage = { items: [ITEMS_N[0] as SetItem], total: 1 };
 
+/** Набор списка с номером, именем и состоянием — без черновика рядом с активной версией. */
+export const setItem = (id: number, name: string, status: SetItem['status']): SetItem => ({
+  id,
+  name,
+  kind: id === 1 ? 'all_checks' : 'custom',
+  status,
+  active: status === 'active' ? { version_id: id * 10, number: 1 } : null,
+  draft: status === 'draft' ? { version_id: id * 10, number: 1, saves: 0 } : null,
+});
+
+/** `Н` спеки отборов (Ч3.12г): активные № 1 и № 4, № 9 — в архиве, № 12 — только черновик. */
+export const ITEMS_CHOICE: readonly SetItem[] = [
+  setItem(1, 'Все проверки', 'active'),
+  setItem(4, 'Набор А', 'active'),
+  setItem(9, 'Набор Б', 'archived'),
+  setItem(12, 'Набор В', 'draft'),
+];
+
+/** Ответ на первую страницу списка — его читают раздел наборов и отбор «Набор» у «Аудитов». */
+export function answerSetList(page: SetPage = ONLY_ALL): void {
+  answer('GET', listPath(), json(200, page));
+}
+
 /** Ответы раздела наборов: каталог и первая страница списка. */
 export function answerSets(page: SetPage = ONLY_ALL, catalog: Catalog = CATALOG_K): void {
   answer('GET', CATALOG_PATH, json(200, catalog));
-  answer('GET', listPath(), json(200, page));
+  answerSetList(page);
 }

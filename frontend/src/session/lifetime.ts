@@ -118,6 +118,8 @@ function useDeadlines(
 
 export interface Lifetime {
   warning: boolean;
+  /** Продления этой вкладки, что удались: рама перечитывает по ним «кто я» (Ч1.11, A1637). */
+  renewals: number;
   /** «Продолжить работу» — продление без шага (A1612). */
   goOn: () => void;
   /** Пропуск выдан при этой вкладке — вход, смена пароля: от него шаг и простой. */
@@ -131,6 +133,7 @@ export interface Lifetime {
 /** Жизнь входа, пока `active`: продление по действиям человека и сроки. */
 export function useLifetime(active: boolean, end: (why: Expiry | 'ended') => void): Lifetime {
   const [version, setVersion] = useState(0);
+  const [renewals, setRenewals] = useState(0);
   const issued = useRef<Issued | null>(null);
   const known = useRef<Pass | null>(readPass());
   const tried = useRef<Tried | null>(null);
@@ -160,6 +163,7 @@ export function useLifetime(active: boolean, end: (why: Expiry | 'ended') => voi
           if (readPass()?.token !== pass.token) return;
           savePass(next);
           note(next);
+          setRenewals((n) => n + 1);
         })
         // 403 `signed-out` — событие клиента, вход кончает провайдер (A1605); сбой — пропуск
         // прежний, следующее действие после шага — новое продление (A1606).
@@ -193,5 +197,8 @@ export function useLifetime(active: boolean, end: (why: Expiry | 'ended') => voi
   );
   const warning = useDeadlines(active, version, end, follow);
   const goOn = useCallback(() => renew(true), [renew]);
-  return useMemo(() => ({ warning, goOn, note, follow }), [warning, goOn, note, follow]);
+  return useMemo(
+    () => ({ warning, renewals, goOn, note, follow }),
+    [warning, renewals, goOn, note, follow],
+  );
 }

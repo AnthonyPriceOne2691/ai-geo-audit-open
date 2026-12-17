@@ -90,7 +90,7 @@ const bodyOf = (path: string, at = 0): unknown =>
 
 /** Рамка версии по её заголовку. */
 function versionBox(title: string): HTMLElement {
-  const box = screen.getByRole('heading', { level: 4, name: title }).parentElement;
+  const box = screen.getByRole('heading', { level: 3, name: title }).parentElement;
   if (box === null) throw new Error(`Нет рамки версии «${title}»`);
   return box;
 }
@@ -129,7 +129,7 @@ describe('A1682: состав набора на карточке', () => {
   it('A1682 К3: «альфа» — версии 1 и 2, дата, вариант моделей, состав по блокам, счёт и слово блока', async () => {
     await openCard(ALPHA, { canEdit: false });
     const card = await cardOf('альфа');
-    expect(within(card).getByRole('heading', { level: 3 }).textContent).toBe('альфа');
+    expect(within(card).getByRole('heading', { level: 2 }).textContent).toBe('альфа');
     expect(within(card).getByText('Короткий набор для первого знакомства')).toBeInTheDocument();
     const one = versionBox('Версия 1 · активная');
     expect(within(one).getByText('опубликована 02.12.2026')).toBeInTheDocument();
@@ -171,7 +171,7 @@ describe('A1682: состав набора на карточке', () => {
     const card = await cardOf('Гамма');
     expect(
       within(card)
-        .getAllByRole('heading', { level: 4 })
+        .getAllByRole('heading', { level: 3 })
         .map((h) => h.textContent),
     ).toEqual(['Версия 2 · в архиве']);
     const box = versionBox('Версия 2 · в архиве');
@@ -202,7 +202,7 @@ describe('A1682: состав набора на карточке', () => {
   it('A1683 К4: без права — карточка та же, кнопок шагов нет', async () => {
     await openCard(ALPHA, { canEdit: false });
     expect(within(await cardOf('альфа')).queryAllByRole('button')).toEqual([]);
-    expect(screen.getByRole('heading', { level: 4, name: 'Версия 2 · черновик' })).toBeVisible();
+    expect(screen.getByRole('heading', { level: 3, name: 'Версия 2 · черновик' })).toBeVisible();
   });
 });
 

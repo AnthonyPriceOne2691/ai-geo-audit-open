@@ -34,8 +34,14 @@ SITE_RE = re.compile(r"(?i)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-
 SHARED_RE = re.compile(
     r"\bzone=([\w-]+)|\blog_format\s+([\w-]+)|\bshared:([\w-]+)|\bkeys_zone=([\w-]+)"
 )
-#: Строки предупреждений и ошибок `nginx -t`.
-NOTICE_RE = re.compile(r"\[(?:warn|emerg|alert|crit|error)\]")
+#: Строки предупреждений и ошибок `nginx -t`. Время и номер процесса в сравнение не идут: они есть,
+#: когда журнал ошибок nginx — сам поток ошибок, и каждый раз новые.
+NOTICE_RE = re.compile(r"(\[(?:warn|emerg|alert|crit|error)\] )(?:\d+#\d+: )?(.*)")
+#: У чужих сайтов в `listen` есть `http2`, у нашего нет: nginx предупреждает о том файле, что стоит
+#: дальше, хоть о нашем (проба 2026-12-15, nginx 1.27.5). Первое — сокет, о котором речь.
+MIXED_RE = re.compile(r"\[warn\] protocol options redefined for (\S+) in ")
+#: Прочие протоколы `listen`: разница с нашим — отказ, хотя бы рядом был и `http2`.
+PROTOCOLS = frozenset({"ssl", "proxy_protocol", "quic"})
 #: Сокеты, где сервер по умолчанию машины нужен всегда — и файлу одного обычного порта: второй порт
 #: понадобится после выпуска сертификата.
 SOCKETS = ("0.0.0.0:443", "0.0.0.0:80")
@@ -66,8 +72,9 @@ def pause() -> None:
 @dataclass
 class Job:
     """С чем работают `proxy install` и `proxy rollback`: свои пути, исполнитель, каталог копии,
-    проба кода чужого сайта по имени и ответа на чужое имя, строка хода; владелец — root, группа
-    nginx — для файла паролей."""
+    проба кода чужого сайта по имени и ответа на чужое имя, строка хода; владелец — root. Группа
+    nginx для файла паролей — вызовом: её читают из конфига машины, а его сперва надо вылечить от
+    оборванного хода."""
 
     places: Places
     runner: Runner
@@ -76,7 +83,7 @@ class Job:
     stranger: Callable[[], object]
     say: Callable[[str], None]
     uid: int
-    gid: int
+    gid: Callable[[], int]
     nginx: Nginx = field(default_factory=Nginx)
     settle: Callable[[], None] = pause
 
@@ -128,14 +135,28 @@ def socket_of(address: str) -> str:
     return f"{'0.0.0.0' if host == '*' else host}:{port}"
 
 
+def listens(text: str) -> list[tuple[str, set[str]]]:
+    """Строки `listen` файла nginx: сокет и слова после адреса."""
+    rows = [match[1].split() for match in LISTEN_RE.finditer(text)]
+    return [(socket_of(words[0]), set(words[1:])) for words in rows]
+
+
 def sockets(text: str, *, default: bool = False) -> set[str]:
     """Сокеты файла nginx; `default` — только с явным сервером по умолчанию."""
-    rows = [match[1].split() for match in LISTEN_RE.finditer(text)]
     return {
-        socket_of(words[0])
-        for words in rows
-        if not default or {"default_server", "default"} & set(words)
+        socket
+        for socket, words in listens(text)
+        if not default or {"default_server", "default"} & words
     }
+
+
+def mixed_http2(conf: str, foreign: Mapping[str, str]) -> set[str]:
+    """Наши сокеты, где у чужих сайтов в `listen` есть `http2`, а прочие протоколы — как у нас:
+    только о них «protocol options redefined» — не отказ."""
+    ours = {socket: words & PROTOCOLS for socket, words in listens(conf)}
+    theirs = [row for text in foreign.values() for row in listens(text) if row[0] in ours]
+    other = {socket for socket, words in theirs if words & PROTOCOLS != ours[socket]}
+    return {socket for socket, words in theirs if "http2" in words} - other
 
 
 def other_sites(foreign: Mapping[str, str]) -> list[str]:
@@ -176,7 +197,7 @@ def checks(job: Job, site: str, conf: str, foreign: Mapping[str, str]) -> None:
     live = job.places.letsencrypt / "live" / site / "fullchain.pem"
     if not plain(conf) and not live.is_file():
         raise RefusedError("сертификата на имя сайта нет — сначала `cert`")
-    if problems := password_problems(job.places, job.runner, uid=job.uid, gid=job.gid):
+    if problems := password_problems(job.places, job.runner, uid=job.uid, gid=job.gid()):
         raise RefusedError("файл паролей: " + "; ".join(problems))
     link = job.places.enabled
     taken = link.exists() or link.is_symlink()
@@ -192,7 +213,7 @@ def same(job: Job, conf: str, snippet: str) -> bool:
 
 
 def notices(text: str) -> set[str]:
-    return {line for line in text.splitlines() if NOTICE_RE.search(line)}
+    return {found[1] + found[2] for found in NOTICE_RE.finditer(text)}
 
 
 def look(job: Job, names: Iterable[str]) -> Sight:
@@ -252,17 +273,19 @@ def lay(job: Job, conf: str, snippet: str) -> None:
 
 
 def restore(job: Job) -> None:
-    """Прежнее состояние из копии: файлы — копиями или сняты, ссылка — снята, если её не было."""
+    """Прежнее состояние из копии: файлы — копиями или сняты, ссылка — снята, если её не было.
+    Снимается она первой: ссылка в никуда не дала бы nginx машины подняться."""
     places, backup = job.places, job.backup
+    first = (backup / FIRST).exists()
+    if first:
+        unlink(places.enabled)
     for target, name in ((places.site, SITE_COPY), (places.snippet, SNIPPET_COPY)):
         text = read(backup / name)
         if text is None:
             drop(target)
         else:
             put(target, text.encode(), mode=0o644, uid=job.uid, gid=-1)
-    if (backup / FIRST).exists():
-        unlink(places.enabled)
-    elif not places.enabled.is_symlink():
+    if not first and not places.enabled.is_symlink():
         os.symlink(places.site, places.enabled)
 
 
@@ -304,19 +327,28 @@ def resume(job: Job) -> None:
         job.say("прошлая установка оборвана — прежнее состояние возвращено")
 
 
-def swap(job: Job, conf: str, snippet: str, before: set[str]) -> None:
+def swap(job: Job, conf: str, snippet: str, before: set[str], forgiven: set[str]) -> None:
     """Запись, `nginx -t`, перезагрузка. Отказ, обрыв или молчащая команда — прежнее на место.
-    Метка снята только отказом до перезагрузки: после неё что поднял nginx — неизвестно."""
+    Метка снята только отказом до перезагрузки: после неё что поднял nginx — неизвестно.
+    Предупреждение о `http2` чужих сайтов на сокете из `forgiven` — не отказ: строка без пути и
+    имён."""
     put(job.backup / PENDING, b"", mode=0o600, uid=job.uid, gid=-1)
     try:
         lay(job, conf, snippet)
         code, after = nginx_test(job)
-        untouched = bool(code or after - before)
+        new = after - before
+        mixed = {line for line in new if (m := MIXED_RE.match(line)) and m[1] in forgiven}
+        untouched = bool(code or new - mixed)
         loaded = not untouched and reload(job)
     except BaseException:
         restore(job)
         raise
     if loaded:
+        if mixed:
+            job.say(
+                "nginx предупредил: protocol options redefined — у чужих сайтов в listen есть "
+                "http2, у нашего нет; установке это не мешает"
+            )
         return
     restore(job)
     nginx_test(job)
@@ -343,11 +375,17 @@ def install(job: Job, site: str, conf: str, snippet: str) -> None:
     before = look(job, other_sites(foreign))
     job.say(f"проверки до записи — ок; чужих сайтов: {len(before.codes)}")
     keep(job)
-    swap(job, conf, snippet, notes)
+    swap(job, conf, snippet, notes, mixed_http2(conf, foreign))
     job.settle()
     after = look(job, before.codes)
     if why := shifted(before, after):
-        left = back(job, restore, before)
+        try:
+            left = back(job, restore, before)
+        except RefusedError as failure:
+            raise RefusedError(
+                f"{why}; откат не загружен: {failure}; наш блок ещё может отвечать, повтор — "
+                "`proxy rollback`"
+            ) from None
         end = f"; откат сделан, но прежнее не вернулось: {left}" if left else " — откат сделан"
         raise RefusedError(why + end)
     drop(job.backup / PENDING)
@@ -355,9 +393,11 @@ def install(job: Job, site: str, conf: str, snippet: str) -> None:
 
 
 def rollback(job: Job) -> None:
-    """`proxy rollback` — одним шагом. Прежний файл — одного обычного порта: его поставил `cert`,
-    часть первой установки, и откат снимает всё своё — без порта TLS он вёл бы в никуда. Замер —
-    свой, до отката: со дня установки чужие сайты могли смениться."""
+    """`proxy rollback` — одним шагом; оборванный прошлый ход — сначала прежнее состояние: с
+    недописанным файлом конфиг машины не прочесть. Прежний файл — одного обычного порта: его
+    поставил `cert`, часть первой установки, и откат снимает всё своё — без порта TLS он вёл бы в
+    никуда. Замер — свой, до отката: со дня установки чужие сайты могли смениться."""
+    resume(job)
     copy = read(job.backup / SITE_COPY)
     if copy is None and not (job.backup / FIRST).exists():
         raise RefusedError("копии прежнего файла прокси нет — откатывать нечего")

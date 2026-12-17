@@ -29,10 +29,14 @@ if TYPE_CHECKING:
 
 COMPOSE = "docker-compose.yml"
 #: Правил основного набора (A87, A179): шестнадцать кодов Ч1.5а, семь A87, `stop-grace` A88,
-#: `db-roles`, `redis-auth` «Учёток хранилищ» и `db-connections` Ч3.2б.
-MAIN_RULES = 27
-#: Боевое наложение и правил с флагом `--prod` (A89, A179, A181): 27 основного и пять боевых.
-PROD, PROD_RULES = "docker-compose.prod.yml", 32
+#: `db-roles`, `redis-auth` «Учёток хранилищ», `db-connections` Ч3.2б и три правила браузера
+#: Ч4.7а.
+MAIN_RULES = 30
+#: Боевое наложение и правил с флагом `--prod` (A89, A179, A181): 30 основного и пять боевых.
+PROD, PROD_RULES = "docker-compose.prod.yml", 35
+#: Службу браузера оракул не поднимает: свежую службу с ключом поколения создаёт только сервер
+#: сбросом (К8), ключа у `up` оракула нет; на запросе она встаёт живым подъёмом выката (К7).
+SERVER_MADE = ("browser",)
 
 
 #: Адрес базы процесса — роль и пароль (A65). Пароли выдумывает оракул: hex, у роли миграций —
@@ -219,6 +223,12 @@ def compose(run: Run, *args: str, wrong: str | None = None, **kw: Any) -> str:
     return run.docker(*compose_base(run), *args, env=stack_env(run, wrong), **kw)
 
 
+def stack_services(run: Run) -> list[str]:
+    """Сервисы `up` оракула — все из `config --services`, кроме `SERVER_MADE`, в том же порядке."""
+    listed = compose(run, "config", "--services", limit="docker").split()
+    return [service for service in listed if service not in SERVER_MADE]
+
+
 def compose_result(
     run: Run, *args: str, wrong: str | None = None, **kw: Any
 ) -> subprocess.CompletedProcess[bytes]:
@@ -294,14 +304,14 @@ def rules_on(run: Run, files: list[str], extra: list[str], count: int) -> str:
 
 
 def step_rules_on_file(run: Run) -> str:
-    """A73, A87, A179: правила на настоящем основном файле — «сервисов 6, правил 27», нарушений
+    """A73, A87, A179: правила на настоящем основном файле — «сервисов 7, правил 30», нарушений
     0."""
     return rules_on(run, [COMPOSE], [], MAIN_RULES)
 
 
 def step_rules_on_prod(run: Run) -> str:
     """A89, вторая строка, A181, вторая строка: правила с флагом `--prod` на основном файле с
-    боевым наложением — «сервисов 6, правил 32», нарушений 0. Наложение оракул не поднимает:
+    боевым наложением — «сервисов 7, правил 35», нарушений 0. Наложение оракул не поднимает:
     драйвера journald может не быть на машине; первый подъём — Ч1.6."""
     return rules_on(run, [COMPOSE, PROD], ["--prod"], PROD_RULES)
 
@@ -320,7 +330,8 @@ def step_up(run: Run) -> str:
     равна голове, обе — из образа; migrate и процессы api — от uid 10001. Сбой — хвосты журналов
     migrate, api, web и worker: отказ проверки старта api виден только в журнале api (Ч1.12а,
     L126), отказ входа воркера — в журнале worker (L134)."""
-    done = compose_result(run, "up", "--detach", "--wait", "--wait-timeout", "240", limit="up")
+    wait = ("--detach", "--wait", "--wait-timeout", "240")
+    done = compose_result(run, "up", *wait, *stack_services(run), limit="up")
     if done.returncode:
         logs = "; ".join(service_log(run, s) for s in ("migrate", "api", "web", "worker"))
         raise StepError(f"up --wait — код {done.returncode}: {output(done)[-500:]}; {logs}")
@@ -437,9 +448,8 @@ def step_bad_migrate(run: Run) -> str:
     выхода; api не стартовал (created, StartedAt нулевое); db healthy; пароля нет в выводе."""
     compose(run, "down", "--volumes", "--remove-orphans", limit="up")
     wrong = secrets.token_hex(12)
-    done = compose_result(
-        run, "up", "--detach", "--wait", "--wait-timeout", "240", wrong=wrong, limit="up"
-    )
+    wait = ("--detach", "--wait", "--wait-timeout", "240")
+    done = compose_result(run, "up", *wait, *stack_services(run), wrong=wrong, limit="up")
     migrate, api = inspect(run, "migrate"), inspect(run, "api")
     code = migrate["State"]["ExitCode"]
     seen = output(done) + compose(run, "logs", "--no-color", "migrate", limit="docker")

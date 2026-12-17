@@ -45,6 +45,7 @@ from run_summary import (  # noqa: F401 -- хуки итога A106 подклю
     pytest_sessionfinish,
     pytest_terminal_summary,
 )
+from slow_probe import pytest_collection_modifyitems  # noqa: F401 -- хук по имени
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from ai_geo_audit.config import master_key

@@ -3,19 +3,12 @@
 исчерпанном счёте — остановка с причиной (Ч3.4); потолок задачи — наружу (Р6);
 мягкий срок — от захвата этой задачей (Р7).
 
-Боевой список в Ч3.3 пуст (В5): этапы и их пачки — Части 4–7, тесты дают свой. Этап — имя (оно в
+Список этапов даёт задача: боевой — `worker/stage_list.py`, у тестов свой. Этап — имя (оно в
 `stage` строки аудита), название для показа и функция; функция возвращает «кончен» или
 «остановлен» (флаг остановки внутри этапа). Каждая запись — своя короткая транзакция под `hold`:
 не держит — аудит сняли из «в работе» снаружи, откат, исход «потерян». Звонок по исходу — у задачи
 (`worker/jobs.py`, Р9). Текста исключения нет ни в базе, ни в журнале: в журнале — имя этапа,
 класс и кадры трассировки (файл, строка, функция) без строк исходника.
-
-Внешний запрос этапа (Ч3.5а) — только внутри попытки, взятой `take`: `hold` этой задачи и взятие
-шага — одной транзакцией, зафиксированной до запроса; не держит — попытки нет, этап кончается
-«остановлен». Ответ пишет `answer`: `hold_answer` и закрытие шага — одной транзакцией; ответ
-принадлежит попытке, не задаче. Шаг с открытой попыткой `take` не запрашивает, пока не истёк
-предел: срок запроса этапа и запас `ANSWER_MARGIN_SECONDS` по часам базы. `take_in` и `answer_in` —
-то же в транзакции вызывающего.
 """
 
 from __future__ import annotations
@@ -25,28 +18,44 @@ import enum
 import logging
 import time
 import traceback
-from collections.abc import Awaitable, Callable
+from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Final, NamedTuple
+from typing import Final
 
 from rq.timeouts import JobTimeoutException
 from sqlalchemy import select, update
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from ai_geo_audit.audits.closing import LIMIT as ATTEMPT_LIMIT
-from ai_geo_audit.audits.closing import expire_step, finish_step
-from ai_geo_audit.audits.domain import AuditRefusedError
-from ai_geo_audit.audits.hold import hold, hold_answer
+from ai_geo_audit.audits.hold import hold
 from ai_geo_audit.audits.models import Audit, AuditStatus
 from ai_geo_audit.audits.returns import after_failure
 from ai_geo_audit.audits.status import change_status
-from ai_geo_audit.audits.steps import LIMIT as TRIES_LIMIT
-from ai_geo_audit.audits.steps import Claim, ClaimState, claim_step, next_attempt
-from ai_geo_audit.config.watch_limits import ANSWER_MARGIN_SECONDS
-from ai_geo_audit.reports.stage import run_file
-from ai_geo_audit.reports.state import FILE_STAGE
 from ai_geo_audit.watch import notices
 from ai_geo_audit.worker import stop
+from ai_geo_audit.worker.attempt import (
+    ANSWER_MARGIN_SECONDS,
+    Ended,
+    Stage,
+    Work,
+    answer,
+    answer_in,
+    take,
+    take_in,
+)
+
+#: Договор этапа — `worker/attempt.py`; имена доступны и отсюда.
+__all__ = [
+    "ANSWER_MARGIN_SECONDS",
+    "Ended",
+    "Outcome",
+    "Stage",
+    "Work",
+    "answer",
+    "answer_in",
+    "execute",
+    "take",
+    "take_in",
+]
 
 log = logging.getLogger("ai_geo_audit.worker")
 
@@ -54,13 +63,6 @@ NO_STAGES: Final = "этапов аудита ещё нет"
 NOT_LISTED: Final = "этап {}: нет в списке этапов"
 SOFT_LATE: Final = "этап {}: мягкий срок вышел"
 STAGE_FAILED: Final = "этап {}: сбой {}"
-
-
-class Ended(enum.Enum):
-    """Чем кончился этап."""
-
-    DONE = "кончен"
-    STOPPED = "остановлен"
 
 
 class Outcome(enum.Enum):
@@ -81,40 +83,14 @@ _BY_STATUS: Final = {
 }
 
 
-class Work(NamedTuple):
-    """Работа этапа: движок задачи, номер аудита, номер задачи."""
-
-    engine: AsyncEngine
-    audit: int
-    job: str
-
-
-class Stage(NamedTuple):
-    """Этап: имя — в `stage` строки аудита, название — для показа, функция."""
-
-    name: str
-    title: str
-    run: Callable[[Work], Awaitable[Ended]]
-
-
-async def _file(work: Work) -> Ended:
-    """Этап «файл» Ч5.6в под исполнителем: исход — его, флаг остановки — этого процесса."""
-    ended = await run_file(work, stopping=stop.stop_requested)
-    return Ended(ended.value)
-
-
-#: Готовый этап «файл»: в боевом списке он стоит только после проверок сайта (Ч4.5 и Ч5.2б).
-FILE: Final = Stage(FILE_STAGE, "Файл отчёта", _file)
-#: Боевой список этапов — пуст до Частей 4–7 (В5).
-STAGES: tuple[Stage, ...] = ()
-#: Мягкий срок от захвата этой задачей, с (Р7); число — Ч4.5, до неё срока нет.
+#: Мягкий срок от захвата этой задачей, с (Р7) — без числа: обход держит свой срок на аудит
+#: (`worker/crawl.py`), а одна постоянная за аудитами от минут до часов не уследит (Р16 Ч4.5).
 SOFT_DEADLINE_SECONDS: float | None = None
 
 
-async def execute(work: Work, claimed: float) -> Outcome:
-    """Этапы аудита `work.audit` с этапа из строки до конца списка; `claimed` — `time.monotonic()`
+async def execute(work: Work, claimed: float, listed: Sequence[Stage]) -> Outcome:
+    """Этапы аудита `work.audit` с этапа из строки до конца `listed`; `claimed` — `time.monotonic()`
     в миг захвата этой задачей. `JobTimeoutException` — наружу: исход потолка пишет задача (Р6)."""
-    listed = STAGES
     if not listed:
         return await _write(work, None, AuditStatus.FAILED, NO_STAGES)
     first = await _row_stage(work)
@@ -128,79 +104,6 @@ async def execute(work: Work, claimed: float) -> Outcome:
         if went is not Outcome.GOING:
             return went
     return await _write(work, None, AuditStatus.DONE, None)
-
-
-async def take(
-    work: Work, kind: object, target: object, *, limit_seconds: object, max_attempts: object
-) -> Claim | None:
-    """`take_in` своей короткой транзакцией: держит — фиксация до запроса, не держит — откат."""
-    async with AsyncSession(work.engine, expire_on_commit=False) as session:
-        claim = await take_in(
-            session, work, kind, target, limit_seconds=limit_seconds, max_attempts=max_attempts
-        )
-        if claim is None:
-            await session.rollback()
-        else:
-            await session.commit()
-        return claim
-
-
-async def take_in(
-    session: AsyncSession,
-    work: Work,
-    kind: object,
-    target: object,
-    *,
-    limit_seconds: object,
-    max_attempts: object,
-) -> Claim | None:
-    """Попытка шага под `hold` в транзакции вызывающего; не держит — `None`, ни строки, ни запроса.
-    Последняя попытка «в работе» старше предела — «не удался» (повтор поможет), берётся следующая;
-    моложе — исход «уже в работе» без записи. «Не удался» — следующая по `next_attempt`.
-
-    «Уже в работе» — не пропуск: этап не кончается, пока у него есть открытая попытка, — ждёт её
-    ответа или предела и берёт снова. Иначе аудит дойдёт до «готов», а «готов» ответа не принимает:
-    он потерян, хотя за запрос заплачено.
-
-    Порядок замков — сначала строка аудита, потом шаг: `fail_step` до `take_in` в той же транзакции
-    — только после `hold`, `answer_in` до `take_in` — никогда (`FOR SHARE` не поднять до `FOR NO KEY
-    UPDATE` без взаимной блокировки)."""
-    if type(limit_seconds) is not int or limit_seconds < 1:
-        raise AuditRefusedError(ATTEMPT_LIMIT)
-    if type(max_attempts) is not int or max_attempts < 1:
-        raise AuditRefusedError(TRIES_LIMIT)
-    held = await hold(session, work.audit, work.job)
-    if not held.holds:
-        return None
-    claim = await claim_step(session, work.audit, kind, target)
-    if claim.state is ClaimState.RUNNING:
-        limit = limit_seconds + ANSWER_MARGIN_SECONDS
-        if not (await expire_step(session, claim.number, seconds=limit)).written:
-            return claim
-    elif claim.state is not ClaimState.FAILED:
-        return claim
-    return await next_attempt(session, work.audit, kind, target, max_attempts=max_attempts)
-
-
-async def answer(work: Work, step: object, result: object) -> bool:
-    """`answer_in` своей короткой транзакцией; не записан — откат."""
-    async with AsyncSession(work.engine, expire_on_commit=False) as session:
-        written = await answer_in(session, work, step, result)
-        if written:
-            await session.commit()
-        else:
-            await session.rollback()
-        return written
-
-
-async def answer_in(session: AsyncSession, work: Work, step: object, result: object) -> bool:
-    """Ответ начатой попытки под `hold_answer` в транзакции вызывающего: аудит не принимает
-    ответ или попытка уже закрыта — не записан. `take_in` той же транзакцией после него нельзя:
-    порядок замков — там."""
-    held = await hold_answer(session, work.audit)
-    if not held.holds:
-        return False
-    return (await finish_step(session, step, result)).written
 
 
 async def _stage(work: Work, stage: Stage, claimed: float) -> Outcome:

@@ -36,7 +36,7 @@ from ai_geo_audit.audits.steps import ClaimState
 from ai_geo_audit.storage import engine as storage_engine
 from ai_geo_audit.watch import passage
 from ai_geo_audit.watch.loop import Watcher
-from ai_geo_audit.worker import service, stages
+from ai_geo_audit.worker import service, stage_list, stages
 from ai_geo_audit.worker.stages import Ended, Outcome, Work
 
 world = watchtools.world
@@ -177,7 +177,7 @@ async def test_a1821_the_old_job_writes_nothing_but_the_answer_it_paid_for(
 
     listed(monkeypatch, b=late)
     before = without_age(await row())
-    assert await stages.execute(old, 0.0) is Outcome.LOST
+    assert await stages.execute(old, 0.0, stage_list.STAGES) is Outcome.LOST
     third = await stages.take(old, "page", "/three", limit_seconds=60, max_attempts=3)
     assert (third, without_age(await row())) == (None, before)
     first, second = (claim.number for claim in paid if claim is not None)
@@ -428,7 +428,8 @@ async def test_a1827_two_soft_stops_do_not_count(
     for n in (1, 2):
         claimed = await take(world.engine, job(n))
         assert claimed.number is not None
-        outcome = await stages.execute(Work(world.engine, claimed.number, job(n)), 0.0)
+        work = Work(world.engine, claimed.number, job(n))
+        outcome = await stages.execute(work, 0.0, stage_list.STAGES)
         assert outcome is Outcome.QUEUED
     found = await row()
     assert (found["status"], found["returns"], found["hung"]) == ("queued", 0, False)
@@ -570,7 +571,8 @@ async def test_a1836_a_stage_failure_and_a_pass_count_once_in_either_order(
         claimed = await take(world.engine, job(1), "b")
         assert claimed.number is not None
         listed(monkeypatch, b=run)
-        ended = await stages.execute(Work(world.engine, claimed.number, job(1)), 0.0)
+        work = Work(world.engine, claimed.number, job(1))
+        ended = await stages.execute(work, 0.0, stage_list.STAGES)
         await world.turn()
         return ended, (await row())["returns"]
 

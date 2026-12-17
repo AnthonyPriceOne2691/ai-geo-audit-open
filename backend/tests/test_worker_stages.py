@@ -25,7 +25,7 @@ from test_audits_models import BASE, insert_committed
 
 from ai_geo_audit.audits.models import Audit
 from ai_geo_audit.audits.status import change_status
-from ai_geo_audit.worker import stages, stop
+from ai_geo_audit.worker import stage_list, stages, stop
 from ai_geo_audit.worker.stages import Ended, Outcome, Stage, Work
 
 Run = Callable[[Work], Awaitable[Ended]]
@@ -45,7 +45,7 @@ def clean_stop() -> Iterator[None]:
 def listed(monkeypatch: pytest.MonkeyPatch, **runs: Run) -> None:
     """Список этапов теста — по порядку имён."""
     found = tuple(Stage(name, f"этап {name}", run) for name, run in runs.items())
-    monkeypatch.setattr(stages, "STAGES", found)
+    monkeypatch.setattr(stage_list, "STAGES", found)
 
 
 async def done(work: Work) -> Ended:
@@ -57,7 +57,7 @@ async def go(engine: AsyncEngine, first: str | None = "a") -> tuple[int, Outcome
     claimed = await take(engine, job(1), first)
     assert claimed.number is not None, claimed
     work = Work(engine, claimed.number, job(1))
-    return claimed.number, await stages.execute(work, time.monotonic())
+    return claimed.number, await stages.execute(work, time.monotonic(), stage_list.STAGES)
 
 
 async def row(name: str = "first") -> tuple[Any, ...]:
@@ -270,7 +270,7 @@ async def test_a528_the_battle_list_is_empty_and_fails_the_audit_in_words(
 ) -> None:
     """A528 (1), исполнителем: боевой список пуст — по В5 «остановлен сбоем», причина «этапов
     аудита ещё нет»."""
-    assert stages.STAGES == ()
+    assert stage_list.STAGES == ()
     await insert_committed(*BASE, audit("first"))
     number, ended = await go(committed, first=None)
     assert ended is Outcome.FAILED

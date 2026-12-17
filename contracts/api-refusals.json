@@ -180,6 +180,35 @@
         "kind": "too-many-sets",
         "retry": false
       }
+    },
+    {
+      "id": "audit-refused",
+      "when": "вошедший создаёт аудит без домена и с режимом fast — POST /api/audits",
+      "status": 400,
+      "headers": {"content-type": "application/json"},
+      "reasons_item_keys": ["field", "text"],
+      "body": {
+        "detail": "укажите домен; режим — срочный или экономный — выберите режим",
+        "kind": "audit-refused",
+        "retry": false,
+        "reasons": [
+          {"field": "domain", "text": "укажите домен"},
+          {"field": "mode", "text": "режим — срочный или экономный — выберите режим"}
+        ]
+      }
+    },
+    {
+      "id": "same-audit",
+      "when": "вошедший создаёт аудит, а аудит № 1 того же домена, языка и страны ждёт очереди — POST /api/audits",
+      "status": 409,
+      "headers": {"content-type": "application/json"},
+      "detail_pattern": "^Такой же аудит уже идёт — № [1-9][0-9]*, «[^«»]+», [^ ;]+; дождитесь его конца$",
+      "body": {
+        "detail": "Такой же аудит уже идёт — № 1, «в очереди», example.org; дождитесь его конца",
+        "kind": "same-audit",
+        "retry": false,
+        "audit": {"id": 1, "status": "queued", "domain": "example.org"}
+      }
     }
   ],
   "proxy": [

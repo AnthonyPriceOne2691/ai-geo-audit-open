@@ -113,7 +113,7 @@ const isBoolean: Check = (value) => typeof value === 'boolean';
 
 // Время договора — ISO 8601 в UTC до секунд, с `Z`: строка равна записи своего же момента. Так
 // отпадают и даты, которых нет в календаре (30 февраля), и доли секунды, и лишние знаки.
-const isMoment: Check = (value) => {
+export const isMoment = (value: unknown): value is string => {
   const time = Date.parse(String(value));
   return !Number.isNaN(time) && `${new Date(time).toISOString().slice(0, 19)}Z` === value;
 };

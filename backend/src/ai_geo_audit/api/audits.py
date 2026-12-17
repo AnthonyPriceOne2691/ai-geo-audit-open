@@ -5,14 +5,15 @@
 `extra_forbidden`. Края чисел — до базы: номера — от 1 до 2^63−1, `limit` — от 1 до 100, смещение
 `(page − 1) × limit` — в тех же границах; статус фильтра — только из вида. Повтор одиночного
 параметра — последнее значение, как у FastAPI. Наружу у 422 — только `loc` и `type` (обработчик
-договора). `ready_at` — у идущих и ждущих, `duration.forecast` — у всех (Ч3.7). Поля элемента до
-своих сдач: `actions` — только `repeat` (Ч3.9г); у очереди `actions` пуст, `user_pause` — `true`
-(Ч3.5). `after_hang` — аудит вернулся после зависания и ещё не закончен, `waits_for` — чьего конца
-он ждёт на своём сайте (Ч3.4). `queue.limit` — сколько аудитов пойдёт разом на деле: меньшее из N и
-числа живых копий по последнему проходу сторожа; копий нет — `null`, сторож не знает — N. Карточка —
-поля элемента и свои: набор с версией, параметры ввода как в базе, время взятия и причина словами;
-`launched_by` — `null` до Ч3.9в2. Номер в адресе — та же схема на уровне модуля: от 1 до 2^63−1,
-иначе 422; номера нет — 404 `not-found`.
+договора). `ready_at` — у идущих и ждущих, `duration.forecast` — у всех (Ч3.7). `actions` и
+`queue.actions` — что вошедшему можно сейчас: та же таблица `audits.actions`, что судит действие
+(Ч3.5б), затем `repeat`; выключатель паузы Юзерам — из того же чтения. `after_hang` — аудит вернулся
+после зависания и ещё не закончен, `waits_for` — чьего конца он ждёт на своём сайте (Ч3.4).
+`queue.limit` — сколько аудитов пойдёт разом на деле: меньшее из N и числа живых копий по последнему
+проходу сторожа; копий нет — `null`, сторож не знает — N. Карточка — поля элемента и свои: набор с
+версией, параметры ввода как в базе, время взятия и причина словами; `launched_by` — `null` до
+Ч3.9в2. Номер в адресе — та же схема на уровне модуля: от 1 до 2^63−1, иначе 422; номера нет — 404
+`not-found`.
 """
 
 from __future__ import annotations
@@ -24,8 +25,11 @@ from fastapi import APIRouter, Depends, Path, Query, Request, Security
 from pydantic import BaseModel, Field, PlainSerializer, model_validator
 from pydantic_core import PydanticCustomError
 
+from ai_geo_audit.access.rights import Actor
 from ai_geo_audit.api import access
+from ai_geo_audit.api.access import Visitor
 from ai_geo_audit.api.contract import Refusal, RequestModel
+from ai_geo_audit.audits.actions import Action, allowed, can_cancel
 from ai_geo_audit.audits.card import Card, read_card
 from ai_geo_audit.audits.domain import display
 from ai_geo_audit.audits.listing import Item, Listing, ListRequest, read_list
@@ -40,6 +44,10 @@ BIGINT_MAX: Final = 2**63 - 1
 LIMIT_MAX: Final = 100
 
 router = APIRouter(prefix="/api/audits", dependencies=[Security(access.working_user)])
+Working = Annotated[Visitor, Security(access.working_user)]
+QueueAction = Literal["cancel-queue", "user-pause"]
+#: Действия над очередью — Руководителю и Админу, проверкой роли (Ч3.5а, вопрос владельца 1).
+QUEUE_ACTIONS: Final[tuple[QueueAction, ...]] = ("cancel-queue", "user-pause")
 
 Number = Annotated[int, Field(ge=1, le=BIGINT_MAX)]
 #: Номер аудита в адресе карточки (L43).
@@ -96,7 +104,7 @@ class ListItem(BaseModel):
     after_hang: bool
     waits_for: int | None
     pause_reason: Literal["person"] | None
-    actions: list[Literal["repeat"]]
+    actions: list[Action | Literal["repeat"]]
 
 
 class FinishedItem(ListItem):
@@ -132,8 +140,8 @@ class Queue(BaseModel):
     limit: int | None
     counts: dict[AuditStatus, int]
     waiting_max_id: int | None
-    user_pause: bool = True
-    actions: list[Literal["cancel-queue", "user-pause"]] = Field(default_factory=list)
+    user_pause: bool
+    actions: list[QueueAction]
 
 
 class AuditList(BaseModel):
@@ -146,7 +154,7 @@ class AuditList(BaseModel):
     queue: Queue
 
 
-def _item(item: Item, view: View) -> ListItem:
+def _item(item: Item, view: View, actor: Actor, user_pause: bool) -> ListItem:
     model = FinishedItem if view is View.FINISHED else ListItem
     stage = None if item.stage is None else Stage(name=item.stage, title=TITLES.get(item.stage))
     return model(
@@ -166,7 +174,7 @@ def _item(item: Item, view: View) -> ListItem:
         after_hang=item.after_hang,
         waits_for=item.waits_for,
         pause_reason="person" if item.status is AuditStatus.PAUSED else None,
-        actions=["repeat"] if item.repeat else [],
+        actions=[*allowed(actor, item.seen, user_pause), *(["repeat"] if item.repeat else [])],
     )
 
 
@@ -184,9 +192,10 @@ def _at_once(parallel: int | None, copies: int | None) -> int | None:
     return min(parallel, copies) or None
 
 
-def _answer(found: Listing, query: ListQuery, copies: int | None) -> AuditList:
+def _answer(found: Listing, query: ListQuery, actor: Actor, copies: int | None) -> AuditList:
+    user_pause = found.queue.user_pause
     return AuditList(
-        items=[_item(item, query.view) for item in found.items],
+        items=[_item(item, query.view, actor, user_pause) for item in found.items],
         total=found.total,
         page=query.page,
         limit=query.limit,
@@ -194,32 +203,36 @@ def _answer(found: Listing, query: ListQuery, copies: int | None) -> AuditList:
             limit=_at_once(found.queue.limit, copies),
             counts=found.queue.counts,
             waiting_max_id=found.queue.waiting_max_id,
+            user_pause=user_pause,
+            actions=list(QUEUE_ACTIONS) if can_cancel(actor) else [],
         ),
     )
 
 
-async def listed(query: ListQuery, copies: int | None) -> AuditList:
+async def listed(query: ListQuery, visitor: Visitor, copies: int | None) -> AuditList:
     """Тело маршрута списка без декоратора — его видят порчи."""
     request = ListRequest(
         query.view, query.page, query.limit, tuple(query.status), query.mode, query.set
     )
     async with session_scope() as session:
         found = await read_list(session, request)
-    return _answer(found, query, copies)
+    return _answer(found, query, visitor.actor, copies)
 
 
 @router.get("")
 async def list_audits(
-    query: Annotated[ListQuery, Query()], copies: Annotated[int | None, Depends(living_copies)]
+    query: Annotated[ListQuery, Query()],
+    visitor: Working,
+    copies: Annotated[int | None, Depends(living_copies)],
 ) -> AuditList:
     """Страница вида с очередью; `no-store` ставит прослойка входа."""
-    return await listed(query, copies)
+    return await listed(query, visitor, copies)
 
 
-def _card(found: Card) -> AuditCard:
+def _card(found: Card, actor: Actor) -> AuditCard:
     """Карточка из чтения: поля элемента — как в списке, вид `current` (без `results`)."""
     return AuditCard(
-        **dict(_item(found.item, View.CURRENT)),
+        **dict(_item(found.item, View.CURRENT, actor, found.user_pause)),
         set=SetRef(id=found.set_id, name=found.set_name, version=found.version),
         page_limit=found.page_limit,
         queries=found.queries,
@@ -234,16 +247,16 @@ def _card(found: Card) -> AuditCard:
     )
 
 
-async def opened(number: int) -> AuditCard:
+async def opened(number: int, visitor: Visitor) -> AuditCard:
     """Тело маршрута карточки без декоратора — его видят порчи."""
     async with session_scope() as session:
         found = await read_card(session, number)
     if found is None:
         raise Refusal("not-found")
-    return _card(found)
+    return _card(found, visitor.actor)
 
 
 @router.get("/{id}")
-async def read_audit(id: AuditNumber) -> AuditCard:
+async def read_audit(id: AuditNumber, visitor: Working) -> AuditCard:
     """Карточка аудита; номера нет — 404 `not-found`."""
-    return await opened(id)
+    return await opened(id, visitor)

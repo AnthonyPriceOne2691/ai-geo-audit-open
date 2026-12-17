@@ -205,7 +205,7 @@ async def test_a956_item_fields_before_their_deliveries(
     """A956: домен — вид для показа; этап `crawl` — без названия, затем с названием из `TITLES`;
     без этапа — `null`; `pause_reason` `person` только у паузы; `finished_at` и факт — `null`;
     `ready_at` и прогноз — от Ч3.7: у аудита без журнала факт в счёт — ноль, у паузы даты нет;
-    `after_hang` — `false`; время — UTC с `Z`."""
+    `after_hang` — `false`, `waits_for` — `null`; время — UTC с `Z`."""
     freeze(monkeypatch)
     ready_at, took = started_at_read(ONE.page_limit_default)
     await insert_committed(
@@ -232,6 +232,7 @@ async def test_a956_item_fields_before_their_deliveries(
         "finished_at": None,
         "duration": {"fact": None, "forecast": took},
         "after_hang": False,
+        "waits_for": None,
         "pause_reason": None,
         "actions": [],
     }

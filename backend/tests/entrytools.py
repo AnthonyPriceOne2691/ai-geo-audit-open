@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -36,6 +37,14 @@ async def running(
     built = app or authtools.app()
     async with built.router.lifespan_context(built), probes.client(built, (address, 40000)) as http:
         yield http
+
+
+async def without_watcher() -> None:
+    """Снять сторожа запущенного приложения (Ч3.4): он сам звонит ждущим при пустой очереди, и счёт
+    звонков маршрута зависел бы от того, успел ли его первый проход."""
+    (watching,) = [task for task in asyncio.all_tasks() if task.get_name() == "watch"]
+    watching.cancel()
+    await asyncio.wait({watching})
 
 
 async def sign_in(http: httpx.AsyncClient, email: str, password: str) -> httpx.Response:

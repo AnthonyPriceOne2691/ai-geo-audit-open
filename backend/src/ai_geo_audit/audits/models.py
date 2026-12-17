@@ -10,6 +10,9 @@ CHECK с NULL проходит, а индекс NULL не сравнивает. 
 было» (`job_id`), «этапа нет» (`stage`), «не брался» (`started_at`), «причины нет» (`reason`).
 Колонки паузы (Ч3.5а) — причина, учётка и её роль в миг паузы; у статуса не «на паузе» их нет,
 «на паузе» без них — пауза мимо Ч3.5 (её снимают Руководитель и Админ).
+Колонки жизни (Ч3.4): `beat_at` — аудит продвигается, а не «процесс жив»; `returns` и `hung` —
+счёт продолжений и пометка «после зависания», их сбрасывает повтор упавшего; `resume_at` — раньше
+этого срока захват аудит не берёт.
 Выражения проверок записаны так, как их печатает Postgres (A236).
 
 Шаг: ключ — аудит, вид, цель, номер попытки; живая или сделанная попытка у цели — одна, условие
@@ -177,6 +180,7 @@ class Audit(Base):
             " AND speed_strategies <@ ARRAY['mobile', 'desktop']",
             name="speed_strategies",
         ),
+        CheckConstraint("returns >= 0", name="returns"),
         Index(
             "uq_audits_active_target",
             "domain",
@@ -230,6 +234,14 @@ class Audit(Base):
     paused_role: Mapped[Role | None] = mapped_column(enum_column(Role, name="paused_role"))
     #: Стратегии замера скорости (Ч4.8б): пишет первый вызов `speed_plan`; NULL — не выбраны.
     speed_strategies: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
+    #: Отметка жизни (Ч3.4) — часы базы в миг записи: захват и каждая сверка `hold`.
+    beat_at: Mapped[datetime | None]
+    #: Сколько раз сервис продолжил аудит сам: зависания и сбои этапа вместе.
+    returns: Mapped[int] = mapped_column(server_default=text("0"))
+    #: Пометка «вернулся после зависания» — до конца аудита.
+    hung: Mapped[bool] = mapped_column(server_default=false())
+    #: Раньше этого срока захват не берёт: пауза после сбоя этапа.
+    resume_at: Mapped[datetime | None]
 
 
 class AuditStep(Base):

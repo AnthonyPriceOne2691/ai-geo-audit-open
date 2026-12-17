@@ -268,12 +268,14 @@ def test_a65_left_behind_container_or_volume_makes_the_run_red(tmp_path: Path) -
 #: A185 и A183 (живой `deploy.py check` против стека прогона); Ч3.2б, срез 2 — A512 и A513
 #: (копии worker); Ч3.9б — A950, A962 и A963 (список и карточка аудита через web);
 #: Ч3.9в1 — A971 и A972 (вход и создание там же); Ч4.1б, срез 3 — A532 и A533 (выход наружу у
-#: worker и защита адресов в нём); Ч5.6б — A1012 (память книги отчёта).
+#: worker и защита адресов в нём); Ч5.6б — A1012 (память книги отчёта);
+#: 6б-2 — A199–A208, A210 (стенд прокси).
 STEP_EXAMPLES = {"A60", "A61", "A62", "A63", "A64", "A65", "A66", "A67", "A69", "A73"}
 STEP_EXAMPLES |= {"A77", "A78", "A79", "A80", "A81", "A82", "A83", "A84", "A86", "A87", "A88"}
 STEP_EXAMPLES |= {"A89", "A85", "A170", "A172", "A171", "A173", "A380", "A186", "A189", "A185"}
 STEP_EXAMPLES |= {"A183", "A401", "A188", "A194", "A190", "A213", "A512", "A513", "A615", "A950"}
 STEP_EXAMPLES |= {"A962", "A963", "A532", "A533", "A1012", "A971", "A972"}
+STEP_EXAMPLES |= {f"A{number}" for number in (*range(199, 209), 210)}
 
 
 def steps_problems(steps: list[tuple[str, str, object, bool]]) -> list[str]:

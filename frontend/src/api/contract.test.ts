@@ -27,6 +27,8 @@ const REFUSALS: Record<string, ApiErrorKind> = {
   rejected: 'server',
   'too-many-changes': 'server',
   'too-many-sets': 'server',
+  'audit-refused': 'server',
+  'same-audit': 'server',
   'proxy-too-large': 'server',
   'proxy-rate-limited': 'server',
   'proxy-bad-gateway': 'server',

@@ -2,7 +2,7 @@
 `total`, числа и место — из одного снимка (проба 1 шага 0); замков нет. Запросов — постоянное
 число, не по строке страницы: страница со всем нужным одним запросом, `total`, числа по статусам
 вместе с `waiting_max_id`, N из настройки, снимок очереди для дат готовности (Ч3.7) — по всей
-очереди, а не по странице.
+очереди, а не по странице, — и выключатель «Пауза для Юзеров» (Ч3.5б).
 
 Страница — подзапрос с номером строки по ключам порядка (`ordering.keys`), `LIMIT` и `OFFSET` —
 по нему, и внешний запрос сортируется по тому же номеру: соединение с целями порядок не держит
@@ -22,8 +22,17 @@ from sqlalchemy import ColumnElement, Row, Select, case, exists, func, select, t
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from ai_geo_audit.access.rights import Role
 from ai_geo_audit.audits import forecast, timeline
-from ai_geo_audit.audits.models import Audit, AuditMode, AuditStatus, AuditStep, StepStatus
+from ai_geo_audit.audits.actions import Seen, switch_on
+from ai_geo_audit.audits.models import (
+    Audit,
+    AuditMode,
+    AuditStatus,
+    AuditStep,
+    PauseReason,
+    StepStatus,
+)
 from ai_geo_audit.audits.ordering import STATUSES, View, keys, places
 from ai_geo_audit.audits.progress import percent
 from ai_geo_audit.audits.ready import waits_for
@@ -68,6 +77,13 @@ class Item:
     repeat: bool
     after_hang: bool
     waits_for: int | None
+    pause_reason: PauseReason | None
+    paused_role: Role | None
+
+    @property
+    def seen(self) -> Seen:
+        """Что судит таблица «кто что может» (`actions.allowed`)."""
+        return Seen(self.status, self.pause_reason, self.paused_role)
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +91,7 @@ class QueueState:
     limit: int | None
     counts: dict[AuditStatus, int]
     waiting_max_id: int | None
+    user_pause: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,7 +147,9 @@ def _page(request: ListRequest) -> Select[Any]:
     columns = (Audit.id, Audit.domain, Audit.language, Audit.country, Audit.mode, Audit.status)
     return (
         select(*columns, Audit.stage, place.c.place, steps.c.targets, steps.c.done)
-        .add_columns(Audit.page_limit, Audit.forecast_seconds)
+        .add_columns(
+            Audit.page_limit, Audit.forecast_seconds, Audit.pause_reason, Audit.paused_role
+        )
         .add_columns(Audit.created_at, page.c.finished_at, page.c.fact, _repeat().label("repeat"))
         .add_columns(Audit.hung, waits_for().label("waits_for"))
         .join(page, page.c.id == Audit.id)
@@ -161,6 +180,8 @@ def item_of(r: Row[Any], made: int, targets: int, dates: Mapping[int, datetime |
         repeat=bool(r.repeat),
         after_hang=r.hung and r.status not in ENDED,
         waits_for=r.waits_for,
+        pause_reason=r.pause_reason,
+        paused_role=r.paused_role,
     )
 
 
@@ -176,8 +197,9 @@ async def read_list(session: AsyncSession, request: ListRequest) -> Listing:
         *counted, waiting_max_id = (await session.execute(select(*numbers, waiting))).one()
         limit = await forecast.current_parallel(session)
         dates = await forecast.dates(session, limit)
+        user_pause = await switch_on(session)
     finally:
         await session.rollback()
     items = tuple(item_of(r, r.done or 0, r.targets or 0, dates) for r in rows)
     counts = dict(zip(AuditStatus, counted, strict=True))
-    return Listing(items, total, QueueState(limit, counts, waiting_max_id))
+    return Listing(items, total, QueueState(limit, counts, waiting_max_id, user_pause))

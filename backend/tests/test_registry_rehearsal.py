@@ -29,13 +29,13 @@ check = importlib.import_module("stack_oracle_check")
 
 SHA = "a" * 40
 ORIGIN = "https://github.com/Owner-X/Repo-Y"
-PATHS = ("ghcr.io/owner-x/repo-y-backend", "ghcr.io/owner-x/repo-y-web")
+PATHS = tuple(f"ghcr.io/owner-x/repo-y-{role}" for role in ("backend", "web", "browser"))
 DIGESTS = tuple("sha256:" + digit * 64 for digit in "123")
-#: Образ browser — по дайджесту из реестра, выкату он пока не нужен (A1917).
-BROWSER = f"ghcr.io/owner-x/repo-y-browser@{DIGESTS[2]}"
-REFS = {"BACKEND_IMAGE": f"{PATHS[0]}@{DIGESTS[0]}", "WEB_IMAGE": f"{PATHS[1]}@{DIGESTS[1]}"}
-ARGS = ("--rehearsal", SHA, "--backend-digest", DIGESTS[0], "--web-digest", DIGESTS[1])
-IDS = {REFS["BACKEND_IMAGE"]: "sha256:id-backend", REFS["WEB_IMAGE"]: "sha256:id-web"}
+NAMES = ("BACKEND_IMAGE", "WEB_IMAGE", "BROWSER_IMAGE")
+REFS = {name: f"{path}@{digest}" for name, path, digest in zip(NAMES, PATHS, DIGESTS, strict=True)}
+FLAGS = ("--backend-digest", "--web-digest", "--browser-digest")
+ARGS = ("--rehearsal", SHA, *(x for pair in zip(FLAGS, DIGESTS, strict=True) for x in pair))
+IDS = {ref: f"sha256:id-{name.lower()}" for name, ref in REFS.items()}
 PID, NEIGHBOR = "4242", 18181
 #: Pid нашего `sudo` в фоне; дерево процессов машины — `pgrep -P` по родителю.
 SUDO = 777
@@ -170,17 +170,15 @@ class Docker:
         self.calls: list[tuple[str, ...]] = []
         self.on: dict[str, str] = {}
         self.cleaned, self.left = False, list[str]()
-        self.no_pull = False
 
     def __call__(self, *argv: str, **_kw: Any) -> str:
         self.calls.append(argv)
-        if argv[0] == "pull" and self.no_pull:
-            raise reh.StepError("docker pull — код 1: manifest unknown")
         if argv[:2] == ("image", "inspect"):
             return IDS[argv[-1]] + "\n"
         if argv[:1] == ("inspect",):
             name = argv[-1]
-            role = "BACKEND_IMAGE" if "-web-" not in name else "WEB_IMAGE"
+            given = {"-web-": "WEB_IMAGE", "-browser-": "BROWSER_IMAGE"}
+            role = next((r for part, r in given.items() if part in name), "BACKEND_IMAGE")
             return self.on.get(name, IDS[REFS[role]]) + "\n"
         if argv[:1] == ("exec",):
             return f"{obs_mod.ROW}\n" if obs_mod.READ_ROW in argv[-1] else ""
@@ -236,7 +234,7 @@ def rehearse(run: SimpleNamespace) -> str:
 
 def test_k4_order_from_roots_to_repeat_and_cleanup(machine: Machine, server: Server) -> None:
     """К4: корни с портом чужого стека, `env-init`, файл владельца, `put-secret`; первый `up` по
-    обоим дайджестам и `verify`; проверочная строка; второй `up`; восстановление — история, шаги
+    трём дайджестам и `verify`; проверочная строка; второй `up`; восстановление — история, шаги
     памятки, `up`; обрыв — `up` в фоне, `last` до строки копии, `kill -KILL` его pid, ожидание
     дочерних, `last`; повтор, `last`, `verify`; поиск значений; уборка — стек, корни, заглушка
     чужого стека, образы."""
@@ -276,53 +274,23 @@ def test_k4_order_from_roots_to_repeat_and_cleanup(machine: Machine, server: Ser
     assert machine.envs["owner"]["NEIGHBOR_HEALTH_URLS"] == f"http://127.0.0.1:{NEIGHBOR}/"
     assert server.killed and run.docker.cleaned
     labels = [f"{path}:{SHA}" for path in PATHS]
-    assert run.docker.images == [*REFS.values(), BROWSER, *labels]
+    assert run.docker.images == [*REFS.values(), *labels]
     copy = COPY.format(2, "2" * 12)
     assert f"восстановление — копия {copy}, шагов 4, up — сверка ок, проверочная строка" in line
     assert "обрыв — процесс снят после копии, метка устаревшая; повтор — метка снята" in line
 
 
 def test_k4_containers_checked_against_digest_image_ids(machine: Machine, server: Server) -> None:
-    """К4: api, web и копии worker — на образах по дайджесту; Id образа каждого контейнера
-    сверяется с Id ссылки."""
+    """К4, A1917: api, web, копии worker и служба browser — на образах по дайджесту; Id образа
+    каждого контейнера сверяется с Id ссылки."""
     run = job()
     rehearse(run)
     asked = {argv[-1] for argv in run.docker.calls if argv[:1] == ("inspect",)}
     assert asked == {
-        name for name in up_mod.NAMES if not any(s in name for s in ("-db-", "-redis-"))
+        name for name in up_mod.LIVE if not any(s in name for s in ("-db-", "-redis-"))
     }
     inspected = [argv[-1] for argv in run.docker.calls if argv[:2] == ("image", "inspect")]
     assert inspected == list(REFS.values())
-
-
-def test_a1917_browser_image_is_pulled_by_digest_before_the_first_up(
-    machine: Machine, server: Server, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A1917: образ browser скачан из реестра по дайджесту до корней и первого `up`, под пределом
-    передачи образа; `up` идёт с двумя дайджестами — их сверяет тест порядка."""
-    run, seen = job(), list[tuple[tuple[str, ...], int, object]]()
-    original = run.docker.__class__.__call__
-
-    def watched(docker: Docker, *argv: str, **kw: Any) -> str:
-        seen.append((argv, len(machine.calls), kw.get("limit")))
-        return original(docker, *argv, **kw)
-
-    monkeypatch.setattr(Docker, "__call__", watched)
-    line = rehearse(run)
-    assert [call for call in seen if call[0][0] == "pull"] == [(("pull", BROWSER), 0, "push")]
-    assert line.startswith("образ browser — скачан по дайджесту; ")
-
-
-def test_a1917_browser_image_not_in_the_registry_is_red_before_the_first_up(
-    machine: Machine, server: Server
-) -> None:
-    """A1917: образ browser по дайджесту не скачался — красное причиной docker, `up` нет, уборка
-    прошла."""
-    run = job()
-    run.docker.no_pull = True
-    with pytest.raises(reh.StepError, match=r"^образ browser: docker pull — код 1: manifest"):
-        rehearse(run)
-    assert machine.ups == 0 and run.docker.cleaned and server.killed
 
 
 @pytest.mark.parametrize(
@@ -331,13 +299,14 @@ def test_a1917_browser_image_not_in_the_registry_is_red_before_the_first_up(
         ("ai-geo-audit-api-1", "BACKEND_IMAGE"),
         (up_mod.WORKERS[-1], "BACKEND_IMAGE"),
         ("ai-geo-audit-web-1", "WEB_IMAGE"),
+        (up_mod.BROWSER, "BROWSER_IMAGE"),
     ],
 )
 def test_k4_container_on_another_image_is_red_and_cleaned(
     machine: Machine, server: Server, name: str, role: str
 ) -> None:
-    """Порча «контейнер на образе не по дайджесту» — у api, у последней копии worker, у web:
-    красное с именем контейнера; уборка прошла."""
+    """Порча «контейнер на образе не по дайджесту» — у api, у последней копии worker, у web, у
+    службы browser (A1917): красное с именем контейнера; уборка прошла."""
     assert len(up_mod.WORKERS) > 1
     run = job()
     run.docker.on[name] = "sha256:id-other"
@@ -351,7 +320,7 @@ def test_k4_container_on_another_image_is_red_and_cleaned(
 @pytest.mark.parametrize(
     "line",
     [
-        "образы backend и web: скачаны по метке SHA, дайджесты сверены",
+        "образы backend, web и browser: скачаны по метке SHA, дайджесты сверены",
         "канарейка: пропуск — на репетиции нет адреса заглушки",
         "копия базы: базы нет — копии нет: первый выкат",
     ],

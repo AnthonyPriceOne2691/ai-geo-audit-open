@@ -1,4 +1,5 @@
-# Стек: db, redis, migrate, api, worker, web. Урезанные права, сети и боевые отличия — Ч1.5б.
+# Стек: db, redis, migrate, api, worker, web и служба браузера browser (Ч4.7а). Урезанные права,
+# сети и боевые отличия — Ч1.5б.
 # Наружу — только порт web на петле. Секреты — только окружением сервера, ${VAR:?причина}: у
 # процесса ровно переменные его проверки старта, прочее — поля конфига. Правила файла —
 # ai_geo_audit.ops.stack_rules над `docker compose config --no-interpolate --format json`.
@@ -8,6 +9,14 @@ name: ai-geo-audit
 x-hardened: &hardened
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
+
+# Пределы узкого протокола worker и службы браузера (Ч4.7а, К3) — одни числа у обеих сторон, как
+# в .env.example: тело первого кадра (судится до разбора JSON), тело прочих кадров — не меньше
+# потолка тела страницы обхода, сообщений на отрисовку.
+x-render-limits: &render-limits
+  RENDER_FIRST_FRAME_MAX_BYTES: "512"
+  RENDER_FRAME_MAX_BYTES: "16777216"
+  RENDER_MESSAGES_MAX: "1000"
 
 services:
   # Под пользователем образа: от root входной скрипт меняет права каталогов и пользователя, а прав
@@ -183,11 +192,17 @@ services:
       REPORT_STOPLIST_FILE: /run/report/stoplist.txt
       # Ключ PageSpeed Insights — необязательный секрет: пусто — worker стартует, замера скорости нет.
       PAGESPEED_API_KEY: ${PAGESPEED_API_KEY:-}
+      # Пределы протокола службы браузера (Ч4.7а) — те же, что у службы.
+      <<: *render-limits
     secrets:
       - master_key
-    # Стоп-лист отчётов — файл машины, только для чтения. Путь не задан — пустой файл, файла нет —
-    # папка докера на его месте: файлы отчётов не выходят, worker работает и говорит об этом на старте.
+    # Сокет службы браузера — только для чтения: подменить его worker не может. В render-state
+    # worker пишет запрос сброса службы, сервер — «готово» с ключом поколения (К8). Стоп-лист
+    # отчётов — файл машины, только для чтения. Путь не задан — пустой файл, файла нет — папка докера
+    # на его месте: файлы отчётов не выходят, worker работает и говорит об этом на старте.
     volumes:
+      - render-socket:/run/render:ro
+      - render-state:/var/lib/render-state
       - type: bind
         source: ${REPORT_STOPLIST_HOST_FILE:-/dev/null}
         target: /run/report/stoplist.txt
@@ -232,9 +247,64 @@ services:
       retries: 3
       start_period: 10s
 
+  # Служба браузера (Ч4.7а): Chromium без окна рисует страницы для worker, одна сессия на жизнь
+  # процесса. Сети нет совсем: с worker — только Unix-сокет на томе render-socket. Прав Linux нет,
+  # профиль seccomp — собранный (К6, файл кладёт выкат), корень только для чтения, общая память —
+  # своя и с пределом. Самоподъёма нет: прежний, возможно взломанный браузер со старым ключом не
+  # вернётся — свежую службу создаёт сервер (сброс, К8). Пользователь — из образа, UID не тот, что
+  # у worker. Правила службы — ai_geo_audit.ops.stack_browser.
+  browser:
+    build:
+      context: .
+      dockerfile: deploy/browser/Dockerfile
+      target: browser
+    image: ${BROWSER_IMAGE:-ai-geo-audit-browser:local}
+    restart: "no"
+    init: true
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt:
+      - "no-new-privileges:true"
+      - "seccomp=deploy/browser/seccomp.json"
+    read_only: true
+    # Временные файлы и профиль Chromium — в памяти.
+    tmpfs:
+      - /tmp:size=256m
+    shm_size: 512m
+    pids_limit: 512
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    environment:
+      # Ключ поколения — без значения: compose берёт его из окружения своего процесса, а задаёт
+      # сервер при выкате и сбросе (К8). Без ключа служба не стартует.
+      RENDER_GENERATION_KEY:
+      RENDER_SOCKET_PATH: /run/render/render.sock
+      # UID worker — пользователь образа backend: соединение не от него служба обрывает (К4).
+      RENDER_WORKER_UID: "10001"
+      <<: *render-limits
+    volumes:
+      - render-socket:/run/render
+    # Сокет принимает соединение; соединение не от worker сессию не тратит (К4).
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import os, socket; s = socket.socket(socket.AF_UNIX); s.settimeout(3);
+          s.connect(os.environ["RENDER_SOCKET_PATH"])
+      interval: 5s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
 # data — db, redis, migrate, api, worker; front — api и web: обе без выхода наружу (A86). Обычные
 # сети — по одной у тех, кому нужен выход: edge — у web, опубликованному порту нужна сеть с
-# выходом; out — у worker, обходу нужны чужие сайты, а адреса проверяет защита в его процессе.
+# выходом; out — у worker, обходу нужны чужие сайты, а адреса проверяет защита в его процессе. У
+# browser сети нет.
 networks:
   data:
     internal: true
@@ -248,6 +318,15 @@ networks:
 
 volumes:
   db-data:
+  # Том сокета службы браузера — tmpfs с размером (правило render-volumes). Каталог — группы worker
+  # (gid 10001 образа backend), прочим доступа нет; сокет служба создаёт с режимом 0660.
+  render-socket:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=64k,gid=10001,mode=0770"
+  # Запрос сброса службы от worker и «готово» с ключом поколения от сервера (К8).
+  render-state:
 
 secrets:
   master_key:

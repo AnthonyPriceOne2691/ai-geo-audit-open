@@ -18,11 +18,12 @@ from typing import cast
 from pydantic import ValidationError
 from redis import Redis
 from redis.exceptions import RedisError
-from rq.utils import now, utcparse
+from rq.utils import now
 from rq.worker import Worker
 from rq.worker_registration import WORKERS_BY_QUEUE_KEY
 
 from ai_geo_audit.queue.contract import QUEUE_NAME
+from ai_geo_audit.queue.copies import FRESHNESS_SECONDS, fresh
 from ai_geo_audit.refusal import invalid_settings
 
 try:
@@ -30,9 +31,6 @@ try:
 except ValidationError as invalid:
     raise SystemExit(invalid_settings("worker", invalid)) from None
 
-#: Порог свежести признака жизни: вдвое реже самого редкого признака — страж A506 (7) держит
-#: признак в простое и под задачей не реже раза в 60 с (т[М]1).
-FRESHNESS_SECONDS = 120
 #: Общий срок команды от вызова (A506 (5)).
 HEALTH_SECONDS = 5
 NOT_REGISTERED = f"воркер не зарегистрирован в очереди {QUEUE_NAME}"
@@ -57,23 +55,12 @@ def registration(client: Redis, name: str) -> dict[bytes, bytes]:
     return cast("dict[bytes, bytes]", client.hgetall(key))
 
 
-def heartbeat(registration: Mapping[bytes, bytes]) -> datetime.datetime | None:
-    """Последний признак жизни регистрации; поля нет или оно не разбирается — None."""
-    try:
-        return utcparse(registration[b"last_heartbeat"].decode())
-    except (KeyError, UnicodeDecodeError, ValueError):
-        return None
-
-
 def verdict(found: Mapping[bytes, bytes], at: datetime.datetime) -> str | None:
     """None — регистрация есть, смерти в ней нет и признак жизни на момент `at` не старше порога;
     иначе причина одной строкой."""
     if not found or b"death" in found:
         return NOT_REGISTERED
-    beat = heartbeat(found)
-    if beat is None or at - beat > datetime.timedelta(seconds=FRESHNESS_SECONDS):
-        return STALE
-    return None
+    return None if fresh(found, at) else STALE
 
 
 def _probe(url: str, name: str, found: list[str | None]) -> None:

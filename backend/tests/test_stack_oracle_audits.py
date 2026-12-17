@@ -1,5 +1,6 @@
-"""Шаг оракула «список и карточка аудита через web» (Ч3.9б) без Docker: ответ пробы — подставной,
-у каждого расхождения — свой случай (L88). Модули `scripts/` лежат вне пакета."""
+"""Шаг оракула «вход, создание, список и карточка аудита через web» (Ч3.9б, Ч3.9в1) без Docker:
+ответ пробы — подставной, у каждого расхождения — свой случай (L88). Модули `scripts/` лежат вне
+пакета."""
 
 from __future__ import annotations
 
@@ -20,10 +21,16 @@ audits = importlib.import_module("stack_oracle_audits")
 compose_mod = importlib.import_module("stack_oracle_compose")
 
 LIMIT = int(compose_mod.AUDIT_PARAMS["AUDIT_PARALLEL_DEFAULT"])
+CACHE = ["no-store"]
 GOOD: dict[str, Any] = {
     "audit": 7,
-    "list": [200, 1, [[7, 1]], LIMIT, ["no-store"]],
-    "card": [200, 7, "queued", ["no-store"]],
+    "login": [200, CACHE],
+    "created": [[201, CACHE, 7], [201, CACHE, 7]],
+    "taken": True,
+    "list": [[200, CACHE], [200, CACHE]],
+    "items": [7],
+    "limit": LIMIT,
+    "card": [200, 7, CACHE],
     "stranger": [404, "not-found"],
     "signed-out": [403, "signed-out"],
 }
@@ -56,20 +63,25 @@ def test_step_sends_the_probe_to_api_and_reads_the_last_line(step: Callable[...,
     — последняя строка вывода."""
     sent: list[Any] = []
     said = step("шум\n" + json.dumps(GOOD) + "\n", sent=sent)
-    assert said == "аудит № 7: список 200, место 1; карточка 200; чужой номер 404"
+    assert said == "аудит № 7: вход 200, создание и повтор 201, воркер взял; список, карточка 200"
     command = ("compose", "-p", "stack", "exec", "-T", "api", "python", "-")
     assert sent == [(command, {"env": {"ENV": "stack"}, "stdin": b"probe"})]
 
 
-WRONG: dict[str, tuple[str, list[Any]]] = {
-    "список пуст": ("list", [200, 0, [], LIMIT, ["no-store"]]),
-    "список — 500": ("list", [500, None, [], None, ["no-store"]]),
-    "место не первое": ("list", [200, 1, [[7, 2]], LIMIT, ["no-store"]]),
-    "N не стека": ("list", [200, 1, [[7, 1]], LIMIT + 1, ["no-store"]]),
-    "no-store дважды": ("list", [200, 1, [[7, 1]], LIMIT, ["no-store", "no-store"]]),
-    "карточка чужая": ("card", [200, 8, "queued", ["no-store"]]),
-    "карточка не «в очереди»": ("card", [200, 7, "running", ["no-store"]]),
-    "карточка без no-store": ("card", [200, 7, "queued", []]),
+WRONG: dict[str, tuple[str, object]] = {
+    "вход — 401": ("login", [401, CACHE]),
+    "вход без no-store": ("login", [200, []]),
+    "создание — 405": ("created", [[405, CACHE, None], [405, CACHE, None]]),
+    "повтор завёл второй": ("created", [[201, CACHE, 7], [201, CACHE, 8]]),
+    "повтор — «такой же»": ("created", [[201, CACHE, 7], [409, CACHE, None]]),
+    "воркер не взял": ("taken", False),
+    "список завершённых — 500": ("list", [[200, CACHE], [500, CACHE]]),
+    "no-store дважды": ("list", [[200, CACHE * 2], [200, CACHE]]),
+    "списки пусты": ("items", []),
+    "в списке два": ("items", [7, 8]),
+    "N не стека": ("limit", LIMIT + 1),
+    "карточка чужая": ("card", [200, 8, CACHE]),
+    "карточка без no-store": ("card", [200, 7, []]),
     "чужой номер отвечает": ("stranger", [200, None]),
     "без пропуска отвечает": ("signed-out", [200, None]),
 }
@@ -77,12 +89,18 @@ WRONG: dict[str, tuple[str, list[Any]]] = {
 
 @pytest.mark.parametrize(("name", "got"), WRONG.values(), ids=list(WRONG))
 def test_each_wrong_answer_is_red_with_its_name(
-    step: Callable[..., str], name: str, got: list[Any]
+    step: Callable[..., str], name: str, got: object
 ) -> None:
     """Каждое расхождение — красное: какой ответ, что пришло и чего ждали."""
     with pytest.raises(compose_mod.StepError) as failure:
         step(json.dumps(GOOD | {name: got}))
     assert str(failure.value) == f"{name} — {got}, а не {GOOD[name]}"
+
+
+@pytest.mark.parametrize("limit", [None, 1, LIMIT])
+def test_the_step_is_green_with_fewer_live_copies(step: Callable[..., str], limit: object) -> None:
+    """Предел очереди меньше N или `null` — живых копий столько, сколько видел сторож (Ч3.4)."""
+    assert step(json.dumps(GOOD | {"limit": limit})).startswith("аудит № 7: ")
 
 
 def test_two_wrong_answers_are_both_named(step: Callable[..., str]) -> None:

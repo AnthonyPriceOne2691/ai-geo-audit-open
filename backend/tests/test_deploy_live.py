@@ -333,11 +333,12 @@ def test_a182_live_put_secret_said_count_is_a_whole_number(
 
 def test_a182_live_step_runs_after_the_oracle_in_the_stack_job() -> None:
     """A182, план «Исполнение рисковых путей»: шаг живых прогонов — в джобе `stack`, после
-    оракула, под sudo с переменной машины CI."""
+    оракула, последним, под sudo с переменной машины CI; между ними — только стенд службы browser
+    (К7) и его установка: стенд убирает стек живого подъёма до этого шага."""
     steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["stack"]["steps"]
     runs = [step.get("run", "") for step in steps]
     oracle = runs.index("python3 scripts/stack_oracle.py")
-    assert runs[oracle + 1 :] == [STEP]
+    assert runs[-1] == STEP and runs.index(STEP) > oracle
 
 
 def test_a183_live_steps_in_order_last_after_the_moves() -> None:
@@ -569,9 +570,10 @@ def test_a187_live_up_steps_pass_the_plan_cases(
         step()
     no = "дайджест из итога публикации"
     ssh = "git@github.com:Example-Owner/ai-geo-audit.git"
+    digests = "".join(f"; нет --{role}-digest — {no}" for role in tool.ROLES.values())
     assert calls == [
         (
-            (f"{REFUSAL}; нет --backend-digest — {no}; нет --web-digest — {no}",),
+            (f"{REFUSAL}{digests}",),
             ("abc1234",),
             ORIGIN,
             False,
@@ -664,3 +666,22 @@ def test_a187_live_tree_step_red_when_the_tree_moved(
     with pytest.raises(live.LiveError, match="дерево переключено"):
         live.step_up_tree()
     assert not (tmp_path / "live-stray.txt").exists()
+
+
+def test_the_live_overlay_check_gives_every_image_of_the_deploy() -> None:
+    """Проверка наложения живым шагом задаёт образы так, как их пишет выкат: каждое имя `IMAGES`
+    `deploy.py`, путь — `…-<роль>`, ссылка — по дайджесту. Без образа `browser` боевое наложение
+    (`${BROWSER_IMAGE:?…}`) отказывает, и шаг краснеет только на раннере."""
+    live = load()
+    assert list(live.IMAGES) == list(tool.IMAGES)
+    for name, role in tool.ROLES.items():
+        assert re.fullmatch(rf"[a-z0-9./-]+-{role}@sha256:[0-9a-f]{{64}}", live.IMAGES[name])
+
+
+def test_the_live_up_digests_are_every_digest_flag_of_up() -> None:
+    """Отказы `up` живого шага дают дайджест каждого образа выката: без флага роли `up`
+    отказывает входом раньше того отказа, который шаг ждёт."""
+    live = load()
+    flags = live.DIGESTS[::2]
+    assert list(flags) == [f"--{role}-digest" for role in tool.ROLES.values()]
+    assert all(re.fullmatch(r"sha256:[0-9a-f]{64}", value) for value in live.DIGESTS[1::2])

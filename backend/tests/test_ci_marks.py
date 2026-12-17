@@ -1,6 +1,7 @@
-"""Контракт CI меток pytest (Ч4.7а1): метка `chromium` снята долями набора `tests-shard`, полным
-списком их суммы `tests` и порчами ровно одним выражением и идёт своей командой против Chromium
-образа службы; pytest без conftest грузит плагин итога A106 сам — пропуск и там красит прогон.
+"""Контракт CI меток pytest (Ч4.7а1, Ч4.7а2): метки `chromium` и `stand` сняты долями набора
+`tests-shard`, полным списком их суммы `tests` и порчами ровно одним выражением; `chromium` идёт
+своей командой против Chromium образа службы, `stand` — в джобе `stack` против поднятого стека;
+pytest без conftest грузит плагин итога A106 сам — пропуск и там красит прогон.
 
 Вынесено из `test_ci_contract.py` (предел длины тестов — 1000 строк); помощники разбора — оттуда.
 Тесты читают файлы дерева и в сеть не ходят; правило возвращает нарушения словами.
@@ -10,7 +11,6 @@ from __future__ import annotations
 
 import ast
 import json
-import re
 import shlex
 import tomllib
 from pathlib import Path
@@ -20,14 +20,15 @@ import pytest
 from test_ci_contract import PYPROJECT, QUALITY, ROOT, load, runs
 
 #: Метки тестов, что не идут ни в долях набора, ни в полном списке суммы: настоящий Chromium службы
-#: браузера идёт своим шагом против Chromium образа службы (решение ведущей 2026-12-14).
-RUN_MARKS = ("chromium",)
+#: браузера идёт своим шагом против Chromium образа службы (решение ведущей 2026-12-14); стенд
+#: «служба без сети» — против стека, поднятого джобой `stack` (К7).
+RUN_MARKS = ("chromium", "stand")
+#: Джоба, где метка обязана идти: стенду нужен стек, а он есть только в `stack`. Метки вне списка
+#: идут в любой джобе.
+MARK_JOBS = {"stand": "stack"}
 #: Выражение меток доли набора и полного списка суммы — ровно оно: метку не снимут молча и не
 #: потеряют.
 TESTS_MARKEXPR = "not chromium and not stand"
-#: Метки, снятые заранее: тестов с ними ещё нет, и своей команды у них нет (A1918) — стенд службы
-#: browser против поднятого стека придёт с Ч4.7а2.
-WAITING_MARKS = ("stand",)
 #: Разделители команд оболочки — отдельные слова разбора `shlex` с `punctuation_chars`.
 SEPARATORS = frozenset({"&&", "||", ";", "|", "&"})
 #: Плагин итога A106 (`tests/run_summary.py`): его подключает `conftest.py`; pytest без conftest
@@ -167,24 +168,32 @@ def deselect_problems(workflow: dict[Any, Any], job: str = "tests") -> list[str]
 
 def run_marks_problems(workflow: dict[Any, Any]) -> list[str]:
     """Снятое основным pytest где-то идёт: для каждой метки `RUN_MARKS` есть команда pytest,
-    чьё действующее выражение ровно эта метка."""
-    marked = {
-        exprs[-1] for _, args in workflow_pytest(workflow) if (exprs := mark_expressions(args))
-    }
-    return [f"метки: нет команды pytest с -m {mark}" for mark in RUN_MARKS if mark not in marked]
+    чьё действующее выражение ровно эта метка, — в джобе `MARK_JOBS`, если она названа."""
+    problems = []
+    for mark in RUN_MARKS:
+        job = MARK_JOBS.get(mark, "")
+        marked = {
+            exprs[-1]
+            for _, args in workflow_pytest(workflow, job)
+            if (exprs := mark_expressions(args))
+        }
+        if mark not in marked:
+            where = f"у джобы {job} " if job else ""
+            problems.append(f"метки: {where}нет команды pytest с -m {mark}")
+    return problems
 
 
 @pytest.mark.parametrize("job", ["tests-shard", "tests"])
-def test_the_suite_jobs_deselect_the_chromium_mark(job: str) -> None:
-    """Доля набора и полный список суммы снимают метки `chromium` и `stand` явно — ровно
+def test_the_suite_jobs_deselect_the_chromium_and_stand_marks(job: str) -> None:
+    """A1918: доля набора и полный список суммы снимают метки `chromium` и `stand` явно — ровно
     `-m "not chromium and not stand"`: без выражения или с другим метку снимут молча или
     потеряют."""
     assert deselect_problems(load(QUALITY), job) == []
 
 
-def test_the_chromium_mark_runs_in_its_own_step() -> None:
-    """Pytest с `-m chromium` есть — против Chromium образа службы: снятое основным pytest где-то
-    идёт."""
+def test_the_chromium_and_stand_marks_run_in_their_steps() -> None:
+    """Pytest с `-m chromium` есть — против Chromium образа службы, pytest с `-m stand` — в джобе
+    `stack` против поднятого стека: снятое основным pytest где-то идёт."""
     assert run_marks_problems(load(QUALITY)) == []
 
 
@@ -205,44 +214,44 @@ def test_a106_runs_without_conftest_load_the_summary_plugin() -> None:
     assert f"!{module}" in allowed
 
 
-def test_the_chromium_mark_is_registered() -> None:
+def test_the_run_marks_are_registered() -> None:
     """Метки `chromium` и `stand` зарегистрированы в `markers` pyproject с описанием: под
     `--strict-markers` метка без регистрации роняет сбор."""
     ini = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["tool"]["pytest"]["ini_options"]
     assert "--strict-markers" in ini["addopts"].split()
     lines = [str(line).partition(":") for line in ini.get("markers", [])]
     marks = {name.strip(): about.strip() for name, _, about in lines}
-    known = (*RUN_MARKS, *WAITING_MARKS)
-    assert {mark: bool(marks.get(mark)) for mark in known} == dict.fromkeys(known, True)
+    assert {mark: bool(marks.get(mark)) for mark in RUN_MARKS} == dict.fromkeys(RUN_MARKS, True)
 
 
-@pytest.mark.parametrize("mark", WAITING_MARKS)
-def test_a1918_a_waiting_mark_has_no_tests_yet(mark: str) -> None:
-    """A1918: у метки, снятой заранее, своей команды в CI нет — значит, нет и тестов с ней: иначе
-    они не шли бы нигде и молча. Первый такой тест переводит метку в `RUN_MARKS`."""
-    worn = re.compile(rf"\bmark\.{mark}\b")
-    tests = (ROOT / "backend" / "tests").rglob("*.py")
-    assert [path.name for path in tests if worn.search(path.read_text(encoding="utf-8"))] == []
-
-
-#: Шаги копий меток: годный `tests` и шаг Chromium — формы, что правило обязано понимать.
+#: Шаги копий меток: годный `tests`, шаг Chromium и шаг стенда — формы, что правило обязано
+#: понимать.
 SOUND_TESTS = 'uv run --no-sync pytest -m "not chromium and not stand" --cov\ngit rev-parse HEAD'
 SOUND_CHROMIUM = (
     "docker run --rm browser-test python -m pytest \\\n"
     "  --markexpr=chromium tests/test_render_service.py  # Chromium"
 )
+SOUND_STAND = "cd backend && uv run --no-sync pytest -m stand tests/test_stack_browser_stand.py"
 
 
-def marked_workflow(tests: str = SOUND_TESTS, chromium: str = SOUND_CHROMIUM) -> dict[str, Any]:
-    """Малый workflow копий: шаги джобы `tests` — основной pytest и шаг Chromium."""
-    return {"jobs": {"tests": {"steps": [{"run": tests}, {"run": chromium}]}}}
+def marked_workflow(
+    tests: str = SOUND_TESTS, chromium: str = SOUND_CHROMIUM, stand: str = SOUND_STAND
+) -> dict[str, Any]:
+    """Малый workflow копий: шаги джобы `tests` — основной pytest и шаг Chromium; шаг джобы
+    `stack` — стенд."""
+    return {
+        "jobs": {
+            "tests": {"steps": [{"run": tests}, {"run": chromium}]},
+            "stack": {"steps": [{"run": stand}]},
+        }
+    }
 
 
 def test_marks_sound_forms_have_no_problems() -> None:
     """Годные формы — без нарушений: выражение в кавычках и через `--markexpr=`, продолжение
     строки, `cd … &&` перед командой, шаг Chromium в другой джобе."""
     elsewhere = marked_workflow(chromium="")
-    elsewhere["jobs"]["stack"] = {"steps": [{"run": "cd backend && .venv/bin/pytest -mchromium"}]}
+    elsewhere["jobs"]["stack"]["steps"].append({"run": "cd backend && .venv/bin/pytest -mchromium"})
     checked = [marked_workflow(), elsewhere]
     assert [(*deselect_problems(w), *run_marks_problems(w)) for w in checked] == [(), ()]
 
@@ -270,7 +279,7 @@ MARK_COPIES = [
         "нет pytest с -m 'not chromium and not stand'",
     ),
     (
-        "tests-stand-not-deselected",
+        "tests-only-chromium-deselected",
         {"tests": 'uv run --no-sync pytest -m "not chromium" --cov'},
         "выражения ['not chromium']",
     ),
@@ -284,6 +293,17 @@ MARK_COPIES = [
         "chromium-overridden",
         {"chromium": "python -m pytest -m chromium -m 'not chromium'"},
         "нет команды pytest с -m chromium",
+    ),
+    ("no-stand-step", {"stand": ""}, "у джобы stack нет команды pytest с -m stand"),
+    (
+        "stand-in-tests-job",
+        {"stand": "", "chromium": f"{SOUND_CHROMIUM}\nuv run --no-sync pytest -m stand"},
+        "у джобы stack нет команды pytest с -m stand",
+    ),
+    (
+        "stand-overridden",
+        {"stand": "uv run --no-sync pytest -m stand -m 'not stand'"},
+        "у джобы stack нет команды pytest с -m stand",
     ),
 ]
 
@@ -365,7 +385,8 @@ def test_a_step_with_other_files_is_red_and_named(files: str) -> None:
 @pytest.mark.parametrize(("case", "over", "named"), MARK_COPIES, ids=[c[0] for c in MARK_COPIES])
 def test_marks_copies_are_red_and_named(case: str, over: dict[str, str], named: str) -> None:
     """Копии: без выражения, с другим или перебитым, вторая команда без него, только шаг меткой,
-    нет pytest у `tests`; нет команды с меткой — красный, названы правило и место."""
+    снята одна метка из двух, нет pytest у `tests`; нет команды с меткой, стенд не в `stack` —
+    красный, названы правило и место."""
     workflow = marked_workflow(**over)
     found = "\n".join([*deselect_problems(workflow), *run_marks_problems(workflow)])
     assert named in found, case
@@ -382,9 +403,9 @@ def test_a_shard_without_the_expression_is_red_and_named() -> None:
     assert deselect_problems(workflow, "tests-shard") == []
 
 
-def test_mutation_runs_deselect_the_chromium_mark() -> None:
+def test_mutation_runs_deselect_the_chromium_and_stand_marks() -> None:
     """Порчи судит тот же набор, что джоба `tests`: mutmut добавляет к каждому своему pytest ровно
     `-m "not chromium and not stand"` — без него сбор статистики упал бы на тестах с Chromium без
-    Playwright."""
+    Playwright и на стенде без поднятого стека."""
     mutmut = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["tool"]["mutmut"]
     assert mark_expressions(list(mutmut.get("pytest_add_cli_args", []))) == [TESTS_MARKEXPR]

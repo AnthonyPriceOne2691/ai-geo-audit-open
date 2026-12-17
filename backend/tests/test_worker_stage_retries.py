@@ -14,7 +14,7 @@ from test_worker_stages import done, listed
 from watchtools import World, execute, row, seed
 
 from ai_geo_audit.audits.claim import NOT_YET
-from ai_geo_audit.worker import jobs, stages, stop
+from ai_geo_audit.worker import jobs, stage_list, stages, stop
 from ai_geo_audit.worker.stages import Ended, Outcome, Work
 
 pytestmark = pytest.mark.usefixtures("hang_dump")
@@ -39,7 +39,8 @@ async def run(world: World, n: int) -> Outcome:
     """Захват ждущего задачей `job(n)` и исполнитель."""
     claimed = await take(world.engine, job(n))
     assert claimed.number is not None, claimed
-    return await stages.execute(Work(world.engine, claimed.number, job(n)), time.monotonic())
+    work = Work(world.engine, claimed.number, job(n))
+    return await stages.execute(work, time.monotonic(), stage_list.STAGES)
 
 
 async def test_a1828_a_failing_stage_is_continued_twice_and_then_stopped(

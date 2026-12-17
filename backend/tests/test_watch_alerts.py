@@ -20,7 +20,7 @@ from ai_geo_audit.config.watch_limits import LOST_SECONDS
 from ai_geo_audit.queue import copies
 from ai_geo_audit.watch import loop, notices, passage
 from ai_geo_audit.watch.loop import Watcher
-from ai_geo_audit.worker import stages
+from ai_geo_audit.worker import stage_list, stages
 from ai_geo_audit.worker.stages import Ended, Outcome, Work
 
 world = watchtools.world
@@ -123,7 +123,7 @@ async def test_a1830_the_hang_after_a_stage_failure_is_the_second_of_two(
     claimed = await take(world.engine, job(1), "b")
     assert claimed.number is not None
     work = Work(world.engine, claimed.number, job(1))
-    assert await stages.execute(work, time.monotonic()) is Outcome.LATER
+    assert await stages.execute(work, time.monotonic(), stage_list.STAGES) is Outcome.LATER
     assert world.alerts() == []
     await execute("UPDATE audits SET resume_at = NULL")
     await take(world.engine, job(2), "b")

@@ -25,7 +25,7 @@ from rq import get_current_job
 
 from ai_geo_audit.queue.contract import audit_queue
 from ai_geo_audit.worker import __main__ as entry
-from ai_geo_audit.worker import jobs, service, stages, stop
+from ai_geo_audit.worker import jobs, service, stage_list, stop
 from ai_geo_audit.worker.stages import Ended, Stage, Work, answer, take
 
 #: Имена пробных задач — в список воркера теста.
@@ -105,7 +105,7 @@ async def _b(work: Work) -> Ended:
 
 def hanging_stages() -> None:
     """Список этапов воркера — эти два."""
-    stages.STAGES = (Stage("a", "этап a", _a), Stage("b", "этап b", _b))
+    stage_list.STAGES = (Stage("a", "этап a", _a), Stage("b", "этап b", _b))
 
 
 def harness() -> None:

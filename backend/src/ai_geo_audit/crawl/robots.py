@@ -204,6 +204,12 @@ def parse(body: bytes, *, crawler: str, ceiling: float, cut: bool = False) -> Ro
     body = body.removeprefix(codecs.BOM_UTF8)
     truncated = cut or len(body) > LIMIT
     text = body[:LIMIT].decode(errors="replace")
+    return parse_text(text, crawler=crawler, ceiling=ceiling, truncated=truncated)
+
+
+def parse_text(text: str, *, crawler: str, ceiling: float, truncated: bool) -> Robots:
+    """Разбор текста `Robots.text` — тот же, что у тела, без предела: замена битых байтов в UTF-8
+    длиннее их самих, и предел по байтам отрезал бы строки, которые тело прошло."""
     lines = text.replace("\r", "\n").split("\n")
     if truncated:
         lines.pop()

@@ -30,6 +30,7 @@ OWNER = {
     "WEB_PORT": "18180",
     "FRONT_SUBNET": "198.51.100.0/28",
     "WEB_ADDRESS": "198.51.100.14",
+    "WORKER_SUBNET": "203.0.113.0/28",
     "NEIGHBOR_HEALTH_URLS": "http://127.0.0.1:18181/",
     "ALERT_TELEGRAM_BOT_TOKEN": "123456789:live-run-owner-token",
     "ALERT_TELEGRAM_CHAT_ID": "-1001234567890",
@@ -329,8 +330,15 @@ def step_up_origin() -> str:
 
 def step_up_registry() -> str:
     """A187, строка 4: метки SHA в реестре нет — запрос ничего не публикует: `check` машины прошёл,
-    скачивание — отказ одной из строк `NO_TAG`: какой, решает видимость пакета, а не выкат."""
-    refused(NO_TAG, head(), *DIGESTS)
+    скачивание — отказ одной из строк `NO_TAG`: какой, решает видимость пакета, а не выкат. Правила
+    хоста `up` сверяет раньше образов (A538): шаг ставит их и снимает."""
+    raised = deploy("wall")
+    expect(raised.returncode == 0, f"wall — код {raised.returncode}, нужен 0")
+    try:
+        refused(NO_TAG, head(), *DIGESTS)
+    finally:
+        dropped = deploy("wall", "--off")
+    expect(dropped.returncode == 0, f"wall --off — код {dropped.returncode}, нужен 0")
     return "метки SHA нет в реестре — отказ «образа нет», машина как до"
 
 

@@ -112,6 +112,8 @@ CODES = (
     "browser-limits",
 )
 TRUSTED = "API_TRUSTED_PROXIES"
+#: Сеть без адреса машины у моста (Ч4.1в).
+NO_HOST = {"com.docker.network.bridge.inhibit_ipv4": "true"}
 
 Found = set[tuple[str, str | None, str | None]]
 
@@ -142,14 +144,18 @@ def valid() -> dict[str, Any]:
         STATE: {"name": "ai-geo-audit_render-state"},
     }
     stack["networks"] = {
-        "data": {"internal": True, "name": "ai-geo-audit_data"},
+        "data": {"internal": True, "driver_opts": NO_HOST, "name": "ai-geo-audit_data"},
         "front": {
             "internal": True,
             "ipam": {"config": [{"subnet": "${FRONT_SUBNET:?подсеть front}"}]},
             "name": "ai-geo-audit_front",
         },
         "edge": {"name": "ai-geo-audit_edge"},
-        "out": {"name": "ai-geo-audit_out"},
+        "out": {
+            "enable_ipv6": False,
+            "ipam": {"config": [{"subnet": "${WORKER_SUBNET:?подсеть worker}"}]},
+            "name": "ai-geo-audit_out",
+        },
     }
     return stack
 

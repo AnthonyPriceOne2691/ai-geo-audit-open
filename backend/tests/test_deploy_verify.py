@@ -54,7 +54,7 @@ REACHED = [f"{name} дошёл до api" for name in OWNERS]
 SHARED = len(rec.server_machine())
 SAME = f"общих {SHARED}, перезапусков 0, коды прежние; пропало 0, новых 0"
 GREEN = [
-    "здоровье: ок — здоровы 5 из 5; worker — копий как задано",
+    "здоровье: ок — здоровы 6 из 6; worker — копий как задано",
     "migrate: ок",
     "образы: ок",
     "ревизия: ок — 0003",
@@ -71,7 +71,7 @@ UNEQUAL = "не совпадает с файлом сервера — нужен
 #: `alembic heads` разовым контейнером — как проба А; образ — только с машины.
 HEADS_RUN = ("docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only")
 HEADS_RUN += ("--name", "ai-geo-audit-up-heads")
-SERVICES = ("api", "web", "db", "redis", "migrate", "worker")
+SERVICES = ("api", "web", "db", "redis", "migrate", "worker", "browser")
 #: Адреса чужих сервисов с меткой A183 (спека, «Утечка через вывод»): поиск ловит и один адрес
 #: из двух.
 MARK = "a183-mark"
@@ -369,7 +369,7 @@ def test_a190_none_of_ours_is_red_by_name_without_an_empty_inspect(ctx: Any) -> 
     code, log = verify(ctx)
     found = rows(log)
     assert code == 1
-    healthy = ("api", "db", "redis", "web", "worker")
+    healthy = ("api", "browser", "db", "redis", "web", "worker")
     missing = "; ".join(f"{service} — нет контейнера" for service in healthy)
     assert f"здоровье: отказ — {missing}" in found
     assert "migrate: отказ — контейнера migrate нет" in found
@@ -388,7 +388,7 @@ def test_a190_health_set_from_the_config_not_a_list_in_code(ctx: Any) -> None:
     ctx.runner.answers["compose values"] = (code, json.dumps(config))
     code, log = verify(ctx)
     assert code == 0
-    assert "здоровье: ок — здоровы 4 из 4; worker — копий как задано" in rows(log)
+    assert "здоровье: ок — здоровы 5 из 5; worker — копий как задано" in rows(log)
 
 
 @pytest.mark.parametrize(
@@ -551,7 +551,7 @@ def test_a191_environment_as_a_list_is_read_as_well(ctx: Any) -> None:
         config = json.loads(text)
         for item in config["services"].values():
             pairs = (item.get("environment") or {}).items()
-            item["environment"] = [f"{name}={value}" for name, value in pairs]
+            item["environment"] = [n if v is None else f"{n}={v}" for n, v in pairs]
         ctx.runner.answers[key] = (code, json.dumps(config))
     code, log = verify(ctx)
     assert (code, rows(log)) == (0, ["verify: начало", *GREEN, STORAGE, NO_RECORD, "итог: ок"])

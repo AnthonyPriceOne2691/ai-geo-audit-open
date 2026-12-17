@@ -405,6 +405,7 @@ def test_a185_server_file_rights_owner_placeholders_and_empties(ctx) -> None:
         "REDIS_PASSWORD: пусто",
         "JWT_SECRET: заглушка CHANGE_ME",
         "BACKEND_IMAGE: пусто",
+        "BROWSER_IMAGE: пусто",
     ]
     assert not any("a1a1" in problem or "b2b2" in problem for problem in problems)
 

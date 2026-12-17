@@ -29,6 +29,8 @@ def ctx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
 RESET_FILE = "deploy/one-off-start.yml"
 OUR_VOLUME = "ai-geo-audit_db-data"
 OURS_TWO = ("docker-compose.yml", "docker-compose.prod.yml")
+#: Свои тома worker — сокет и состояние службы браузера (К9): `run` заводит и их.
+WORKER_OWN = ["ai-geo-audit_render-socket", "ai-geo-audit_render-state"]
 
 
 def files_of(argv: tuple[str, ...]) -> list[str]:
@@ -64,8 +66,8 @@ def one_off_run(ctx: Any, service: str, files: tuple[str, ...]) -> tuple[str, ..
         pytest.param("api", OURS_TWO, [OUR_VOLUME], id="api"),
         pytest.param("migrate", (*OURS_TWO, RESET_FILE), [], id="migrate-сброс"),
         pytest.param("api", (*OURS_TWO, RESET_FILE), [], id="api-сброс"),
-        pytest.param("worker", OURS_TWO, [OUR_VOLUME], id="worker"),
-        pytest.param("worker", (*OURS_TWO, RESET_FILE), [], id="worker-сброс"),
+        pytest.param("worker", OURS_TWO, [OUR_VOLUME, *WORKER_OWN], id="worker"),
+        pytest.param("worker", (*OURS_TWO, RESET_FILE), WORKER_OWN, id="worker-сброс"),
         pytest.param("redis", OURS_TWO, [], id="без-зависимостей"),
     ],
 )
@@ -75,7 +77,7 @@ def test_fake_compose_run_makes_the_dependency_volume_as_on_the_runner(
     """Подставной исполнитель — по записям раннера: `compose run --no-deps` у сервиса с `depends_on:
     db` заводит именованный том базы (проба Г, прогон CI закрытого репозитория 2026-12-03, compose
     2.38.2), со сбросом `depends_on: !reset []` — ни одного (проба Д, тот же день), у сервиса без
-    зависимостей и без своего тома — ни одного."""
+    зависимостей и без своего тома — ни одного; свои тома сервиса — всегда."""
     if RESET_FILE in files:  # до правки файла нет: красное — на утверждении (L199)
         assert (ROOT / RESET_FILE).is_file(), RESET_FILE
     first_deploy(ctx).runner.answers["start redis"] = (0, "")

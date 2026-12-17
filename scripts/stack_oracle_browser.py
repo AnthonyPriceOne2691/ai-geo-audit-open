@@ -1,12 +1,19 @@
-"""Образ службы browser в прогоне оракула (Ч4.7а3; A1912, A1913): сборка из копии прогона с
-профилем seccomp клона джобы и тесты Chromium на этом же образе — с ограничениями, с какими служба
-живёт в бою. Зовёт публикация (`stack_oracle_publish.py`) до первой отправки: в реестр уходит
-ровно тот образ, что прошёл тесты. На запросе на слияние то же делает джоба `tests` — команда и
-ограничения одни, их равенство держит тест. Красное — `StepError`.
+"""Образ службы browser в прогоне оракула, своим модулем.
+
+Сборка и тесты (Ч4.7а3; A1912, A1913): образ собирается из копии прогона с профилем seccomp клона
+джобы, на нём же идут тесты Chromium — с ограничениями, с какими служба живёт в бою. Зовёт
+публикация (`stack_oracle_publish.py`) до первой отправки: в реестр уходит ровно тот образ, что
+прошёл тесты. На запросе на слияние то же делает джоба `tests`, равенство держит тест.
+
+Живой подъём (Ч4.7а2, К7): образ для стека, суд контейнера службы у первого и второго `up` и
+передача поднятого стека стенду (`stack_stand.py`) — зовёт `stack_oracle_up.py`. Красное —
+`StepError` или строки причин для приговора шага; значений в них нет (A183).
 """
 
 from __future__ import annotations
 
+import json
+import os
 import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -16,6 +23,12 @@ from stack_oracle_compose import StepError, tag
 if TYPE_CHECKING:
     from stack_oracle import Run
 
+#: Контейнер службы с ключом поколения создаёт сервер сбросом на каждом `up` (К8) — у второго `up`
+#: её Id новый, а не прежний, как у прочих.
+BROWSER = "ai-geo-audit-browser-1"
+#: Передача стека стенду в `RUNNER_TEMP`: метки образов и тома машины до шага — уборку после
+#: стенда ведёт `stack_stand.py` функцией `teardown` шага.
+HANDOFF = "live-up.json"
 #: Профиль seccomp службы (К6) собирает шаг джобы до оракула: файл вне git, в копию прогона
 #: `git archive` его не кладёт, а без него образ browser не собирается.
 PROFILE = "deploy/browser/seccomp.json"
@@ -67,3 +80,33 @@ def checked_browser(run: Run) -> str:
         why = f"код {done.returncode}: {' | '.join(said[-TAIL:])}"
         raise StepError(f"образ browser: тесты Chromium — {why}")
     return image
+
+
+def unhealthy(state: dict[str, tuple[str, str, str]]) -> list[str]:
+    """Первый `up`: служба здорова; контейнера нет — тоже не здорова."""
+    return [] if state.get(BROWSER, ("", "", ""))[1] == "healthy" else ["browser не здоров"]
+
+
+def same(
+    state: dict[str, tuple[str, str, str]], before: dict[str, tuple[str, str, str]]
+) -> list[str]:
+    """Второй `up`: Id службы новый; контейнера нет — об этом говорит сверка имён шага."""
+    if BROWSER in state and state[BROWSER][0] == before[BROWSER][0]:
+        return [f"{BROWSER}: Id прежний — у каждого up ключ поколения новый"]
+    return []
+
+
+def hand_off(images: dict[str, str], start: set[str]) -> None:
+    """Передача стенду — метки образов и тома машины до шага, файлом в `RUNNER_TEMP`; писать
+    некуда — красное, и шаг уберёт стек сам."""
+    place = os.environ.get("RUNNER_TEMP")
+    if not place:
+        raise StepError("передача стенду: нет RUNNER_TEMP")
+    text = json.dumps({"images": images, "start": sorted(start)}, ensure_ascii=False)
+    Path(place, HANDOFF).write_text(text, encoding="utf-8")
+
+
+def keep_labels(run: Run, images: dict[str, str]) -> None:
+    """Метки образов нужны сбросу службы на стенде: из уборки оракула — вон, их снимет стенд."""
+    for label in images.values():
+        run.docker.images.remove(label)

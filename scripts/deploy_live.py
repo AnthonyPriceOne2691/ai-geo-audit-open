@@ -62,6 +62,7 @@ OWNER = {
 IMAGES = {
     "BACKEND_IMAGE": "registry.example.test/ai-geo-audit-backend@sha256:" + "0" * 64,
     "WEB_IMAGE": "registry.example.test/ai-geo-audit-web@sha256:" + "1" * 64,
+    "BROWSER_IMAGE": "registry.example.test/ai-geo-audit-browser@sha256:" + "2" * 64,
 }
 #: Первая строка `last` после хода: поздний журнал — второго `env-init`, показан целиком.
 LAST_HEAD = re.compile(r"журнал \d{8}T\d{12}Z-env-init\.log: строк (\d+), показано \1")
@@ -244,7 +245,11 @@ STEPS = (
 #: Отказы `up` (6в-1, T4; A187, строки 1–4) — только на запросе на слияние: на main после 6в-5
 #: метка SHA опубликована, и случай «образа нет» там ломается. Дайджесты выдуманы — до сверки
 #: дело не доходит; после каждого отказа машина и файл сервера — как до.
-DIGESTS = ("--backend-digest", "sha256:" + "0" * 64, "--web-digest", "sha256:" + "1" * 64)
+DIGESTS = (
+    *("--backend-digest", "sha256:" + "0" * 64),
+    *("--web-digest", "sha256:" + "1" * 64),
+    *("--browser-digest", "sha256:" + "2" * 64),
+)
 REFUSED = ("прежнего выката нет", "отказ до изменений: стек и файл сервера не тронуты")
 #: Метки SHA нет — ответ реестра зависит от пакета: открыт — «метки нет», закрыт или ещё не
 #: создан — «нет в реестре или нет доступа». До первой публикации (6в-5, 2026-12-15) был второй.
@@ -287,7 +292,8 @@ def step_up_input() -> str:
     """A187, строка 1: SHA короче 40 знаков и нет дайджестов — отказ до первой команды докера."""
     no = "дайджест из итога публикации"
     sha = "вход: SHA — не 40 знаков hex строчными"
-    refused((f"{sha}; нет --backend-digest — {no}; нет --web-digest — {no}",), "abc1234")
+    digests = "".join(f"; нет --{role}-digest — {no}" for role in ("backend", "web", "browser"))
+    refused((f"{sha}{digests}",), "abc1234")
     return "короткий SHA и без дайджестов — отказ, машина как до"
 
 

@@ -1,39 +1,45 @@
 """Скрипт выката, режим репетиции `deploy.py up --rehearsal` (Ч1.6в-2б, срез 2; срез 4 плана
 6в-2а): A400 — репетиция только на машине джобы CI; расхождение 10 — метка `docker tag` образа
 прогона вместо дайджеста только при `--rehearsal` и `GITHUB_ACTIONS=true`: обе стороны границы в
-четырёх местах — вход `up`, образы backend и web, строки образов файла сервера в `check` внутри
+четырёх местах — вход `up`, образы прогона, строки образов файла сервера в `check` внутри
 `up`, команда `check` — и в пятом, строке истории «выкат» (A420, A422). 6в-5, К4: `--rehearsal`
-с обоими дайджестами — репетиция по реестру, образы со сверкой дайджестов, канарейка по правилу
+со всеми дайджестами — репетиция по реестру, образы со сверкой дайджестов, канарейка по правилу
 репетиции. Машина — подставной исполнитель с записями проб (`deploy_records`); без Docker и без
 сети."""
 
 from __future__ import annotations
 
 import io
+from itertools import combinations
 from pathlib import Path
 from typing import Any
 
 import deploy_records as rec
+import params_sample
 import pytest
 from deploy_fakes import server_values, tool, write_env
+from test_deploy_check import our_limits
 from test_deploy_history import PREVIOUS, UNKNOWN, deployed, history, lines, seed
 from test_deploy_raise import FIRST, stack_ctx
-from test_deploy_up import END, GOOD, NO_DIGEST, PATH, PINNED, TAGGED, UNTOUCHED, WEB, rows, up
+from test_deploy_up import END, GOOD, NO_DIGEST, PATH, PINNED, TAGGED, UNTOUCHED, rows, up
 
 #: Репетиция — флаг без дайджестов: образы прогона под метками `<путь>:<SHA>` (проба 1 6в-2а).
 REHEARSAL = (rec.SHA, "--rehearsal")
 OFF_CI = "режим репетиции — только на машине джобы CI"
-#: Репетиция по реестру (6в-5, К4): с `--rehearsal` — оба дайджеста или ни одного.
-BOTH = "нет {} — репетиция по реестру берёт оба дайджеста"
+#: Репетиция по реестру (6в-5, К4): с `--rehearsal` — все три дайджеста или ни одного.
+FLAGS = GOOD[1::2]
+BOTH = "нет {} — репетиция по реестру берёт все дайджесты"
 BY_REGISTRY = "вход сверен: SHA, репетиция по реестру, дерево на SHA, адрес origin"
-PULLED = "образы backend и web: скачаны по метке SHA, дайджесты сверены"
+PULLED = "образы backend, web и browser: скачаны по метке SHA, дайджесты сверены"
 SKIPPED = "канарейка: пропуск — на репетиции нет адреса заглушки"
 INPUT = "вход сверен: SHA, репетиция без дайджестов, дерево на SHA, адрес origin"
-BY_LABEL = "образы backend и web: метки репетиции на машине, без реестра"
+BY_LABEL = "образы backend, web и browser: метки репетиции на машине, без реестра"
 NO_LABEL = "образ {}: метки репетиции нет на машине — docker tag образа прогона"
 NOT_IMAGE = "не <путь>@sha256:<64 знака>"
 NOT_IMAGE_OR_LABEL = f"{NOT_IMAGE} и не метка <путь>:<SHA>"
-LABELS = {"BACKEND_IMAGE": TAGGED["backend"], "WEB_IMAGE": TAGGED["web"]}
+#: Отказ строк образов, где у всех трёх — метки, а нужен дайджест.
+ALL_NOT_IMAGE = "; ".join(f"{name}_IMAGE: {NOT_IMAGE}" for name in ("BACKEND", "WEB", "BROWSER"))
+LABELS = {f"{role.upper()}_IMAGE": label for role, label in TAGGED.items()}
 #: Строка «выкат» прошлой репетиции — с метками, как строки «пишет выкат» репетиции.
 REHEARSED = {"backend": TAGGED["backend"], "web": TAGGED["web"]}
 
@@ -82,23 +88,25 @@ def test_a400_rehearsal_off_the_ci_machine_is_refused_before_any_command(
 
 
 @pytest.mark.parametrize(
-    ("given", "missing"),
-    [("--backend-digest", "--web-digest"), ("--web-digest", "--backend-digest")],
+    "given", [*combinations(FLAGS, 1), *combinations(FLAGS, 2)], ids=lambda given: "".join(given)
 )
-def test_rehearsal_with_one_digest_is_refused_before_any_command(
-    ctx: Any, given: str, missing: str
+def test_rehearsal_without_all_digests_is_refused_before_any_command(
+    ctx: Any, given: tuple[str, ...]
 ) -> None:
-    """6в-5, К4: с `--rehearsal` дайджест один — отказ входа до первой команды: репетиция по
-    реестру берёт пару, по метке — ни одного; смеси метки и дайджеста нет."""
-    code, log = up(ctx, *REHEARSAL, given, "sha256:" + "be" * 32)
+    """6в-5, К4; Ч4.7а2: с `--rehearsal` дайджест один или два — отказ входа до первой команды с
+    каждым недостающим: репетиция по реестру берёт все три, по метке — ни одного; смеси метки и
+    дайджеста нет."""
+    words = [word for flag in given for word in (flag, "sha256:" + "be" * 32)]
+    code, log = up(ctx, *REHEARSAL, *words)
     assert code == 1
-    assert rows(log)[-1] == f"итог: отказ — вход: {BOTH.format(missing)}"
+    lacking = "; ".join(BOTH.format(flag) for flag in FLAGS if flag not in given)
+    assert rows(log)[-1] == f"итог: отказ — вход: {lacking}"
     assert ctx.runner.calls == []
 
 
 def test_rehearsal_with_a_malformed_digest_is_refused_before_any_command(ctx: Any) -> None:
     """6в-5, К4: дайджест репетиции по реестру сверяется по виду, как вне репетиции."""
-    code, log = up(ctx, *REHEARSAL, "--backend-digest", "sha256:be", "--web-digest", WEB)
+    code, log = up(ctx, *REHEARSAL, "--backend-digest", "sha256:be", *GOOD[3:])
     assert code == 1
     assert rows(log)[-1] == "итог: отказ — вход: --backend-digest — не sha256:<64 знака hex>"
     assert ctx.runner.calls == []
@@ -107,12 +115,12 @@ def test_rehearsal_with_a_malformed_digest_is_refused_before_any_command(ctx: An
 def test_registry_rehearsal_pulls_by_sha_label_and_skips_the_canary(
     ctx: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """6в-5, К4: `up --rehearsal` с обоими дайджестами — backend и web из реестра по метке SHA со
+    """6в-5, К4; Ч4.7а2: `up --rehearsal` с тремя дайджестами — образы из реестра по метке SHA со
     сверкой дайджестов, как выкат на сервер; канарейка — по правилу репетиции (A550): без адреса
     заглушки — пропуск, `curl` в Telegram не зовётся; в файле сервера и строке истории — ссылки по
     дайджесту."""
     monkeypatch.delenv(tool.STUB_ENV, raising=False)
-    for role in ("backend", "web"):
+    for role in PINNED:
         ctx.runner.images[TAGGED[role]] = (0, rec.repo_digests(PINNED[role]))
     code, log = up(ctx, *REHEARSAL, *GOOD[1:])
     assert code == 0
@@ -124,11 +132,11 @@ def test_registry_rehearsal_pulls_by_sha_label_and_skips_the_canary(
     text = ctx.paths.env_file.read_text(encoding="utf-8")
     assert all(f"\n{name.upper()}_IMAGE={ref}\n" in text for name, ref in PINNED.items())
     row = lines(ctx)[-1]
-    assert {key: row[key] for key in PINNED} == PINNED
+    assert {key: row[key] for key in REHEARSED} == {key: PINNED[key] for key in REHEARSED}
 
 
 def test_a401_first_rehearsal_takes_the_run_images_by_label_without_a_registry(ctx: Any) -> None:
-    """A401, первый `up --rehearsal` на чистой машине; расхождение 10: образы backend и web —
+    """A401, первый `up --rehearsal` на чистой машине; расхождение 10: образы прогона —
     метки SHA на машине, без `docker pull`; в строках «пишет выкат» файла сервера и в строке
     истории «выкат» — метки; «базы нет — копии нет: первый выкат»."""
     ctx.runner.become(rec.server_machine())
@@ -146,6 +154,20 @@ def test_a401_first_rehearsal_takes_the_run_images_by_label_without_a_registry(c
     row = lines(ctx)[-1]
     assert (row["outcome"], row["copy"]) == ("выкат", None)
     assert {key: row[key] for key in REHEARSED} == REHEARSED
+
+
+@pytest.mark.parametrize(("left", "code"), [(9, 0), (8, 0), (7, 1)])
+def test_rehearsal_asks_for_less_memory_than_the_server(ctx: Any, left: int, code: int) -> None:
+    """Порог памяти после наших пределов — 10 ГБ с запасом под чужие стеки; машина джобы CI —
+    16 ГБ и без них: репетиции довольно 8. Команда `check` и там судит боевым порогом."""
+    ctx.runner.become(rec.server_machine())
+    ctx.runner.volumes = []
+    spare = our_limits(params_sample.ONE.parallel_default) + left * tool.GB
+    ctx.runner.answers["cat"] = (0, rec.meminfo(spare >> 10))
+    short = f"ресурсы: отказ — памяти после наших пределов {left} ГБ, нужно не меньше"
+    assert f"{short} 10" in check_rows(ctx)[1]
+    found, log = up(ctx, *REHEARSAL)
+    assert (found, f"{short} 8" in rows(log)) == (code, bool(code))
 
 
 def test_a194_second_rehearsal_check_takes_the_labels_left_by_the_first(ctx: Any) -> None:
@@ -202,12 +224,13 @@ def test_rehearsal_check_inside_up_refuses_other_image_forms(ctx: Any, value: st
     assert f"образы: отказ — BACKEND_IMAGE: {NOT_IMAGE_OR_LABEL}" in rows(log)
 
 
-def test_a187_without_rehearsal_the_ci_machine_still_needs_both_digests(ctx: Any) -> None:
-    """Расхождение 10, вторая сторона, вход: `GITHUB_ACTIONS=true` без `--rehearsal` — оба
-    дайджеста нужны, как в 6в-1; одна переменная режим не включает."""
+def test_a187_without_rehearsal_the_ci_machine_still_needs_the_digests(ctx: Any) -> None:
+    """Расхождение 10, вторая сторона, вход: `GITHUB_ACTIONS=true` без `--rehearsal` — все
+    дайджесты нужны, как в 6в-1 (и browser, К9); одна переменная режим не включает."""
     code, log = up(ctx, rec.SHA)
     assert code == 1
-    want = "; ".join(NO_DIGEST.format(flag) for flag in ("--backend-digest", "--web-digest"))
+    flags = ("--backend-digest", "--web-digest", "--browser-digest")
+    want = "; ".join(NO_DIGEST.format(flag) for flag in flags)
     assert rows(log)[-1] == f"итог: отказ — вход: {want}"
     assert ctx.runner.calls == []
 
@@ -229,7 +252,7 @@ def test_a181_without_rehearsal_labels_in_the_server_file_are_refused_inside_up(
     code, log = up(ctx, *GOOD)
     assert code == 1
     found = rows(log)
-    assert f"образы: отказ — BACKEND_IMAGE: {NOT_IMAGE}; WEB_IMAGE: {NOT_IMAGE}" in found
+    assert f"образы: отказ — {ALL_NOT_IMAGE}" in found
     assert found[-1] == "итог: отказ — отказ в строках: образы — поправить и снова deploy.py check"
     assert pulled(ctx) == []
 
@@ -240,7 +263,7 @@ def test_a181_check_command_never_takes_a_label(ctx: Any) -> None:
     write_env(ctx, server_values(**LABELS))
     code, found = check_rows(ctx)
     assert code == 1
-    assert f"образы: отказ — BACKEND_IMAGE: {NOT_IMAGE}; WEB_IMAGE: {NOT_IMAGE}" in found
+    assert f"образы: отказ — {ALL_NOT_IMAGE}" in found
 
 
 def test_a422_rehearsal_line_outside_rehearsal_is_a_refusal_first(ctx: Any) -> None:

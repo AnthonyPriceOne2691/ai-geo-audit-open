@@ -180,9 +180,9 @@ def check_locale(params: Params, locales: list[list[str]]) -> Params:
     raise AuditRefusedError(NO_LANGUAGE)
 
 
-def pages(value: object, canon: str, limits: Limits) -> list[str]:
+def pages(value: object, canon: str | None, limits: Limits) -> list[str]:
     """Страницы — путь с запросом по канону домена, повторы свёрнуты по порядку, от одной до
-    предела приоритетных страниц из `limits`."""
+    предела приоритетных страниц из `limits`; без канона (`None`) домен страниц не судится."""
     if type(value) is not list:
         raise AuditRefusedError(PAGES_NOT_LIST)
     if not value:

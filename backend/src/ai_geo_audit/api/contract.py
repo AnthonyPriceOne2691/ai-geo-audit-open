@@ -14,7 +14,9 @@
 правил данных со списком `reasons` (`[{"field", "text"}]` по порядку), `too-many-changes` — предел
 правок, `Retry-After` — свой у каждого ответа: его ставит маршрут. Форма создания (Ч3.11):
 `too-many-sets` — действующих наборов больше, чем форма показывает; число в тексте — `FORM_SETS`
-модуля `audits.form`, равенство держит тест (A1401).
+модуля `audits.form`, равенство держит тест (A1401). Создание (Ч3.9в1): `audit-refused` — причины
+полей списком `reasons`, они же строкой в `detail`; `same-audit` — `detail` с номером, статусом и
+доменом того, что идёт, и поле `audit` (`{"id", "status", "domain"}`).
 """
 
 from __future__ import annotations
@@ -70,6 +72,9 @@ KINDS: dict[str, Kind] = {
         "Действующих наборов больше 200 — форма их не покажет: лишние отправляет в архив"
         " Руководитель или Админ в разделе наборов",
     ),
+    #: Тексты двух видов — запасные: маршрут создания даёт свои (`detail`).
+    "audit-refused": Kind(400, False, "Аудит не создан — причины в списке"),
+    "same-audit": Kind(409, False, "Такой же аудит уже идёт — дождитесь его конца"),
 }
 
 
@@ -81,7 +86,8 @@ class RequestModel(BaseModel):
 
 class Refusal(HTTPException):
     """Отказ договора: вид из таблицы; код — из вида. `detail` — свой текст вместо текста вида:
-    его даёт только зависимость права, фраза называет право; `reasons` — причины `rejected`."""
+    его дают зависимость права (фраза называет право) и создание аудита; `reasons` — причины
+    `rejected` и `audit-refused`, `audit` — аудит отказа `same-audit`."""
 
     def __init__(
         self,
@@ -90,10 +96,12 @@ class Refusal(HTTPException):
         headers: dict[str, str] | None = None,
         detail: str | None = None,
         reasons: list[dict[str, object]] | None = None,
+        audit: dict[str, object] | None = None,
     ) -> None:
         self.kind = kind
         self.own_detail = detail
         self.reasons = reasons
+        self.audit = audit
         super().__init__(KINDS[kind].status, headers=headers)
 
 
@@ -106,9 +114,11 @@ def refusal_response(
     errors: list[dict[str, object]] | None = None,
     detail: str | None = None,
     reasons: list[dict[str, object]] | None = None,
+    audit: dict[str, object] | None = None,
 ) -> JSONResponse:
-    """Ответ отказа по виду; у `invalid` — ещё `errors`, у `rejected` — `reasons` в порядке
-    вызывающего; `detail` — свой текст вместо текста вида."""
+    """Ответ отказа по виду; у `invalid` — ещё `errors`, у `rejected` и `audit-refused` —
+    `reasons` в порядке вызывающего, у `same-audit` — `audit`; `detail` — свой текст вместо текста
+    вида."""
     spec = KINDS[kind]
     body: dict[str, object] = {
         "detail": spec.detail.format(request_id=request_id) if detail is None else detail,
@@ -119,6 +129,8 @@ def refusal_response(
         body["errors"] = errors
     if reasons is not None:
         body["reasons"] = reasons
+    if audit is not None:
+        body["audit"] = audit
     head = dict(headers or {})
     if spec.access:
         head[REFUSAL_HEADER] = kind
@@ -142,6 +154,7 @@ async def on_http_exception(request: Request, exc: Exception) -> JSONResponse:
             headers=exc.headers,
             detail=exc.own_detail,
             reasons=exc.reasons,
+            audit=exc.audit,
         )
     if exc.status_code == 401:
         return refusal_response("signed-out")

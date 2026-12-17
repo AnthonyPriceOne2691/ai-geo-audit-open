@@ -15,7 +15,7 @@ import time
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from urllib.parse import urlsplit, urlunsplit
 
 import api_probes as probes
@@ -29,6 +29,7 @@ import uvicorn
 from pydantic import ValidationError
 
 from ai_geo_audit import config
+from ai_geo_audit.access import attempts
 from ai_geo_audit.config import startup_checks as sc
 from ai_geo_audit.logs import setup as log_setup
 
@@ -415,6 +416,29 @@ async def test_shutdown_closes_the_login_redis_client(
     async with app.router.lifespan_context(app):
         pong = await app.state.login_redis.ping()
         before = login_connections(name, lambda count: count == 2)
+    after = login_connections(name, lambda count: count == 0)
+    assert (pong, before, after) == (True, 2, 0)
+
+
+async def test_a981_shutdown_closes_the_ring_client_even_after_a_failed_close(
+    monkeypatch: pytest.MonkeyPatch, redis_url: str
+) -> None:
+    """Ч3.9в1, К8: клиента звонка очереди заводит запуск приложения, закрывает остановка — и когда
+    закрытие клиента входа упало: сбой виден, соединений с этим именем на Redis нет. До остановки
+    их два: звонка и сторожа (Ч3.4)."""
+    name = f"ai-geo-audit-ring-test-{redistools.session_db()}"
+    named = urlunsplit(urlsplit(redis_url)._replace(query=f"client_name={name}"))
+    probes.use_database(monkeypatch, dbtools.own_url(), redis=named)
+
+    async def failing() -> None:
+        raise RuntimeError("подмена: клиент входа не закрылся")
+
+    monkeypatch.setattr(attempts, "redis_client", lambda url: SimpleNamespace(aclose=failing))
+    app = probes.build()
+    with pytest.raises(RuntimeError, match="клиент входа не закрылся"):
+        async with app.router.lifespan_context(app):
+            pong = app.state.queue_redis.ping()
+            before = await asyncio.to_thread(login_connections, name, lambda count: count == 2)
     after = login_connections(name, lambda count: count == 0)
     assert (pong, before, after) == (True, 2, 0)
 

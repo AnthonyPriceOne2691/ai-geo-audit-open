@@ -11,8 +11,10 @@
 читает её один раз (`current_parallel`) и отдаёт снимку. Негодна в базе — N нет (`None`): дат у
 ждущих и до запуска нет, у идущих — есть: от N они не зависят. Идущий кончается в момент чтения
 плюс прогноз минус факт; опоздавший освобождает слот в момент чтения. Ждущие — в порядке захвата
-(`QUEUE_ORDER`), каждый берёт слот, что освобождается раньше всех; остаток ждущего — прогноз минус
-факт, не меньше нуля. Пауза и законченные слота не держат, даты у них нет.
+(`QUEUE_ORDER`), слот, что освобождается раньше всех, берёт первый из них, чей сайт свободен (Ч3.4:
+один сайт — один аудит в работе); сайты заняты у всех — слот ждёт ближайшего. Сайт держит каждый
+идущий, и сверх N. Остаток ждущего — прогноз минус факт, не меньше нуля. Пауза и законченные
+слота не держат, даты у них нет.
 
 Момент чтения — `timeline.READ_AT`, `now()` транзакции, — тот же, до которого журнал считает факт;
 оба — без округления, вниз до секунды — только готовая дата. Иначе дата идущего прыгала бы на
@@ -22,7 +24,7 @@
 from __future__ import annotations
 
 import heapq
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Final, cast
@@ -48,7 +50,7 @@ _NOTHING: Final = timedelta(0)
 class Line:
     """Аудит в снимке очереди: номер, статус, режим, предел страниц, факт — время «в работе» к
     моменту чтения без округления, продолженный ли (`started_at` есть), прогноз, записанный при
-    создании."""
+    создании, сайт; сайта нет — аудит ни с кем его не делит."""
 
     id: int
     status: AuditStatus
@@ -57,6 +59,7 @@ class Line:
     fact: timedelta = _NOTHING
     continued: bool = False
     stored: int | None = None
+    site: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,18 +103,30 @@ def ready(
     по модели слотов, ждущие — в порядке строк; у прочих статусов — `None`, без N — и у ждущих."""
     dates: dict[int, datetime | None] = dict.fromkeys((line.id for line in lines), None)
     ends: list[datetime] = []
+    sites: dict[str, datetime] = {}
     for line in lines:
         if line.status == AuditStatus.RUNNING:
             end = read_at + _left(line)
             dates[line.id] = end.replace(microsecond=0)
             ends.append(end)
+            if line.site is not None:
+                sites[line.site] = max(end, read_at)
     if parallel is None:
         return dates
     slots = _slots(read_at, parallel, ends)
-    for line in lines:
-        if line.status == AuditStatus.QUEUED:
-            end = _take(slots, max(_left(line), _NOTHING))
-            dates[line.id] = end.replace(microsecond=0)
+    waiting = [line for line in lines if line.status == AuditStatus.QUEUED]
+    while waiting:
+        at = heapq.heappop(slots)
+        first = next((line for line in waiting if _site_free(sites, line, at)), None)
+        if first is None:
+            heapq.heappush(slots, min(sites[line.site] for line in waiting if line.site))
+            continue
+        waiting.remove(first)
+        end = at + max(_left(first), _NOTHING)
+        dates[first.id] = end.replace(microsecond=0)
+        heapq.heappush(slots, end)
+        if first.site is not None:
+            sites[first.site] = end
     return dates
 
 
@@ -145,13 +160,13 @@ async def snapshot(session: AsyncSession, parallel: int | None) -> Snapshot:
     query, worked = timeline.attach_worked(select(Audit.id).where(Audit.status.in_(DATED)))
     query = (
         query.add_columns(Audit.status, Audit.mode, Audit.page_limit, worked)
-        .add_columns(Audit.started_at.is_not(None), Audit.forecast_seconds)
+        .add_columns(Audit.started_at.is_not(None), Audit.forecast_seconds, Audit.domain)
         .order_by(Audit.status != AuditStatus.RUNNING, *QUEUE_ORDER)
     )
     rows = (await session.execute(query)).all()
     lines = tuple(
-        Line(number, status, mode, limit, fact or _NOTHING, continued, stored)
-        for number, status, mode, limit, fact, continued, stored in rows
+        Line(number, status, mode, limit, fact or _NOTHING, continued, stored, site)
+        for number, status, mode, limit, fact, continued, stored, site in rows
     )
     return Snapshot(read_at, parallel, lines)
 
@@ -175,11 +190,9 @@ def _left(line: Line) -> timedelta:
     return timedelta(seconds=forecast_of(line)) - line.fact
 
 
-def _take(slots: list[datetime], left: timedelta) -> datetime:
-    """Ждущий берёт слот, что освобождается раньше всех, и держит его свой остаток: дата — конец."""
-    end = heapq.heappop(slots) + left
-    heapq.heappush(slots, end)
-    return end
+def _site_free(sites: Mapping[str, datetime], line: Line, at: datetime) -> bool:
+    """Свободен ли к `at` сайт ждущего; сайта нет — свободен всегда."""
+    return line.site is None or sites.get(line.site, at) <= at
 
 
 def _goes_before(new: Line, line: Line) -> bool:

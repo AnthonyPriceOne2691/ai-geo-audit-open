@@ -63,8 +63,12 @@ READERS: dict[bytes, Callable[[Redis, bytes], list[Any]]] = {
 
 @pytest.fixture(autouse=True)
 def task_on_test_db(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Движок задачи — в тестовую базу; флаг остановки чистый до и после теста."""
-    monkeypatch.setattr(config, "storage", config.StorageSettings(database_url=dbtools.own_url()))
+    """Движок задачи — в тестовую базу, сообщения об остановке — в Redis теста; флаг остановки
+    чистый до и после теста."""
+    storage = config.StorageSettings(
+        database_url=dbtools.own_url(), redis_url=redistools.current_url()
+    )
+    monkeypatch.setattr(config, "storage", storage)
     stop._requested.clear()
     yield
     stop._requested.clear()
@@ -251,9 +255,9 @@ def test_a525_a_job_that_lost_its_audit_rings_and_the_second_is_taken(
 def test_a526_a_stage_failure_leaves_no_text_in_the_base_redis_or_log(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A526 (1): «b» бросает исключение с меткой — «остановлен сбоем», причина «этап b: сбой
-    ValueError»; метки нет в базе, Redis (с распаковкой `rq:results:*`) и журнале; задача rq — без
-    сбоя; ждущий взят следующим звонком."""
+    """A526 (1): «b» бросает исключение с меткой, продолжений больше нет (Ч3.4: счёт 2) —
+    «остановлен сбоем», причина «этап b: сбой ValueError»; метки нет в базе, Redis (с распаковкой
+    `rq:results:*`) и журнале; задача rq — без сбоя; ждущий взят следующим звонком."""
     mark = secrets.token_hex(16)
     failed: list[int] = []
 
@@ -263,7 +267,7 @@ def test_a526_a_stage_failure_leaves_no_text_in_the_base_redis_or_log(
             raise ValueError(mark)
         return Ended.DONE
 
-    seed(audit("first"), audit("second", minute=1))
+    seed(audit("first", returns=2), audit("second", minute=1))
     listed(monkeypatch, a=done, b=fails_once)
     ring(client())
     with caplog.at_level(logging.INFO):

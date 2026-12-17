@@ -21,7 +21,7 @@ from test_worker_stages import listed
 from watchtools import GONE, World, age, hanging, put_copy, row, seed
 
 from ai_geo_audit.audits.hold import hold
-from ai_geo_audit.worker import stages
+from ai_geo_audit.worker import stage_list, stages
 from ai_geo_audit.worker.stages import Ended, Outcome, Work
 
 world = watchtools.world
@@ -50,7 +50,7 @@ async def test_a1815_the_claim_and_the_stage_boundary_set_the_mark(
     claimed = await take(committed, job(1))
     assert claimed.number is not None
     work = Work(committed, claimed.number, job(1))
-    assert await stages.execute(work, time.monotonic()) is Outcome.DONE
+    assert await stages.execute(work, time.monotonic(), stage_list.STAGES) is Outcome.DONE
     assert [0 <= found < FRESH for found in seen] == [True, True]
 
 

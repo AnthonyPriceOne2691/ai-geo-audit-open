@@ -16,7 +16,7 @@ from typing import Any
 import deploy_records as rec
 import params_sample
 import pytest
-from deploy_fakes import changed, compose_file
+from deploy_fakes import STACK_NAMES, changed, compose_file
 from test_deploy_copies import overlay_head
 from test_deploy_raise import stack_ctx
 from test_deploy_up import GOOD, rows, up
@@ -71,7 +71,11 @@ def test_a514_raise_limit_covers_the_copies_recreated_one_by_one(
     assert up(made, *GOOD)[0] == 0
     calls = zip(made.runner.calls, made.runner.timeouts, strict=True)
     overlay = (*overlay_head(made), *RAISE)
-    limits = [limit for (argv, _env), limit in calls if argv[:-1] == overlay]
+    limits = [
+        limit
+        for (argv, _env), limit in calls
+        if argv[: len(overlay)] == overlay and argv[len(overlay) + 1 :] == STACK_NAMES
+    ]
     assert limits == [worst_raise(worker, COPIES) + 30]
 
 

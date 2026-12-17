@@ -246,7 +246,7 @@ LIMITS: dict[str, str | None] = {
     "migrate": "256m",
     "redis": "256m",
     "web": "128m",
-    "worker": "256m",
+    "worker": "384m",
 }
 #: Копии worker — наложение выката из файла сервера, число — условное набора `params_sample.ONE`:
 #: в ответе `config` — узел `deploy` с числом (проба 2 шага 0 Ч3.2б, compose 5.7.1).

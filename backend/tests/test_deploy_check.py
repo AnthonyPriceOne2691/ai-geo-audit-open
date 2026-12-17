@@ -683,7 +683,7 @@ def test_check_names_a_server_block_name_missing_from_the_file(ctx) -> None:
 
 
 #: Доступно на первом выкате так, что набор `ONE` проходит ровно, а набор `TWO` — нет.
-EDGE_KB = 12 * rec.GIB_KB + 3 * rec.GIB_KB // 4
+EDGE_KB = 13 * rec.GIB_KB
 
 
 @pytest.mark.parametrize("sample", [params_sample.ONE, params_sample.TWO], ids=["one", "two"])

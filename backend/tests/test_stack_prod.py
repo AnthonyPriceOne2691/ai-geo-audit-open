@@ -30,7 +30,7 @@ LIMITS = {
     "migrate": ("256m", 1),
     "api": ("512m", 1),
     "web": ("128m", 0.5),
-    "worker": ("256m", 0.5),
+    "worker": ("384m", 0.5),
 }
 #: Флаги потолка Redis в боевом наложении — после `-` команды `sh -c` (A89, A171).
 FLAGS_LINE = "--maxmemory 100mb --maxmemory-policy noeviction"

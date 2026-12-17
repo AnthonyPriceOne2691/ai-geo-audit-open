@@ -62,13 +62,14 @@ services:
         tag: ai-geo-audit-api
 
   # Лимит — на копию: в сумме лимитов стека — mem_limit × deploy.replicas (проба 4 шага 0 Ч3.2б).
+  # 384 МиБ вместо 256 — слово владельца 2026-12-17: обходу нужно до 256, запаса не было (A1728).
   worker:
     image: ${BACKEND_IMAGE:?образ бэкенда по дайджесту — пишет выкат}
     pull_policy: never
     environment:
       APP_ENV: prod
       LOG_FORMAT: json
-    mem_limit: 256m
+    mem_limit: 384m
     cpus: 0.5
     logging:
       driver: journald

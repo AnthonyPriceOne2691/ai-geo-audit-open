@@ -489,9 +489,11 @@ def test_a527_a_stop_after_a_returns_the_audit_at_the_boundary_with_b(
     assert statuses() == {"first": ("done", "b")}
 
 
-def test_a528_the_empty_battle_list_fails_the_audit_in_words() -> None:
-    """A528 (1): боевой список этапов пуст; аудит ждёт; звонок — по В5 «остановлен сбоем»,
-    причина «этапов аудита ещё нет»."""
+def test_a528_the_empty_battle_list_fails_the_audit_in_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A528 (1). При явно пустом списке звонок завершает аудит с полной причиной отказа."""
+    listed(monkeypatch)
     assert stages.STAGES == ()
     seed(audit("first"))
     ring(client())

@@ -58,7 +58,7 @@ async def test_a962_the_card_is_the_item_with_its_own_fields(
             "country": "UA",
             "mode": "economy",
             "status": "running",
-            "stage": {"name": "crawl", "title": None},
+            "stage": {"name": "crawl", "title": "Обход сайта"},
             "place": None,
             "progress": None,
             "ready_at": ready_at,

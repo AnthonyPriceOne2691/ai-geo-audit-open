@@ -301,6 +301,43 @@ def assert_invalid_key(response: httpx.Response, kind: str) -> None:
     )
 
 
+async def test_invalid_mode_leaves_key_free_for_corrected_request(site: Site) -> None:
+    """После отказа по режиму исправленный POST с тем же ключом создаёт один аудит."""
+    refused = await site.post(KEY, mode="invalid-mode")
+    reason = "режим — срочный или экономный — выберите режим"
+    assert (refused.status_code, refused.json()) == (
+        400,
+        {
+            "kind": "audit-refused",
+            "retry": False,
+            "detail": reason,
+            "reasons": [{"field": None, "text": reason}],
+        },
+    )
+    assert await fetch(COUNTS) == [(0, 0, 0)]
+    assert site.queue.job_ids == []
+    assert not site.queue.connection.exists("ai-geo-audit:audits:created:1")
+
+    corrected = await site.post(KEY)
+    assert corrected.status_code == 201
+    card = corrected.json()
+    assert (card["id"], card["status"], card["mode"]) == (1, "queued", site.body["mode"])
+    assert await fetch(COUNTS) == [(1, 1, 1)]
+    assert await fetch("SELECT user_id, key, audit_id FROM request_keys") == [
+        (site.users["u"].id, UUID(KEY), 1)
+    ]
+    job = _job(site, 1)
+    assert site.queue.job_ids == [job.id]
+    saved = await fetch(RECORD)
+    assert len(saved) == 1
+
+    repeated = await site.post(KEY)
+    assert (repeated.status_code, repeated.json()) == (201, card)
+    assert await fetch(COUNTS) == [(1, 1, 1)]
+    assert await fetch(RECORD) == saved
+    assert site.queue.job_ids == [job.id]
+
+
 async def test_key_is_bound_to_account_route_and_original_body(site: Site) -> None:
     headers = authtools.pass_of(site.users["u"])
     missing = await site.http.post(PATH, headers=headers, json=site.body)

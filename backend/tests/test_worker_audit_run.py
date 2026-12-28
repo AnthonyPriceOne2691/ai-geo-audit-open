@@ -503,6 +503,26 @@ def test_a528_the_empty_battle_list_fails_the_audit_in_words(
     assert asyncio.run(reason(number)) == "этапов аудита ещё нет"
 
 
+def test_a528_empty_list_fails_a_continued_audit_through_simple_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A528. Продолженный аудит сохраняет этап и время начала при отказе через очередь."""
+    started = datetime.now(UTC) - timedelta(days=1)
+    listed(monkeypatch)
+    assert stages.STAGES == ()
+    seed(audit("first", started_at=started, stage="verify", job_id=job(9)))
+    before = asyncio.run(state())["first"]
+    number = before[0]
+    assert before == (number, "queued", job(9), "verify", started)
+
+    task = ring(client())
+    burst()
+
+    assert asyncio.run(state()) == {"first": (number, "failed", task.id, "verify", started)}
+    assert asyncio.run(reason(number)) == "этапов аудита ещё нет"
+    assert failed_jobs() == 0
+
+
 def test_a528_a_stage_not_in_the_list_fails_the_audit_in_words(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -301,6 +301,50 @@ def assert_invalid_key(response: httpx.Response, kind: str) -> None:
     )
 
 
+@pytest.mark.parametrize("error", [ValueError, RecursionError], ids=["value", "recursion"])
+async def test_fingerprint_failure_rejects_body_without_writes(
+    site: Site, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    """Сбой отпечатка до создания оставляет ключ свободным для повторного POST."""
+    received: list[dict[str, object]] = []
+
+    def fail_fingerprint(body: dict[str, object]) -> str:
+        received.append(body.copy())
+        raise error("синтетический сбой отпечатка")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(request_keys, "fingerprint", fail_fingerprint)
+        response = await site.post(KEY)
+    assert received == [site.body]
+    assert (response.status_code, response.json()) == (
+        422,
+        {
+            "detail": "Запрос заполнен неверно — проверьте данные",
+            "kind": "invalid",
+            "retry": False,
+            "errors": [{"loc": ["body"], "type": "json_invalid"}],
+        },
+    )
+    assert "синтетический сбой отпечатка" not in response.text
+    assert await fetch(COUNTS) == [(0, 0, 0)]
+    assert await holders() == 0
+    assert site.queue.job_ids == []
+    connection = site.queue.connection
+    assert list(connection.scan_iter(match="rq:job:*")) == []
+    assert list(connection.scan_iter(match="ai-geo-audit:audits:created:*")) == []
+
+    retry = await site.post(KEY)
+    assert (retry.status_code, retry.json()["id"], retry.json()["status"]) == (201, 1, "queued")
+    assert await fetch(COUNTS) == [(1, 1, 1)]
+    assert await fetch("SELECT key, audit_id FROM request_keys") == [(UUID(KEY), 1)]
+    job = _job(site, 1)
+    assert site.queue.job_ids == [job.id]
+    repeated = await site.post(KEY)
+    assert (repeated.status_code, repeated.json()) == (201, retry.json())
+    assert await fetch(COUNTS) == [(1, 1, 1)]
+    assert site.queue.job_ids == [job.id]
+
+
 async def test_invalid_mode_leaves_key_free_for_corrected_request(site: Site) -> None:
     """После отказа по режиму исправленный POST с тем же ключом создаёт один аудит."""
     refused = await site.post(KEY, mode="invalid-mode")

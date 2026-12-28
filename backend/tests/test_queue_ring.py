@@ -6,11 +6,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import zlib
+from datetime import timedelta
 
 import pytest
 import redistools
+from redis.client import Pipeline
 from rq.job import Job
 from rq.serializers import JSONSerializer
 
@@ -22,7 +25,7 @@ from ai_geo_audit.queue.contract import (
     RUN_AUDIT,
     audit_queue,
 )
-from ai_geo_audit.queue.ring import ring
+from ai_geo_audit.queue.ring import after_creation, ring
 
 RING_ID = re.compile(r"ring-[0-9a-f]{32}")
 
@@ -55,3 +58,49 @@ def test_a515_two_rings_are_two_listed_jobs_without_arguments() -> None:
         assert isinstance(raw, bytes)
         assert json.loads(zlib.decompress(raw)) == [RUN_AUDIT, None, [], {}]
         assert (job.success_callback, job.failure_callback, job.stopped_callback) == (None,) * 3
+
+
+def test_unconfirmed_watch_recovers_one_creation_job(
+    redis_url: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Без подтверждения WATCH звонок откладывается до следующего прохода."""
+    client = redistools.client(redistools.session_db())
+    queue = audit_queue(client)
+    receipt = "ai-geo-audit:audits:created:73"
+    lifetime = timedelta(hours=24)
+    watched: list[str] = []
+    original = Pipeline.watch
+    caplog.set_level(logging.WARNING, logger="ai_geo_audit.queue")
+
+    def unconfirmed(pipe: Pipeline, key: str) -> bool:
+        assert original(pipe, key)
+        watched.append(key)
+        return False
+
+    assert queue.job_ids == []
+    assert not client.exists(receipt)
+    with monkeypatch.context() as patch:
+        patch.setattr(Pipeline, "watch", unconfirmed)
+        after_creation(redis_url, 73, lifetime)
+    assert watched == [receipt]
+    records = [r for r in caplog.records if getattr(r, "event", None) == "ring-not-sent"]
+    assert len(records) == 1
+    assert records[0].getMessage() == "звонок не ушёл: аудит № 73 ждёт следующего события"
+    assert getattr(records[0], "error", None) == "RedisError"
+    assert queue.job_ids == []
+    assert list(client.scan_iter(match="rq:job:*")) == []
+    assert not client.exists(receipt)
+
+    after_creation(redis_url, 73, lifetime)
+    [identifier] = queue.job_ids
+    assert RING_ID.fullmatch(identifier)
+    assert client.get(receipt) == identifier.encode("ascii")
+    assert 0 < client.ttl(receipt) <= 86400
+    job = Job.fetch(identifier, connection=client, serializer=JSONSerializer)
+    assert job.origin == QUEUE_NAME
+    assert job.func_name == RUN_AUDIT
+    assert (list(job.args), job.kwargs) == ([], {})
+    after_creation(redis_url, 73, lifetime)
+    assert queue.job_ids == [identifier]
+    assert client.get(receipt) == identifier.encode("ascii")
+    assert list(client.scan_iter(match="rq:job:*")) == [job.key]

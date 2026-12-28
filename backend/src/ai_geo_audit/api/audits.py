@@ -1,5 +1,6 @@
 """Маршруты аудитов (Ч3.9а, Ч3.9б): `GET /api/audits` — список вида `current` или `finished`,
-`GET /api/audits/{id}` — карточка; оба под `working_user`.
+`GET /api/audits/{id}` — карточка, `GET /api/audits/{id}/xls` — книга отчёта.
+Все три маршрута защищены `working_user`.
 
 Схема параметров — класс на уровне модуля (L43) с `extra="forbid"`: незнакомый параметр — 422
 `extra_forbidden`. Края чисел — до базы: номера — от 1 до 2^63−1, `limit` — от 1 до 100, смещение
@@ -15,10 +16,11 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Annotated, Final, Literal, Self
 
-from fastapi import APIRouter, Path, Query, Security
+from fastapi import APIRouter, Path, Query, Response, Security
 from pydantic import BaseModel, Field, PlainSerializer, model_validator
 from pydantic_core import PydanticCustomError
 
@@ -30,11 +32,14 @@ from ai_geo_audit.audits.listing import Item, Listing, ListRequest, read_list
 from ai_geo_audit.audits.models import AuditMode, AuditStatus, LogsAiBots
 from ai_geo_audit.audits.ordering import STATUSES, View
 from ai_geo_audit.audits.stage_names import TITLES
+from ai_geo_audit.reports.state import read_xls
 from ai_geo_audit.storage.session import session_scope
 
 #: Наибольшее целое `bigint`: край номеров и смещения.
 BIGINT_MAX: Final = 2**63 - 1
 LIMIT_MAX: Final = 100
+XLSX_MIME: Final = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_SAFE_XLSX_NAME: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*\.xlsx")
 
 router = APIRouter(prefix="/api/audits", dependencies=[Security(access.working_user)])
 
@@ -225,3 +230,29 @@ async def opened(number: int) -> AuditCard:
 async def read_audit(id: AuditNumber) -> AuditCard:
     """Карточка аудита; номера нет — 404 `not-found`."""
     return await opened(id)
+
+
+async def downloaded(number: int) -> Response:
+    """Выдача сохранённой книги без пересборки. Недоступные файлы дают общий отказ."""
+    async with session_scope() as session:
+        found = await read_xls(session, number)
+    if found is None:
+        raise Refusal("not-found")
+    name, body = found
+    if not _SAFE_XLSX_NAME.fullmatch(name):
+        name = f"audit-{number}.xlsx"
+    return Response(
+        content=body,
+        media_type=XLSX_MIME,
+        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+    )
+
+
+@router.get(
+    "/{id}/xls",
+    response_class=Response,
+    responses={200: {"content": {XLSX_MIME: {"schema": {"type": "string", "format": "binary"}}}}},
+)
+async def download_xls(id: AuditNumber) -> Response:
+    """Книга завершённого аудита. Заголовок `no-store` ставит прослойка входа."""
+    return await downloaded(id)

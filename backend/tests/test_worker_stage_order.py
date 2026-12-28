@@ -136,6 +136,9 @@ def test_mypy_audits_crawl_and_ring(monkeypatch: pytest.MonkeyPatch, tmp_path: P
         [
             "--config-file",
             "pyproject.toml",
+            "--show-error-codes",
+            "--no-color-output",
+            "--no-pretty",
             "--cache-dir",
             str(tmp_path / "mypy"),
             "src/ai_geo_audit/api/audits.py",
@@ -143,6 +146,8 @@ def test_mypy_audits_crawl_and_ring(monkeypatch: pytest.MonkeyPatch, tmp_path: P
             "src/ai_geo_audit/queue/ring.py",
         ]
     )
-    diagnostics = f"mypy exit {code}\n{stdout}\n{stderr}"
+    output = f"{stdout}\n{stderr}"
+    errors = " | ".join(line for line in output.splitlines() if "error:" in line)
+    diagnostics = f"mypy exit {code} | {errors}\nstdout:\n{stdout}\nstderr:\n{stderr}"
     assert code == 0, diagnostics
     assert "error:" not in diagnostics, diagnostics

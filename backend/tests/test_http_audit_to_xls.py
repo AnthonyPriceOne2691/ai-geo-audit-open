@@ -32,11 +32,13 @@ from filetools import files, outbox, use_service, use_stoplist
 from openpyxl import load_workbook
 from page_fakes import SITE, install_pages, page
 from reference_sample import row
+from sqlalchemy.ext.asyncio import AsyncEngine
 from test_audits_create import execute, next_revision
 from test_sets_create import fetch, raw_set
 
 from ai_geo_audit import config
 from ai_geo_audit.queue import contract
+from ai_geo_audit.reports import rebuild
 from ai_geo_audit.worker import service, stages
 
 accounts = commit.accounts
@@ -209,8 +211,8 @@ async def _assert_stages(number: int, identifier: str) -> None:
     assert outbox() == []
 
 
-async def _download(site: commit.Site, number: int) -> bytes:
-    """Сравниваем HTTP с уже зафиксированными байтами единственной версии."""
+async def _download(site: commit.Site, number: int, who: str = "u") -> bytes:
+    """Сравниваем ответ для выбранной учётки с байтами единственной сохранённой версии."""
     [saved] = await files()
     assert (saved["audit_id"], saved["kind"], saved["language"]) == (number, "xls", "ru")
     assert (saved["version"], saved["state"], saved["reason"]) == (1, "ready", None)
@@ -218,12 +220,15 @@ async def _download(site: commit.Site, number: int) -> bytes:
     assert isinstance(body, bytes) and body
     assert saved["size"] == len(body)
     assert saved["sha256"] == hashlib.sha256(body).hexdigest()
-    headers = authtools.pass_of(site.users["u"])
+    headers = authtools.pass_of(site.users[who])
     response = await site.http.get(f"/api/audits/{number}/xls", headers=headers)
     assert response.status_code == 200
     assert response.headers["content-type"] == MIME
     assert response.headers["content-length"] == str(len(body))
     assert response.headers["cache-control"] == "no-store"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    name = saved["name"]
+    assert response.headers["content-disposition"] == f'attachment; filename="{name}"'
     assert response.content == body
     assert await files() == [saved]
     return body
@@ -302,12 +307,12 @@ async def _assert_results(
     assert results["total"] == sheet["Всего проверок"] == len(rows) == 5
 
 
-async def test_http_audit_to_xls_same_id(
+async def _run_to_card(
     site: commit.Site,
     redis_url: str,
     report_settings: Path,
-) -> None:
-    """POST с ключом, RQ, четыре штатных этапа, GET карточки и XLS для одного ID."""
+) -> tuple[int, int, dict[str, Any]]:
+    """Создаём один аудит и читаем карточку после завершения штатной задачи RQ."""
     number, set_id = await _create(site)
     job = commit._job(site, number)
     assert site.queue.job_ids == [job.id]
@@ -322,7 +327,108 @@ async def test_http_audit_to_xls_same_id(
     assert (card["id"], card["status"], card["progress"]) == (number, "done", 100)
     assert card["finished_at"] is not None
     assert card["reason"] is None
+    return number, set_id, card
+
+
+async def test_http_audit_to_xls_same_id(
+    site: commit.Site,
+    redis_url: str,
+    report_settings: Path,
+) -> None:
+    """POST с ключом, RQ, четыре штатных этапа, GET карточки и XLS для одного ID."""
+    number, set_id, card = await _run_to_card(site, redis_url, report_settings)
     body = await _download(site, number)
     sheet, checks = _open_book(body)
     await _assert_passport(number, set_id, card, sheet)
     await _assert_results(number, card["results"], sheet, checks)
+
+
+async def _assert_access_denied(site: commit.Site, path: str, body: bytes) -> None:
+    """Без входа и до обязательной смены пароля выдача книги запрещена."""
+    assert site.users["n"].must_change_password
+    out = await site.http.get(path)
+    flagged = await site.http.get(path, headers=authtools.pass_of(site.users["n"]))
+    assert authtools.refused(out, "signed-out") == []
+    assert authtools.refused(flagged, "change-password") == []
+    for response in (out, flagged):
+        assert response.status_code == 403
+        assert response.headers["cache-control"] == "no-store"
+        assert "content-disposition" not in response.headers
+        assert body not in response.content
+
+
+async def _withhold_second_version(
+    committed: AsyncEngine,
+    number: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> dict[str, Any]:
+    """Штатная пересборка при незаданном стоп-листе сохраняет версию без тела."""
+    reason = "стоп-лист не задан"
+    with monkeypatch.context() as settings:
+        use_stoplist(settings, "")
+        async with asyncio.timeout(30):
+            withheld = await rebuild.rebuild(committed, number)
+    assert (withheld.version, withheld.reason, withheld.body) == (2, reason, None)
+    return {
+        "audit_id": number,
+        "kind": "xls",
+        "language": "ru",
+        "version": 2,
+        "state": "withheld",
+        "name": withheld.name,
+        "body": None,
+        "size": None,
+        "sha256": None,
+        "reason": reason,
+    }
+
+
+async def test_book_access_after_full_path(
+    site: commit.Site,
+    redis_url: str,
+    report_settings: Path,
+    committed: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Три роли получают книгу одного аудита до удержания следующей версии."""
+    number, _, card = await _run_to_card(site, redis_url, report_settings)
+    path = f"/api/audits/{number}/xls"
+    [original] = await files()
+    body = original["body"]
+    assert isinstance(body, bytes) and body
+    roles = {"a": "admin", "m": "manager", "u": "user"}
+    for who, role in roles.items():
+        assert site.users[who].role == role
+        assert await _download(site, number, who) == body
+    sheet, _ = _open_book(body)
+    assert sheet["Номер аудита"] == card["id"] == number
+    assert sheet["Версия файла"] == original["version"] == 1
+    await _assert_access_denied(site, path, body)
+    assert await files() == [original]
+
+    expected = await _withhold_second_version(committed, number, monkeypatch)
+    previous, latest = await files()
+    assert previous == original
+    assert latest == expected
+    assert latest["body"] is None
+    reason = latest["reason"]
+    for who in roles:
+        response = await site.http.get(path, headers=authtools.pass_of(site.users[who]))
+        assert response.status_code == 404
+        assert response.json() == {
+            "detail": "Такого адреса нет",
+            "kind": "not-found",
+            "retry": False,
+        }
+        assert response.headers["cache-control"] == "no-store"
+        assert "content-disposition" not in response.headers
+        assert body not in response.content
+        assert reason not in response.text
+        assert all(reason not in value for value in response.headers.values())
+    await _assert_access_denied(site, path, body)
+    after = await site.card(number)
+    assert after.status_code == 200
+    assert after.json() == card
+    assert await files() == [original, expected]
+    assert site.queue.job_ids == []
+    assert outbox() == []

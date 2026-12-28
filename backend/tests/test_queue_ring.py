@@ -103,4 +103,4 @@ def test_unconfirmed_watch_recovers_one_creation_job(
     after_creation(redis_url, 73, lifetime)
     assert queue.job_ids == [identifier]
     assert client.get(receipt) == identifier.encode("ascii")
-    assert list(client.scan_iter(match="rq:job:*")) == [job.key]
+    assert list(client.scan_iter(match="rq:job:*")) == [job.key.encode("ascii")]

@@ -100,7 +100,9 @@ def _ring_once(connection: Redis, number: int, lifetime: timedelta) -> None:
     receipt = CREATION_RECEIPT.format(number)
     try:
         with connection.pipeline(transaction=True) as pipe:
-            pipe.watch(receipt)
+            watched = pipe.watch(receipt)
+            if not watched:
+                raise RedisError("Redis не подтвердил WATCH")
             if pipe.exists(receipt):
                 return
             queue = audit_queue(connection)

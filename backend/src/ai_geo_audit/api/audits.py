@@ -22,7 +22,7 @@ from __future__ import annotations
 import asyncio
 import re
 from datetime import UTC, datetime
-from typing import Annotated, Final, Literal, Self
+from typing import Annotated, Final, Literal, Self, TypedDict
 from uuid import UUID
 
 from fastapi import APIRouter, Header, Path, Query, Response, Security
@@ -301,7 +301,13 @@ async def read_audit(id: AuditNumber) -> AuditCard:
     return await opened(id)
 
 
+class _RefusalReason(TypedDict):
+    field: str | None
+    text: str
+
+
 def _refused(refused: AuditRefusedError) -> JSONResponse:
+    reasons: list[_RefusalReason]
     if isinstance(refused, create.FormError):
         reasons = [{"field": k, "text": v} for k, v in refused.reasons.items()]
     else:

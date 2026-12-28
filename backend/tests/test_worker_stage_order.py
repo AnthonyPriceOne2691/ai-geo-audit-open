@@ -8,15 +8,17 @@ from __future__ import annotations
 
 import time
 from functools import partial
+from pathlib import Path
 from threading import Event
 from typing import Any
 
+import mypy.api
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 from test_audits_claim import T0, audit, job, reason, state, take
 from test_audits_models import BASE, insert_committed
 
-from ai_geo_audit.worker import stages, stop
+from ai_geo_audit.worker import crawl, stages, stop
 from ai_geo_audit.worker.stages import Ended, Outcome, Stage, Work
 
 pytestmark = pytest.mark.usefixtures("hang_dump")
@@ -106,3 +108,41 @@ async def test_a528_empty_stage_list_rejects_new_and_continued_audits(
     assert outcome is Outcome.FAILED
     assert (await state())["empty"] == (work.audit, "failed", job(4), saved, before[4])
     assert await reason(work.audit) == "этапов аудита ещё нет"
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        pytest.param({"outcome": "неизвестный исход"}, id="unknown"),
+        pytest.param({"outcome": ""}, id="empty"),
+        pytest.param({}, id="missing"),
+        pytest.param({"outcome": None}, id="null"),
+        pytest.param({"outcome": 1}, id="number"),
+    ],
+)
+@pytest.mark.parametrize("ignore", [False, True], ids=["respect", "ignore"])
+def test_invalid_saved_robots_outcome_prevents_crawl(
+    result: dict[str, object], ignore: bool
+) -> None:
+    """Повреждённая запись robots.txt не разрешает начать обход при любом режиме."""
+    with pytest.raises(crawl.RobotsUnavailableError):
+        crawl._restore_rules(result, ignore)
+
+
+def test_mypy_audits_crawl_and_ring(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Штатный mypy проверяет три исходника с конфигурацией backend."""
+    monkeypatch.chdir(Path(__file__).resolve().parents[1])
+    stdout, stderr, code = mypy.api.run(
+        [
+            "--config-file",
+            "pyproject.toml",
+            "--cache-dir",
+            str(tmp_path / "mypy"),
+            "src/ai_geo_audit/api/audits.py",
+            "src/ai_geo_audit/worker/crawl.py",
+            "src/ai_geo_audit/queue/ring.py",
+        ]
+    )
+    diagnostics = f"mypy exit {code}\n{stdout}\n{stderr}"
+    assert code == 0, diagnostics
+    assert "error:" not in diagnostics, diagnostics

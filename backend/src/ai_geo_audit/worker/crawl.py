@@ -256,7 +256,13 @@ def _restore_rules(result: dict[str, object] | None, ignore: bool) -> RobotsReco
     """Восстановить правила прежнего чтения. Неполная запись не разрешает обход."""
     if result is None:
         raise RobotsUnavailableError
-    outcome = robots_read.Outcome(result["outcome"])
+    saved = result.get("outcome")
+    if not isinstance(saved, str):
+        raise RobotsUnavailableError
+    try:
+        outcome = robots_read.Outcome(saved)
+    except ValueError:
+        raise RobotsUnavailableError from None
     if outcome is not robots_read.Outcome.READ:
         return RobotsRecord(outcome, "", ignore_robots=ignore)
     encoded = result.get("body")

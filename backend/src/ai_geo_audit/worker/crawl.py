@@ -147,7 +147,10 @@ async def save_end(work: Work, end: str) -> bool:
             raise RuntimeError("причина конца обхода требует сверки")
         closed = await finish_step(session, step.number, result)
         if not closed.written:
-            raise RuntimeError("конец обхода не записан")
+            raise RuntimeError(
+                f"конец обхода не записан — аудит № {work.audit}, "
+                f"шаг № {step.number} ({END_TARGET})"
+            )
         await session.commit()
     return True
 
@@ -268,7 +271,10 @@ def _restore_rules(result: dict[str, object] | None, ignore: bool) -> RobotsReco
     encoded = result.get("body")
     if not isinstance(encoded, str) or type(result.get("truncated")) is not bool:
         raise RobotsUnavailableError
-    body = base64.b64decode(encoded, validate=True)
+    try:
+        body = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        raise RobotsUnavailableError from None
     parsed = robots.parse(
         body,
         crawler=config.crawl.bot_name,

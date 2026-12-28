@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+from collections.abc import Callable
 from datetime import timedelta
 from typing import Final, Protocol
 
@@ -100,8 +101,8 @@ def _ring_once(connection: Redis, number: int, lifetime: timedelta) -> None:
     receipt = CREATION_RECEIPT.format(number)
     try:
         with connection.pipeline(transaction=True) as pipe:
-            watched = pipe.watch(receipt)
-            if not watched:
+            watch: Callable[[str], bool] = pipe.watch
+            if not watch(receipt):
                 raise RedisError("Redis не подтвердил WATCH")
             if pipe.exists(receipt):
                 return

@@ -1,9 +1,8 @@
 """Ключи повторов создания аудита Ч3.9в1.
 
 Уникальная пара — учётка и UUID. Отпечаток охватывает исходные поля вместе с set_id.
-Чтение и запись выполняет транзакция создания под AUDIT_START. Метаданные отдельные,
-чтобы описание таблицы не меняло состав миграций и общей очистки тестовых баз.
-Создание и удаление таблицы на этом этапе принадлежат фикстуре test_audit_commit_once.
+Чтение и запись выполняет транзакция создания под AUDIT_START.
+Таблица входит в общие метаданные сервиса. Её создаёт ревизия 0026.
 """
 
 from __future__ import annotations
@@ -22,7 +21,6 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
-    MetaData,
     Table,
     Text,
     Uuid,
@@ -37,13 +35,14 @@ from ai_geo_audit.access.models import User
 from ai_geo_audit.access.rights import Actor
 from ai_geo_audit.audits.domain import AuditRefusedError
 from ai_geo_audit.audits.models import Audit, AuditStatus
+from ai_geo_audit.storage.models import Base
 
 LIFETIME: Final = timedelta(hours=24)
 CREATED_CODE: Final = 201
 
 REQUEST_KEYS = Table(
     "request_keys",
-    MetaData(),
+    Base.metadata,
     Column("user_id", BigInteger, ForeignKey(User.id, ondelete="RESTRICT"), primary_key=True),
     Column("key", Uuid, primary_key=True),
     Column("route", Text, nullable=False),
@@ -51,8 +50,8 @@ REQUEST_KEYS = Table(
     Column("audit_id", BigInteger, ForeignKey(Audit.id, ondelete="RESTRICT"), nullable=False),
     Column("response_code", BigInteger, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    CheckConstraint("fingerprint ~ '^[0-9a-f]{64}$'", name="ck_request_keys_fingerprint"),
-    CheckConstraint("response_code = 201", name="ck_request_keys_response_code"),
+    CheckConstraint("fingerprint ~ '^[0-9a-f]{64}$'", name="fingerprint"),
+    CheckConstraint("response_code = 201", name="response_code"),
     Index("ix_request_keys_user_id_created_at", "user_id", "created_at"),
 )
 

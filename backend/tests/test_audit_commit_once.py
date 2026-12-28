@@ -3,7 +3,7 @@
 Два запроса действительно ждут один замок в pg_locks. Одинаковый xmin доказывает
 совместную запись аудита, ключа и перехода. При сбое после обеих вставок сравниваем
 видимость внутри транзакции и на отдельном соединении, затем проверяем откат и повтор.
-Таблица ключей принадлежит только фикстуре этого модуля.
+Таблицу ключей создаёт штатная цепочка миграций тестовой базы.
 Очередь читаем из базы Redis тестовой сессии. Два отправителя одновременно готовят
 звонок под WATCH. Сбой до EXEC и потеря подтверждения после EXEC проверяются отдельно.
 При ошибке команды внутри EXEC проверяем состояние Redis до обработки ошибки клиентом.
@@ -116,7 +116,7 @@ async def site(
     monkeypatch: pytest.MonkeyPatch,
     redis_url: str,
 ) -> AsyncIterator[Site]:
-    """Таблица ключей и очередь существуют только на изолированном стенде теста."""
+    """Клиент использует мигрированную тестовую базу и изолированную очередь Redis."""
     use_database(monkeypatch, dbtools.own_url())
     storage = config.storage.model_copy(update={"redis_url": SecretStr(redis_url)})
     monkeypatch.setattr(config, "storage", storage)
@@ -127,20 +127,12 @@ async def site(
     freeze(monkeypatch)
     version = await arrange(committed)
     set_id = (await ids_of(NAME))[0]
-    table = request_keys.REQUEST_KEYS
-    async with committed.begin() as connection:
-        await connection.run_sync(table.create)
     try:
         async with client(create_app()) as http:
             yield Site(http, accounts, P | {"set_id": set_id}, version, queue)
     finally:
-        try:
-            async with committed.begin() as connection:
-                await connection.run_sync(table.drop)
-            assert await fetch("SELECT to_regclass('public.request_keys') IS NULL") == [(True,)]
-        finally:
-            redistools.flush(db)
-            assert cache.dbsize() == 0
+        redistools.flush(db)
+        assert cache.dbsize() == 0
 
 
 async def test_two_simultaneous_posts_commit_one_audit_and_one_key(
@@ -609,10 +601,10 @@ async def test_receipt_survives_consumption_and_does_not_block_worker_rings(site
     assert await fetch(COUNTS) == [(1, 1, 1)]
 
 
-async def test_direct_creation_does_not_require_the_request_table(committed: AsyncEngine) -> None:
-    """Прямой вызов Ч3.1 выполняется без фикстуры таблицы ключей."""
-    assert await fetch("SELECT to_regclass('public.request_keys') IS NULL") == [(True,)]
+async def test_direct_creation_does_not_write_a_request_key(committed: AsyncEngine) -> None:
+    """Прямой вызов Ч3.1 создаёт аудит и переход без автора и ключа повтора."""
+    assert await fetch(COUNTS) == [(0, 0, 0)]
     version = await arrange(committed)
     assert await run(committed, version) == (created(1), False, 0)
     assert await fetch("SELECT author_id FROM audit_transitions") == [(None,)]
-    assert await fetch("SELECT to_regclass('public.request_keys') IS NULL") == [(True,)]
+    assert await fetch(COUNTS) == [(1, 0, 1)]

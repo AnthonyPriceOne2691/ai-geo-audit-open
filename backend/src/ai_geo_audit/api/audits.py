@@ -30,18 +30,22 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, PlainSerializer, model_validator
 from pydantic_core import PydanticCustomError
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ai_geo_audit import config
 from ai_geo_audit.api import access
 from ai_geo_audit.api.contract import Refusal, RequestModel
 from ai_geo_audit.audits import create, request_keys
-from ai_geo_audit.audits.card import Card, read_card
+from ai_geo_audit.audits.card import Card, card_snapshot
 from ai_geo_audit.audits.domain import AuditRefusedError, display
 from ai_geo_audit.audits.listing import Item, Listing, ListRequest, read_list
 from ai_geo_audit.audits.models import WORDS, AuditMode, AuditStatus, LogsAiBots
 from ai_geo_audit.audits.ordering import STATUSES, View
 from ai_geo_audit.audits.stage_names import TITLES
+from ai_geo_audit.checks.models import CheckResult
+from ai_geo_audit.checks.summary import summary
+from ai_geo_audit.checks.verdict import Status
 from ai_geo_audit.queue import ring
 from ai_geo_audit.reports.state import read_xls
 from ai_geo_audit.storage.engine import get_engine
@@ -146,8 +150,19 @@ class SetRef(BaseModel):
     version: int
 
 
+class CardResults(BaseModel):
+    """Редакция аудита, сводка сайта и сохранённые статусы по кодам проверок."""
+
+    edition: int
+    score: int | None
+    checked: int
+    total: int
+    counts: dict[Status, int]
+    statuses: dict[str, Status]
+
+
 class AuditCard(ListItem):
-    """Карточка: поля элемента и свои; имена параметров ввода — как в базе."""
+    """Карточка с параметрами ввода. Поле `results` есть только у готового аудита."""
 
     set: SetRef
     page_limit: int
@@ -161,6 +176,7 @@ class AuditCard(ListItem):
     launched_by: None = None
     started_at: Moment | None
     reason: str | None
+    results: CardResults | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Queue(BaseModel):
@@ -233,8 +249,26 @@ async def list_audits(query: Annotated[ListQuery, Query()]) -> AuditList:
     return await listed(query)
 
 
-def _card(found: Card) -> AuditCard:
-    """Карточка из чтения: поля элемента — как в списке, вид `current` (без `results`)."""
+async def _results(session: AsyncSession, found: Card) -> CardResults | None:
+    """Сводка и статусы читаются до закрытия снимка карточки."""
+    if found.item.status is not AuditStatus.DONE:
+        return None
+    number = found.item.id
+    query = select(CheckResult.code, CheckResult.status).where(CheckResult.audit_id == number)
+    statuses: dict[str, Status] = dict((await session.execute(query)).all())
+    total = await summary(session, number)
+    return CardResults(
+        edition=found.edition,
+        score=total.site.value,
+        checked=total.site.checked,
+        total=total.site.total,
+        counts=dict(total.counts),
+        statuses=statuses,
+    )
+
+
+def _card(found: Card, results: CardResults | None = None) -> AuditCard:
+    """Общие поля карточки собираются тем же способом, что у элемента списка."""
     return AuditCard(
         **dict(_item(found.item, View.CURRENT)),
         set=SetRef(id=found.set_id, name=found.set_name, version=found.version),
@@ -248,16 +282,17 @@ def _card(found: Card) -> AuditCard:
         logs_ai_bots=found.logs_ai_bots,
         started_at=found.started_at,
         reason=found.reason,
+        results=results,
     )
 
 
 async def opened(number: int) -> AuditCard:
     """Тело маршрута карточки без декоратора — его видят порчи."""
-    async with session_scope() as session:
-        found = await read_card(session, number)
-    if found is None:
-        raise Refusal("not-found")
-    return _card(found)
+    async with session_scope() as session, card_snapshot(session, number) as found:
+        if found is None:
+            raise Refusal("not-found")
+        results = await _results(session, found)
+    return _card(found, results)
 
 
 @router.get("/{id}")

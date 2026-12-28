@@ -14,6 +14,7 @@ import asyncpg
 import dbtools
 import pytest
 from test_audits_models import BASE, audit, insert_rows, seed
+from test_audits_page_table import JOURNAL_KEY
 from test_sets_models import connect, fetch
 
 from ai_geo_audit import schema
@@ -232,3 +233,17 @@ async def test_request_key_prevents_user_deletion(parents: asyncpg.Connection) -
             await parents.execute("DELETE FROM users WHERE id = 20")
     assert refused.value.constraint_name == USER_FK
     assert await parents.fetchval("SELECT user_id FROM request_keys") == 20
+
+
+async def test_audit_with_key_is_kept(parents: asyncpg.Connection) -> None:
+    """Ключ повтора запрещает удалить аудит. Обе строки сохраняются после отказа."""
+    # Ключ журнала также запрещает удаление аудита. Его восстановит откат фикстуры.
+    await parents.execute(f"ALTER TABLE audit_transitions DROP CONSTRAINT {JOURNAL_KEY}")
+    await insert_rows(parents, row())
+    with pytest.raises(asyncpg.ForeignKeyViolationError) as refused:
+        async with parents.transaction():
+            await parents.execute("DELETE FROM audits WHERE id = 10")
+    assert refused.value.constraint_name == AUDIT_FK
+    assert await parents.fetchval("SELECT id FROM audits WHERE id = 10") == 10
+    saved = await parents.fetch("SELECT user_id, key, audit_id FROM request_keys")
+    assert [tuple(item) for item in saved] == [(20, KEY, 10)]

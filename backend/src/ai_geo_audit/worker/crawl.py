@@ -16,17 +16,18 @@ import math
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
+from datetime import timedelta
 from functools import partial
 from typing import Final
 
 import httpx
 from rq.timeouts import BaseTimeoutException
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ai_geo_audit import config
 from ai_geo_audit.audits.address import page_path
-from ai_geo_audit.audits.closing import fail_step, finish_step
+from ai_geo_audit.audits.closing import expire_step, fail_step, finish_step
 from ai_geo_audit.audits.hold import hold, hold_answer
 from ai_geo_audit.audits.models import Audit, AuditPage, AuditStep, StepKind, StepStatus
 from ai_geo_audit.audits.page_store import ELSEWHERE, close_page, given_up, write_page
@@ -40,12 +41,13 @@ from ai_geo_audit.crawl.page_fetch import Outcome, PageFetch, fetch_page, page_c
 from ai_geo_audit.crawl.robots_read import RobotsRecord, read_robots
 from ai_geo_audit.facts.decode import decode
 from ai_geo_audit.facts.parse_pass import COPY_MAX
-from ai_geo_audit.worker import stop
+from ai_geo_audit.worker import stages, stop
 
 Reserve = Callable[[str, int, int], Awaitable[Claim | None]]
 Save = Callable[[int, dict[str, object]], Awaitable[bool]]
 #: Служебные цели не совпадают с путями страниц, которые начинаются с «/».
 ROBOTS_TARGET: Final = "robots.txt"
+ROBOTS_MAX_AGE: Final = timedelta(hours=24)
 END_TARGET: Final = "crawl_end"
 PAGE_ATTEMPTS: Final = 2
 POLL_SECONDS: Final = 0.25
@@ -59,6 +61,54 @@ class MissingPageError(Exception):
     """Сделанный шаг страницы должен иметь сохранённый итог."""
 
 
+class PageClaimLostError(Exception):
+    """Прежняя задача больше не может продолжать цепочку запросов страницы."""
+
+
+async def _require_page_claim(work: Work, _request: httpx.Request) -> None:
+    """Сверить захват перед отправкой каждого запроса, включая цели перенаправлений.
+
+    Полученный ответ принадлежит попытке. Следующий запрос требует действующего
+    захвата, поскольку другая задача могла уже обновить правила сайта.
+    """
+    async with AsyncSession(work.engine) as session:
+        if not (await hold(session, work.audit, work.job)).holds:
+            raise PageClaimLostError
+
+
+@dataclass(slots=True)
+class _Redirects:
+    """Проверка целей одной цепочки до запроса с учётом уже записанных путей."""
+
+    frontier: Frontier
+    saved: set[str]
+    source: str
+    stopped: tuple[str, str] | None = None
+
+    def allows(self, url: str) -> bool:
+        if not self.frontier.allows(url):
+            return False
+        path = self.frontier.own(url)
+        if not isinstance(path, str):
+            return False
+        if path == self.source:
+            return True
+        # Исходный путь тоже займёт строку при закрытии попытки.
+        if path not in self.saved and len(self.saved) + 1 < self.frontier.limit:
+            return True
+        self.stopped = (url, path)
+        return False
+
+    def result(self, fetched: PageFetch) -> PageFetch:
+        """Отличить остановку на сохранённой цели и лимите от запрета robots.txt."""
+        if self.stopped is None or fetched.outcome is not Outcome.REDIRECT:
+            return fetched
+        url, path = self.stopped
+        if path in self.saved:
+            return replace(fetched, final_url=url, final_path=path, reason=ELSEWHERE)
+        return replace(fetched, reason=f"лимит {self.frontier.limit}")
+
+
 @dataclass(slots=True)
 class _Walk:
     """Состояние только текущего обхода, без открытой сессии базы."""
@@ -68,6 +118,7 @@ class _Walk:
     reserve: Reserve
     client: httpx.AsyncClient
     pause: float
+    saved: set[str]
     next_at: float = 0.0
 
     async def wait(self) -> bool:
@@ -82,14 +133,16 @@ class _Walk:
 
     async def request(self, item: Item, claim: Claim) -> PageFetch:
         """Цели перенаправлений ограничены тем же доменом и правилами сайта."""
+        redirects = _Redirects(self.frontier, self.saved, item.path)
         async with _request_guard(self.work, claim.number):
             fetched = await fetch_page(
                 self.client,
                 item.url,
                 own=self.frontier.own,
-                allows=self.frontier.allows,
+                allows=redirects.allows,
                 seconds=config.crawl.page_seconds,
             )
+        fetched = redirects.result(fetched)
         self.next_at = asyncio.get_running_loop().time() + self.pause
         if fetched.outcome is Outcome.FAILED and fetched.cause is None:
             # Транспорт может вернуть текст исключения вместе с адресом или заголовками.
@@ -105,12 +158,14 @@ class _Walk:
             page = await _stored(self.work, item.path)
         if page is None:
             raise MissingPageError
+        self.saved.add(item.path)
         if page.outcome is Outcome.REDIRECT and page.reason == ELSEWHERE:
             target = self.frontier.own(page.final_url)
             if isinstance(target, str):
                 page = await _stored(self.work, target)
                 if page is None:
                     raise MissingPageError
+                self.saved.add(target)
         self.frontier.opened(item.path, _links(page))
         return True
 
@@ -125,7 +180,11 @@ class _Walk:
                 return True
             if claim.state is not ClaimState.TAKEN:
                 return await _give_up(self.work, item, claim)
-            fetched = await self.request(item, claim)
+            try:
+                fetched = await self.request(item, claim)
+            except PageClaimLostError:
+                # _request_guard уже закрыл прерванную попытку под hold_answer.
+                return False
             status = await _close(self.work, item, claim, fetched)
             if status is None:
                 return False
@@ -169,6 +228,36 @@ async def saved_end(work: Work) -> str | None:
     return end if isinstance(end, str) else None
 
 
+async def _settled_paths(work: Work) -> set[str] | None:
+    """Дождаться прежних ответов страниц до подсчёта занятых мест.
+
+    Даже закрытый новыми правилами путь может иметь начатую попытку. Замок hold
+    исключает запись под hold_answer между проверкой попыток и чтением путей.
+    Истечение не создаёт следующую попытку — её сможет взять только очередь.
+    """
+    running = select(AuditStep.id).where(
+        AuditStep.audit_id == work.audit,
+        AuditStep.kind == StepKind.PAGE,
+        AuditStep.target.startswith("/"),
+        AuditStep.status == StepStatus.RUNNING,
+    )
+    paths = select(AuditPage.path).where(AuditPage.audit_id == work.audit)
+    seconds = math.ceil(config.crawl.page_seconds) + stages.ANSWER_MARGIN_SECONDS
+    while not stop.stop_requested():
+        async with AsyncSession(work.engine) as session, session.begin():
+            if not (await hold(session, work.audit, work.job)).holds:
+                return None
+            waiting = False
+            for number in (await session.scalars(running)).all():
+                closed = await expire_step(session, number, seconds=seconds)
+                if closed.status is StepStatus.RUNNING:
+                    waiting = True
+            if not waiting:
+                return set((await session.scalars(paths)).all())
+        await asyncio.sleep(POLL_SECONDS)
+    return None
+
+
 async def run_crawl(work: Work, reserve: Reserve, save: Save) -> str | None:
     """Причина конца Frontier, включая пустую строку. Остановка или потеря захвата — None."""
     async with AsyncSession(work.engine, expire_on_commit=False) as session:
@@ -184,9 +273,15 @@ async def run_crawl(work: Work, reserve: Reserve, save: Save) -> str | None:
     own = partial(page_path, canon=audit.domain)
     frontier = Frontier(start, audit.page_limit, own, record.allows, audit.priority_pages)
     pause = pause_for(audit.mode, record.crawl_delay())
+    saved = await _settled_paths(work)
+    if saved is None:
+        return None
     async with page_client() as client:
-        walk = _Walk(work, frontier, reserve, client, pause)
+        client.event_hooks["request"].append(partial(_require_page_claim, work))
+        walk = _Walk(work, frontier, reserve, client, pause, saved)
         while not stop.stop_requested():
+            if len(walk.saved) >= audit.page_limit:
+                return f"лимит {audit.page_limit}"
             item = frontier.next()
             if item is None:
                 return frontier.end
@@ -221,6 +316,35 @@ async def _request_guard(work: Work, number: int) -> AsyncIterator[None]:
         raise
 
 
+async def _rules_fresh(session: AsyncSession, audit: int, number: int, target: str) -> bool:
+    """Срок от закрытия попытки по часам базы. Ровно сутки ещё допустимы."""
+    query = select(AuditStep.finished_at >= func.now() - ROBOTS_MAX_AGE).where(
+        AuditStep.id == number,
+        AuditStep.audit_id == audit,
+        AuditStep.kind == StepKind.PAGE,
+        AuditStep.target == target,
+        AuditStep.status == StepStatus.DONE,
+    )
+    fresh = await session.scalar(query)
+    if fresh is None:
+        raise RobotsUnavailableError
+    return fresh
+
+
+async def _reserve_rules(work: Work, reserve: Reserve, seconds: int) -> Claim | None:
+    """У каждой просроченной записи одна цель обновления, общая для всех продолжений."""
+    target = ROBOTS_TARGET
+    while True:
+        claim = await _reserve(reserve, target, seconds, PAGE_ATTEMPTS)
+        if claim is None or claim.state is not ClaimState.DONE:
+            return claim
+        async with AsyncSession(work.engine) as session:
+            if await _rules_fresh(session, work.audit, claim.number, target):
+                return claim
+        # Закрытую попытку не меняем. Обновление проходит через тот же захват и запись.
+        target = f"{ROBOTS_TARGET}:{claim.number}"
+
+
 async def _rules(
     work: Work,
     start: str,
@@ -233,7 +357,7 @@ async def _rules(
     count = settings.robots_attempts
     waits = settings.robots_retry_seconds * count * (count - 1) / 2
     seconds = math.ceil(settings.page_seconds * count + waits)
-    claim = await _reserve(reserve, ROBOTS_TARGET, seconds, PAGE_ATTEMPTS)
+    claim = await _reserve_rules(work, reserve, seconds)
     if claim is None:
         return None
     if claim.state is ClaimState.DONE:

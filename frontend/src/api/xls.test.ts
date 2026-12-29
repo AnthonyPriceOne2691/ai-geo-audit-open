@@ -225,10 +225,13 @@ describe('Срок и отмена скачивания', () => {
     vi.useFakeTimers();
     const response = book();
     const body = vi.spyOn(response, 'blob').mockReturnValue(new Promise<Blob>(() => undefined));
-    answer('GET', PATH, () =>
-      new Promise<Response>((resolve) => {
-        setTimeout(() => resolve(response), 20_000);
-      }),
+    answer(
+      'GET',
+      PATH,
+      () =>
+        new Promise<Response>((resolve) => {
+          setTimeout(() => resolve(response), 20_000);
+        }),
     );
     const result = expect(fetchXls(21)).rejects.toMatchObject({
       kind: 'timeout',

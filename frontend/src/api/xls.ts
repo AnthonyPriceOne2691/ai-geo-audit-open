@@ -7,7 +7,8 @@ import { dropPass, readPass } from './pass';
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const TIMEOUT_MS = 30_000;
-const ATTACHMENT = /^attachment;\s*filename="([A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*\.xlsx)"$/;
+const ATTACHMENT =
+  /^attachment;\s*filename="([A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*\.xlsx)"$/;
 
 export interface XlsFile {
   name: string;

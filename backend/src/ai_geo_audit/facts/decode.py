@@ -78,8 +78,12 @@ AS_BROWSER: Final = {
     "gb2312": "gbk",
     "utf-16": "utf-16-le",
 }
-_HEADER: Final = re.compile(r"charset\s*=\s*[\"']?([^\"';,\s]+)", re.IGNORECASE)
-_META: Final = re.compile(rb"<meta\s[^>]*?charset\s*=\s*[\"']?\s*([-\w.:]+)", re.IGNORECASE)
+#: Отдельное имя параметра или атрибута, включая charset внутри значения content.
+_HEADER: Final = re.compile(r"(?:^|[;,\s])charset\s*=\s*[\"']?([^\"';,\s]+)", re.IGNORECASE)
+_META: Final = re.compile(
+    rb"<meta\s[^>]*?(?<=[\s;\"'])charset\s*=\s*[\"']?\s*([-\w.:]+)",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True, slots=True)

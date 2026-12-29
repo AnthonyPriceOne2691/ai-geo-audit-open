@@ -10,18 +10,24 @@ import asyncio
 import gc
 import hashlib
 import io
+import json
 import logging
 import os
 import signal
 import time
 from collections.abc import Callable, Iterator
+from contextlib import closing
 from functools import partial
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import dbtools
+import httpx
 import pytest
 import reports_sample as sample
+import test_api_audits_card
+import test_audits_actions
 from filetools import (
     Work,
     at_file_stage,
@@ -34,25 +40,44 @@ from filetools import (
 )
 from openpyxl import load_workbook
 from rq.timeouts import JobTimeoutException
+from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
-from test_audits_create import execute
+from test_audits_claim import job
+from test_audits_create import SHOWN, execute
+from test_audits_models import seed
 from test_checks_record import JOB_A, PAUSE, fetch
 from test_checks_stage import job_deadline
+from test_reports_source import CODES, PAGES, RESULT
+from test_sets_models import NAME
 
+from ai_geo_audit.audits.actions import Action, act
+from ai_geo_audit.audits.card import read_card
+from ai_geo_audit.audits.claim import claim
+from ai_geo_audit.audits.closing import Closed
+from ai_geo_audit.audits.domain import display
+from ai_geo_audit.audits.hold import Held
+from ai_geo_audit.audits.models import MODE_WORDS, Audit, AuditStatus, AuditStep, StepKind
+from ai_geo_audit.audits.steps import Claim, ClaimState
 from ai_geo_audit.checks.stage import Ending
 from ai_geo_audit.reports import assemble, source, stage
 from ai_geo_audit.reports import xls as writer
 from ai_geo_audit.reports.assemble import HaltedError
 from ai_geo_audit.reports.data import ReportData
+from ai_geo_audit.reports.models import ReportFile
 from ai_geo_audit.reports.readback import inspect
 from ai_geo_audit.reports.source import SourceRefusedError
 from ai_geo_audit.reports.stage import run_file
 from ai_geo_audit.reports.state import FileState, State, file_state
 from ai_geo_audit.reports.stoplist import parse
-from ai_geo_audit.storage.engine import build_engine
+from ai_geo_audit.sets.models import CheckSet, CheckSetVersion
+from ai_geo_audit.storage.engine import build_engine, task_engine
 from ai_geo_audit.worker import stages, stop
 from ai_geo_audit.worker.stages import Ended, Outcome
+
+# Клиент действующего маршрута карточки с тестовой базой из A962.
+api = test_api_audits_card.api
+password_hash = test_audits_actions.password_hash
 
 STEP = ("xls:ru", "done")
 #: Запись стоп-листа образца в нашем тексте — рекомендации проверки `12`.
@@ -163,6 +188,221 @@ async def test_a1017_a_repeat_neither_builds_nor_writes(
     assert (built, await files(), await file_steps()) == ([], before, [STEP])
 
 
+async def _assert_concurrent_building(engine: AsyncEngine, number: int) -> None:
+    """Новая сессия видит работающий аудит без признаков окончания и готового файла."""
+    async with AsyncSession(engine) as session:
+        card = await read_card(session, number)
+        assert card is not None
+        assert (card.item.id, card.item.status, card.item.stage) == (number, "running", "file")
+        assert (card.item.finished_at, card.reason) == (None, None)
+        assert await file_state(session, number) == FileState(State.BUILDING)
+        audit = await session.get_one(Audit, number)
+        assert (audit.status, audit.job_id) == (AuditStatus.RUNNING, JOB_A)
+
+
+async def _wait_for_writer(engine: AsyncEngine, owner: int, waiter: int) -> None:
+    """Подтверждение ожидания замка именно другой сессии записи. Срок задаёт вызывающий."""
+    query = text("SELECT pg_blocking_pids(:pid)")
+    async with AsyncSession(engine) as session:
+        while True:
+            blockers = (await session.execute(query, {"pid": waiter})).scalar_one()
+            if owner in blockers:
+                return
+            await asyncio.sleep(0.01)
+
+
+async def _overlap_file_stages(
+    observer: AsyncEngine,
+    first: stages.Work,
+    second: stages.Work,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Обе сборки достигают записи. Первая держит замок до проверки видимости её изменений."""
+    real_hold, real_claim, real_finish = stage.hold, stage.claim_step, stage.finish_step
+    pids: dict[AsyncSession, int] = {}
+    claims: list[Claim] = []
+    meet = asyncio.Barrier(2)
+    writer_pid: asyncio.Future[int] = asyncio.get_running_loop().create_future()
+    release = asyncio.Event()
+    claimed = time.monotonic()
+
+    async def together(session: AsyncSession, audit_id: int, job_id: str) -> Held:
+        assert (audit_id, job_id) == (first.audit, JOB_A)
+        pids[session] = (await session.execute(text("SELECT pg_backend_pid()"))).scalar_one()
+        await meet.wait()
+        return await real_hold(session, audit_id, job_id)
+
+    async def observed_claim(*args: Any) -> Claim:
+        observed = await real_claim(*args)
+        claims.append(observed)
+        return observed
+
+    async def before_commit(session: AsyncSession, step_id: int, result: object) -> Closed:
+        closed = await real_finish(session, step_id, result)
+        assert closed.written
+        writer_pid.set_result(pids[session])
+        await release.wait()
+        return closed
+
+    async def run(work: stages.Work) -> None:
+        outcome = await stages._stage(work, stages.FILE, claimed)
+        assert outcome is Outcome.GOING
+
+    with monkeypatch.context() as patch:
+        patch.setattr(stage, "hold", together)
+        patch.setattr(stage, "claim_step", observed_claim)
+        patch.setattr(stage, "finish_step", before_commit)
+        async with asyncio.TaskGroup() as group:
+            group.create_task(run(first))
+            group.create_task(run(second))
+            owner = await writer_pid
+            assert len(pids) == len(set(pids.values())) == 2
+            [waiter] = set(pids.values()) - {owner}
+            await _wait_for_writer(observer, owner, waiter)
+            assert (await files(), await file_steps(), outbox()) == ([], [], [])
+            await _assert_concurrent_building(observer, first.audit)
+            release.set()
+    taken, repeated = claims
+    assert (taken.state, repeated.state) == (ClaimState.TAKEN, ClaimState.DONE)
+    assert (taken.written, repeated.written) == (True, False)
+    assert taken.number == repeated.number
+    [saved] = await files()
+    assert repeated.result == {"state": saved["state"], "version": 1}
+
+
+async def _only_file(engine: AsyncEngine, number: int) -> dict[str, Any]:
+    """Единственная версия и результат единственной попытки FILE из независимого чтения."""
+    [saved] = await files()
+    assert (saved["audit_id"], saved["kind"], saved["language"]) == (number, "xls", "ru")
+    assert (saved["version"], saved["name"]) == (1, name_of(1))
+    async with AsyncSession(engine) as session:
+        query = select(AuditStep).where(AuditStep.kind == StepKind.FILE)
+        step = (await session.scalars(query)).one()
+        assert (step.audit_id, step.attempt) == (number, 1)
+        assert (step.target, step.status.value) == STEP
+        assert step.finished_at is not None
+        assert step.result == {"state": saved["state"], "version": saved["version"]}
+    return saved
+
+
+async def _save_twice(
+    engine: AsyncEngine,
+    number: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> dict[str, Any]:
+    """Два обработчика FILE и штатное завершение аудита без изменения списка STAGES."""
+    async with asyncio.timeout(30), task_engine() as left, task_engine() as right:
+        first = stages.Work(left, number, JOB_A)
+        second = stages.Work(right, number, JOB_A)
+        await _overlap_file_stages(engine, first, second, monkeypatch)
+        before = await _only_file(engine, number)
+        await _assert_concurrent_building(engine, number)
+        assert await stages._write(first, None, AuditStatus.DONE, None) is Outcome.DONE
+        assert await stages._write(second, None, AuditStatus.DONE, None) is Outcome.LOST
+        saved = await _only_file(engine, number)
+        assert saved == before
+        return saved
+
+
+@pytest.mark.usefixtures("audit_params")
+async def test_concurrent_file_saves_keep_one_xls_and_consistent_card(
+    committed: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    api: httpx.AsyncClient,
+) -> None:
+    """Два обработчика одного захвата оставляют одну книгу и согласованную карточку."""
+    number = await at_file_stage(committed)
+    saved = await _save_twice(committed, number, monkeypatch)
+    assert (saved["state"], saved["reason"], outbox()) == ("ready", None, [])
+    body = saved["body"]
+    assert isinstance(body, bytes)
+    assert saved["size"] == len(body) > 0
+    assert saved["sha256"] == hashlib.sha256(body).hexdigest()
+    assert inspect(body, parse(sample.STOPLIST)).ok
+    response = await api.get(f"/api/audits/{number}")
+    assert response.status_code == 200
+    card = response.json()
+    async with AsyncSession(committed) as session:
+        audit = await session.get_one(Audit, number)
+        version = await session.get_one(CheckSetVersion, audit.check_set_version_id)
+        check_set = await session.get_one(CheckSet, version.set_id)
+        assert await file_state(session, number) == FileState(State.READY, None, 1, name_of(1))
+        assert card["id"] == audit.id == saved["audit_id"] == number
+        assert card["status"] == audit.status.value == "done"
+        assert (card["progress"], card["reason"], card["ready_at"]) == (100, None, None)
+        assert card["finished_at"] is not None
+        assert card["domain"] == display(audit.domain)
+        assert card["language"] == audit.language
+        assert card["country"] == audit.country
+        assert card["mode"] == audit.mode.value
+        mode = MODE_WORDS[audit.mode]
+        assert card["set"] == {
+            "id": check_set.id,
+            "name": check_set.name,
+            "version": version.number,
+        }
+    with io.BytesIO(body) as stream, closing(load_workbook(stream)) as book:
+        assert book.sheetnames == ["Сводка", "Проверки", "Страницы"]
+        passport = dict(book["Сводка"].iter_rows(max_row=10, max_col=2, values_only=True))
+        assert passport["Номер аудита"] == card["id"]
+        assert passport["Сайт"] == card["domain"]
+        assert passport["Язык"] == card["language"]
+        assert passport["Страна"] == card["country"]
+        assert passport["Режим"] == mode
+        assert passport["Набор проверок"] == card["set"]["name"]
+        assert passport["Версия набора"] == card["set"]["version"]
+        assert passport["Версия файла"] == saved["version"]
+
+
+@pytest.mark.usefixtures("audit_params")
+async def test_concurrent_withheld_file_alerts_once(
+    committed: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Оба обработчика нашли причину отказа, тревогу ставит только записавший версию."""
+    number = await at_file_stage(committed)
+    await execute(PLANT, PLANTED)
+    saved = await _save_twice(committed, number, monkeypatch)
+    assert (saved["state"], saved["reason"]) == ("withheld", FOUND)
+    assert (saved["body"], saved["size"], saved["sha256"]) == (None, None, None)
+    assert outbox() == [alert(number, FOUND)]
+    errors = [record.getMessage() for record in caplog.records if record.levelno == logging.ERROR]
+    assert errors == [f"файл отчёта не выпущен: аудит № {number}, версия 1 — {FOUND}"]
+    async with AsyncSession(committed) as session:
+        assert await file_state(session, number) == FileState(State.WITHHELD, FOUND, 1, name_of(1))
+
+
+async def test_file_commit_without_acknowledgement_is_not_retried(
+    committed: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """После настоящего COMMIT теряется подтверждение. Исполнитель фиксирует сбой без повтора."""
+    number = await at_file_stage(committed)
+    commits: list[AsyncSession] = []
+
+    class LostReplySession(AsyncSession):
+        async def commit(self) -> None:
+            commits.append(self)
+            await super().commit()
+            raise OperationalError("COMMIT", {}, Exception("подтверждение потеряно"))
+
+    built = spied(monkeypatch, assemble, "build")
+    writes = spied(monkeypatch, stage, "_write")
+    monkeypatch.setattr(stage, "AsyncSession", LostReplySession)
+    work = stages.Work(committed, number, JOB_A)
+    async with asyncio.timeout(30):
+        assert await stages._stage(work, stages.FILE, time.monotonic()) is Outcome.FAILED
+    assert (len(writes), len(commits)) == (1, 1)
+    [audit] = await fetch("SELECT id, status, reason FROM audits")
+    assert tuple(audit) == (number, "failed", "этап file: сбой OperationalError")
+    saved = await _only_file(committed, number)
+    assert saved["state"] == "ready"
+    assert [saved["body"]] == built
+    assert outbox() == []
+    async with AsyncSession(committed) as session:
+        assert await file_state(session, number) == FileState(State.NONE)
+
+
 def out_of_order(names: list[str]) -> bool:
     """«Файл» в списке этапов без проверок сайта перед ним."""
     return "file" in names and "checks" not in names[: names.index("file")]
@@ -218,6 +458,205 @@ async def test_a1018_a_failure_before_the_commit_leaves_nothing(
     built = spied(monkeypatch, assemble, "build")
     assert await staged(committed, number) is Ending.DONE
     assert ([row["version"] for row in await files()], len(built)) == ([1], 1)
+
+
+async def _saved_checks() -> tuple[list[Any], list[Any]]:
+    """Зафиксированные итоги и выводы страниц со всеми полями в устойчивом порядке."""
+    return (
+        await fetch("SELECT * FROM check_results ORDER BY code"),
+        await fetch("SELECT * FROM check_result_pages ORDER BY result_id, page"),
+    )
+
+
+async def _pending_xls(session: AsyncSession, number: int) -> str:
+    """Читает вставку непосредственно с соединения записи без дополнительного flush."""
+    connection = await session.connection()
+    query = text(
+        "SELECT CAST(pg_current_xact_id() AS text) AS xid, f.audit_id, f.kind, f.language,"
+        " f.version, f.state, octet_length(f.body) AS bytes, s.target, s.status, s.finished_at"
+        " FROM report_files AS f JOIN audit_steps AS s ON s.audit_id = f.audit_id"
+        " WHERE f.audit_id = :number AND s.kind = 'file'"
+    )
+    row = (await connection.execute(query, {"number": number})).one()
+    assert tuple(row[1:6]) == (number, "xls", "ru", 1, "ready")
+    assert row.bytes > 0
+    assert (row.target, row.status, row.finished_at) == ("xls:ru", "running", None)
+    # files и file_steps читают каждое через новое соединение asyncpg.
+    assert (await files(), await file_steps()) == ([], [])
+    return str(row.xid)
+
+
+async def _assert_rolled_back(
+    engine: AsyncEngine, number: int, xid: str, http: httpx.AsyncClient
+) -> None:
+    """Разрешает продолжение только при подтверждённом откате транзакции записи."""
+    async with AsyncSession(engine) as session:
+        transaction = text("SELECT pg_xact_status(CAST(CAST(:xid AS text) AS xid8))")
+        assert await session.scalar(transaction, {"xid": xid}) == "aborted"
+        assert await file_state(session, number) == FileState(State.NONE)
+    assert (await files(), await file_steps(), outbox()) == ([], [], [])
+    [audit] = await fetch("SELECT id, status, stage, job_id, reason FROM audits")
+    assert tuple(audit) == (number, "failed", "file", JOB_A, "этап file: сбой OperationalError")
+    response = await http.get(f"/api/audits/{number}")
+    assert response.status_code == 200
+    card = response.json()
+    assert (card["id"], card["status"], card["stage"]["name"]) == (number, "failed", "file")
+    assert card["finished_at"] is None
+    assert card["stage"]["title"] == "Файл отчёта"
+    assert card["reason"] == "Этап «Файл отчёта»: сбой — подробности в журнале сервиса"
+    public = json.dumps(card, ensure_ascii=False)
+    assert "OperationalError" not in public
+    assert "управляемый сбой" not in public
+    assert "после flush книги" not in public
+
+
+async def _reclaim_file(engine: AsyncEngine, number: int) -> stages.Work:
+    """Повтор от тестовой учётки с фиксацией и захват этого же аудита новой задачей."""
+    actor = test_audits_actions.ACTORS["u"]
+    async with AsyncSession(engine) as session:
+        acted = await act(session, actor, number, Action.RETRY, at=test_audits_actions.AT)
+        assert (acted.number, acted.status, acted.ring) == (number, AuditStatus.QUEUED, True)
+        await session.commit()
+    [queued] = await fetch("SELECT id, status, stage, job_id, started_at, reason FROM audits")
+    assert tuple(queued) == (number, "queued", "file", JOB_A, None, None)
+    new_job = job(11)
+    assert new_job != JOB_A
+    async with AsyncSession(engine, expire_on_commit=False) as session:
+        claimed = await claim(session, new_job, stages.FILE.name)
+        assert claimed.number == number
+        assert not session.in_transaction()
+    return stages.Work(engine, number, new_job)
+
+
+async def _assert_building(work: stages.Work, http: httpx.AsyncClient) -> None:
+    """После захвата аудит в работе на этапе файла, готовой книги ещё нет."""
+    number = work.audit
+    async with AsyncSession(work.engine) as session:
+        assert await file_state(session, number) == FileState(State.BUILDING)
+    assert (await files(), await file_steps(), outbox()) == ([], [], [])
+    [audit] = await fetch("SELECT id, status, stage, job_id, started_at, reason FROM audits")
+    assert tuple(audit[:4]) == (number, "running", "file", work.job)
+    assert audit["started_at"] is not None
+    assert audit["reason"] is None
+    response = await http.get(f"/api/audits/{number}")
+    assert response.status_code == 200
+    card = response.json()
+    assert (card["id"], card["status"], card["stage"]["name"]) == (number, "running", "file")
+    assert (card["finished_at"], card["reason"]) == (None, None)
+
+
+async def _assert_retried_xls(engine: AsyncEngine, number: int, http: httpx.AsyncClient) -> None:
+    """Сверяет единственную зафиксированную книгу и закрытый шаг с карточкой и базой."""
+    [saved] = await files()
+    body = saved["body"]
+    assert isinstance(body, bytes) and body
+    assert (saved["audit_id"], saved["kind"], saved["language"]) == (number, "xls", "ru")
+    assert (saved["state"], saved["version"], saved["reason"]) == ("ready", 1, None)
+    assert saved["name"] == name_of(1)
+    assert (saved["size"], saved["sha256"]) == (len(body), hashlib.sha256(body).hexdigest())
+    [step] = await fetch(
+        "SELECT audit_id, target, status, result::text AS payload, finished_at"
+        " FROM audit_steps WHERE kind = 'file'"
+    )
+    assert (step["audit_id"], step["target"], step["status"]) == (number, *STEP)
+    assert step["finished_at"] is not None
+    assert json.loads(step["payload"]) == {"state": saved["state"], "version": saved["version"]}
+    assert outbox() == []
+    response = await http.get(f"/api/audits/{number}")
+    assert response.status_code == 200
+    card = response.json()
+    async with AsyncSession(engine) as session:
+        assert await file_state(session, number) == FileState(State.READY, None, 1, name_of(1))
+        audit = await session.get_one(Audit, number)
+        version = await session.get_one(CheckSetVersion, audit.check_set_version_id)
+        check_set = await session.get_one(CheckSet, version.set_id)
+        assert audit.status is AuditStatus.DONE
+        assert (card["id"], card["status"], card["reason"]) == (audit.id, "done", None)
+        assert card["finished_at"] is not None
+        assert card["domain"] == display(audit.domain) == SHOWN
+        assert card["set"] == {
+            "id": check_set.id,
+            "name": check_set.name,
+            "version": version.number,
+        }
+        assert (check_set.name, version.number) == (NAME, 1)
+        assert (card["mode"], card["language"], card["country"]) == (
+            audit.mode.value,
+            audit.language,
+            audit.country,
+        )
+        mode = MODE_WORDS[audit.mode]
+    with io.BytesIO(body) as stream, closing(load_workbook(stream)) as book:
+        assert book.sheetnames == ["Сводка", "Проверки", "Страницы"]
+        rows = list(book["Сводка"].iter_rows(max_row=10, max_col=2, values_only=True))
+        assert rows[:4] == [
+            ("Сайт", card["domain"]),
+            ("Номер аудита", card["id"]),
+            ("Набор проверок", card["set"]["name"]),
+            ("Версия набора", card["set"]["version"]),
+        ]
+        assert rows[5:8] == [
+            ("Режим", mode),
+            ("Язык", card["language"]),
+            ("Страна", card["country"]),
+        ]
+        assert rows[9] == ("Версия файла", saved["version"])
+
+
+@pytest.mark.usefixtures("audit_params")
+async def test_xls_rollback_before_step_completion_and_retry_matches_card(
+    committed: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    api: httpx.AsyncClient,
+    password_hash: str,
+) -> None:
+    """Сбой FILE после вставки XLS. Только после отката — RETRY и захват новой задачей."""
+    await seed(*test_audits_actions.users(password_hash))
+    number = await at_file_stage(committed)
+    claimed_at = time.monotonic()
+    monkeypatch.setattr(stages, "STAGES", (stages.FILE,))
+    first = stages.Work(committed, number, JOB_A)
+    before = await _saved_checks()
+    found = [(r["audit_id"], r["code"], r["status"], r["basis"]) for r in before[0]]
+    expected = [(number, code, RESULT[code]["status"], RESULT[code]["basis"]) for code in CODES]
+    assert found == expected
+    assert len(before[1]) == len(PAGES) > 0
+    await _assert_building(first, api)
+    failure = OperationalError("после flush книги", {}, RuntimeError("управляемый сбой"))
+    transactions: list[str] = []
+
+    class InterruptedSession(AsyncSession):
+        async def flush(self, *args: Any, **kwargs: Any) -> None:
+            pending = [item for item in self.new if isinstance(item, ReportFile)]
+            await super().flush(*args, **kwargs)
+            if pending:
+                [row] = pending
+                assert row.audit_id == number
+                assert not transactions
+                transactions.append(await _pending_xls(self, number))
+                raise failure
+
+    with monkeypatch.context() as patch:
+        finish = AsyncMock(wraps=stage.finish_step)
+        frames = Mock(wraps=stages._frames)
+        patch.setattr(stage, "finish_step", finish)
+        patch.setattr(stage, "AsyncSession", InterruptedSession)
+        patch.setattr(stages, "_frames", frames)
+        assert await stages.execute(first, claimed_at) is Outcome.FAILED
+        frames.assert_called_once()
+        assert frames.call_args.args[0] is failure
+        finish.assert_not_called()
+        [xid] = transactions
+        await _assert_rolled_back(committed, number, xid, api)
+        assert await _saved_checks() == before
+
+    # Подмены сняты. До подтверждения отката и проверки итогов сюда не доходим.
+    retry = await _reclaim_file(committed, number)
+    claimed_at = time.monotonic()
+    await _assert_building(retry, api)
+    assert await stages.execute(retry, claimed_at) is Outcome.DONE
+    await _assert_retried_xls(committed, number, api)
+    assert await _saved_checks() == before
 
 
 async def test_a1019_a_stop_asked_before_the_build(

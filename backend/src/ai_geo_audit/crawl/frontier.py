@@ -31,7 +31,7 @@ from dataclasses import dataclass, field, fields
 from typing import Any, Final, NamedTuple
 from urllib.parse import urlsplit
 
-from ai_geo_audit.crawl.frontier_paths import digest, not_page, section_name
+from ai_geo_audit.crawl.frontier_paths import ACTION, digest, is_action, not_page, section_name
 from ai_geo_audit.crawl.links import PageLinks
 
 #: Путь своей страницы или причина отказа — `page_path` с каноном аудита.
@@ -264,6 +264,9 @@ class Frontier:
         path = self.own(url)
         if isinstance(path, enum.Enum):
             self.counters[str(path.value)] += 1
+            return None
+        if is_action(path):
+            self.counters[ACTION] += 1
             return None
         if not_page(path):
             self.counters[NOT_PAGE] += 1

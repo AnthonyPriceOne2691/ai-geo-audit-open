@@ -5,8 +5,9 @@ import { Button, Container, Text, Title } from '@mantine/core';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 
-import { getJson, onSession } from '../api/client';
+import { getJson, onSession, type SessionEvent } from '../api/client';
 import { PASS_KEY, readPass, savePass, type Pass } from '../api/pass';
+import { onXlsSession } from '../api/xls';
 import { words } from '../words';
 
 import { isMe, LoginPage, type Me, type Reason } from './LoginPage';
@@ -24,7 +25,18 @@ const entryOf = (reason: Reason): Entry =>
  *  снятый или положенный другой вкладкой (A700, A701), и полная очистка хранилища другой вкладкой
  *  (`key: null`): ключа пропуска после неё нет. «Сменить пароль» клиента — страница смены (A710). */
 function useEvents(lose: () => void, change: () => void): void {
-  useEffect(() => onSession((event) => (event === 'ended' ? lose() : change())), [lose, change]);
+  useEffect(() => {
+    const handle = (event: SessionEvent): void => {
+      if (event === 'ended') lose();
+      else change();
+    };
+    const offClient = onSession(handle);
+    const offXls = onXlsSession(handle);
+    return () => {
+      offClient();
+      offXls();
+    };
+  }, [lose, change]);
   useEffect(() => {
     const listen = (event: StorageEvent): void => {
       if (event.key === PASS_KEY || event.key === null) lose();

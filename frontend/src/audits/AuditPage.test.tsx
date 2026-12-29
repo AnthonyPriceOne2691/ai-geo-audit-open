@@ -26,6 +26,10 @@ import classes from './card.module.css';
 const PATH = '/api/audits/21';
 const RETRY = 'Повторить запрос';
 const TITLE = 'Аудит № 21 · n21.example.test';
+const XLS_PATH = `${PATH}/xls`;
+const DOWNLOAD = 'Скачать книгу';
+const XLS_NAME = 'n21.example.test_2026-12-11_v2.xlsx';
+const XLS_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const NOT_MARKED = 'не отмечено — проверка даст «нет данных»';
 const BUSY = sample('busy').body;
 const MAIL = 'manager@example.test';
@@ -363,6 +367,123 @@ describe('запрос карточки', () => {
     await tick(1_000);
     expect(screen.getByRole('button', { name: RETRY })).toBeEnabled();
     expect(asked()).toBe(3);
+  });
+});
+
+describe('Сводка и книга аудита', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ['none', 'Книги нет'],
+    ['withheld', 'Книга недоступна для скачивания'],
+  ] as const)('состояние %s сохраняет сводку без кнопки', async (state, text) => {
+    const card = await shown({ ...CARDS.done, file_state: state });
+    expect(within(card).getByText('Оценка: 73')).toBeVisible();
+    expect(within(card).getByText('Проверено 3 из 5')).toBeVisible();
+    expect(within(card).getByText(text)).toBeVisible();
+    expect(within(card).queryByRole('button', { name: DOWNLOAD })).toBeNull();
+    expect(requests(XLS_PATH)).toHaveLength(0);
+  });
+
+  it('сборка сменяется готовой книгой при штатном опросе', async () => {
+    const card = await shown({
+      ...CARDS.running,
+      stage: { name: 'file', title: null },
+      file_state: 'building',
+    });
+    expect(within(card).getByText('Книга собирается')).toBeVisible();
+    expect(within(card).getByText('Оценки нет')).toBeVisible();
+    expect(within(card).queryByText(/^Проверено /)).toBeNull();
+    expect(within(card).queryByRole('button', { name: DOWNLOAD })).toBeNull();
+    answer('GET', PATH, json(200, CARDS.done));
+    await tick(5_000);
+    expect(screen.getByRole('button', { name: DOWNLOAD })).toBeEnabled();
+    expect(screen.queryByText('Книга собирается')).toBeNull();
+    expect(screen.getByText('Оценка: 73')).toBeVisible();
+    expect(requests(XLS_PATH)).toHaveLength(0);
+  });
+
+  it.each([
+    { score: 0, text: 'Оценка: 0' },
+    { score: null, text: 'Оценки нет' },
+  ])('серверная оценка $score и счётчики без пересчёта', async ({ score, text }) => {
+    const results = CARDS.done.results;
+    if (results === undefined) throw new Error('В образце нет сводки');
+    const card = await shown({
+      ...CARDS.done,
+      results: { ...results, score, checked: 0, total: 17 },
+    });
+    expect(within(card).getByText(text)).toBeVisible();
+    expect(within(card).getByText('Проверено 0 из 17')).toBeVisible();
+    expect(within(card).getByRole('button', { name: DOWNLOAD })).toBeEnabled();
+  });
+
+  it('двойное нажатие сохраняет один файл с именем сервера и освобождает URL', async () => {
+    const card = await shown(CARDS.done);
+    const button = within(card).getByRole('button', { name: DOWNLOAD });
+    const url = 'blob:sample-audit-21';
+    const createObjectURL = vi.fn(() => url);
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL }));
+    const saved: string[][] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      saved.push([this.href, this.download]);
+    });
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    answer('GET', XLS_PATH, () => pending);
+    act(() => {
+      button.click();
+      button.click();
+    });
+    await tick();
+    expect(button).toBeDisabled();
+    expect(requests(XLS_PATH)).toHaveLength(1);
+    expect(saved).toHaveLength(0);
+    const response = new Response(new Uint8Array([80, 75, 3, 4]), {
+      headers: {
+        'Content-Type': XLS_MIME,
+        'Content-Disposition': `attachment; filename="${XLS_NAME}"`,
+      },
+    });
+    await act(async () => {
+      finish(response);
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    await tick(1);
+    expect(createObjectURL).toHaveBeenCalledOnce();
+    expect(createObjectURL).toHaveBeenCalledWith(expect.objectContaining({ size: 4 }));
+    expect(saved).toEqual([[url, XLS_NAME]]);
+    expect(revokeObjectURL).toHaveBeenCalledOnce();
+    expect(revokeObjectURL).toHaveBeenCalledWith(url);
+    expect(document.querySelector('a[download]')).toBeNull();
+    expect(button).toBeEnabled();
+    expect(requests(XLS_PATH)).toHaveLength(1);
+  });
+
+  // Повтор скачивания после 409 и 429 проверяется в AuditPage.retry.test.tsx.
+  it('смена номера отменяет скачивание прежней карточки', async () => {
+    answer('GET', PATH, json(200, CARDS.done));
+    const { rerender } = open();
+    await tick();
+    answer('GET', XLS_PATH, later().reply);
+    await press(screen.getByRole('button', { name: DOWNLOAD }));
+    const signal = requests(XLS_PATH)[0]?.init.signal;
+    expect(signal?.aborted).toBe(false);
+    answer('GET', '/api/audits/60', json(200, { ...CARDS.done, id: 60 }));
+    rerender(<AuditPage id={60} onBack={vi.fn()} />);
+    await tick();
+    expect(signal?.aborted).toBe(true);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('button', { name: DOWNLOAD })).toBeEnabled();
+    expect(requests(XLS_PATH)).toHaveLength(1);
   });
 });
 

@@ -21,6 +21,7 @@ from urllib.parse import urldefrag
 
 import httpx
 
+from ai_geo_audit.crawl.frontier_paths import ACTION, is_action
 from ai_geo_audit.crawl.robots_read import CERTIFICATE, bot_headers, is_bad_certificate
 from ai_geo_audit.net.transport import guarded_client
 from ai_geo_audit.net.url_parts import join_url
@@ -237,6 +238,8 @@ class _Walk:
         path = self.own(target)
         if isinstance(path, enum.Enum):
             return FOREIGN if path.value == FOREIGN_MEMBER else f"{NOT_PAGE}: {path.value}"
+        if is_action(path):
+            return ACTION
         if not self.allows(target):
             return DISALLOWED
         if target in seen:

@@ -41,7 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ai_geo_audit import alerts, config
 from ai_geo_audit.audits.address import page_path
-from ai_geo_audit.audits.closing import expire_step
+from ai_geo_audit.audits.closing import expire_step, fail_step
 from ai_geo_audit.audits.domain import AuditRefusedError
 from ai_geo_audit.audits.hold import hold, hold_answer
 from ai_geo_audit.audits.models import Audit, AuditMode, AuditSpeed, StepKind
@@ -49,8 +49,17 @@ from ai_geo_audit.audits.steps import NO_AUDIT, Claim, ClaimState, claim_step, n
 from ai_geo_audit.settings.keys import KeyMissing
 from ai_geo_audit.speed.psi import key_problem, measure, url_problem
 from ai_geo_audit.speed.psi_parse import STOPS, Kind, Outcome, SpeedRead, Verdict, failed
-from ai_geo_audit.speed.store import MAX_PATH_BYTES, PsiKey, close_speed, psi_key, speed_plan
-from ai_geo_audit.worker.stages import ANSWER_MARGIN_SECONDS
+from ai_geo_audit.speed.store import (
+    BEFORE_REQUEST,
+    MAX_PATH_BYTES,
+    PsiKey,
+    close_speed,
+    form_stop,
+    mark_form_alarm,
+    psi_key,
+    speed_plan,
+)
+from ai_geo_audit.worker.timing import ANSWER_MARGIN_SECONDS
 
 log = logging.getLogger("ai_geo_audit.speed")
 
@@ -160,6 +169,8 @@ async def measure_sample(
     остановиться, у воркера это `stop.stop_requested`."""
     try:
         run = await _prepared(factory, audit_id, job_id, pages)
+        if await _form_stopped(run):
+            return await _close_rest(run, Kind.FORM, BAD_FORM, stopping)
         key = await _key(run)
         if isinstance(key, str):
             return await _close_rest(run, Kind.KEY_MISSING, key, stopping)
@@ -241,35 +252,79 @@ async def _measured(
     остановки: остаток закрывается строками без запросов."""
     attempts, pause = config.psi.attempts, config.psi.retry_seconds
     deadline = _clock() + run.limit
-    waiting, forms = run.shots, 0
+    waiting = run.shots
     while waiting:
-        again = []
+        again: list[_Shot] = []
         for shot in waiting:
-            if _clock() >= deadline:
-                return await _close_rest(run, Kind.DEADLINE, TOO_LONG.format(run.limit), stopping)
-            _go_on(stopping)
-            claim = await _taken(run, shot, attempts)
-            if claim.state is not ClaimState.TAKEN:
-                again += [shot] if claim.state is ClaimState.RUNNING else []
-                continue
-            read = await measure(client, shot.url, key=key.value, strategy=shot.strategy)
-            last = claim.attempt >= attempts
-            await _close(run, shot, claim, _worded(read, last), last=last, key=key)
-            if read.stop and read.kind is not None:
-                left = await _alarm(run, read.kind, read.reason)
-                return StageEnd(End.STOPPED, f"стоп: {read.reason}", read.kind, read.reason, left)
-            forms = forms + 1 if read.kind is Kind.FORM else 0
-            if forms == FORMS_IN_A_ROW:
-                await _alarm(run, Kind.FORM, BAD_FORM)
-                return await _close_rest(run, Kind.FORM, BAD_FORM, stopping)
-            if read.retry and not last:
-                again.append(shot)
+            result = await _measure_shot(run, shot, key, client, stopping, attempts, deadline)
+            if isinstance(result, StageEnd):
+                return result
+            if result is not None:
+                again.append(result)
         if again and _clock() + pause >= deadline:
             return await _close_rest(run, Kind.DEADLINE, TOO_LONG.format(run.limit), stopping)
         if again:
             await _rest(pause, stopping)
         waiting = tuple(again)
     return StageEnd(End.DONE, "кончен")
+
+
+async def _measure_shot(
+    run: _Run,
+    shot: _Shot,
+    key: PsiKey,
+    client: httpx.AsyncClient,
+    stopping: Callable[[], bool],
+    attempts: int,
+    deadline: float,
+) -> StageEnd | _Shot | None:
+    """Один замер возвращает итог этапа, цель следующего прохода или None без повтора."""
+    if stopping():
+        if _clock() >= deadline:
+            reason = TOO_LONG.format(run.limit)
+            return await _close_rest(run, Kind.DEADLINE, reason, stopping)
+        raise _ReleasedError(STOPPING)
+    claim = await _taken(run, shot, attempts)
+    if claim.state is not ClaimState.TAKEN:
+        return shot if claim.state is ClaimState.RUNNING else None
+    if await _expired(run, shot, claim, deadline):
+        return await _close_rest(run, Kind.DEADLINE, TOO_LONG.format(run.limit), stopping)
+    read = await measure(client, shot.url, key=key.value, strategy=shot.strategy)
+    last = claim.attempt >= attempts
+    await _close(run, shot, claim, _worded(read, last), last=last, key=key)
+    if read.stop and read.kind is not None:
+        left = await _alarm(run, read.kind, read.reason)
+        return StageEnd(End.STOPPED, f"стоп: {read.reason}", read.kind, read.reason, left)
+    if read.kind is Kind.FORM and await _form_stopped(run):
+        return await _close_rest(run, Kind.FORM, BAD_FORM, stopping)
+    return shot if read.retry and not last else None
+
+
+async def _form_stopped(run: _Run) -> bool:
+    """Серия ответов сохраняется между этапами. Тревога у последнего шага серии одна."""
+    async with _writing(run) as session:
+        number = await form_stop(session, run.audit_id, FORMS_IN_A_ROW)
+        if number is None:
+            return False
+        notify = await mark_form_alarm(session, run.audit_id, number)
+    if notify:
+        await _alarm(run, Kind.FORM, BAD_FORM)
+    return True
+
+
+async def _expired(run: _Run, shot: _Shot, claim: Claim, deadline: float) -> bool:
+    """После фиксации захвата сверить срок. При обрыве до отправки разрешить повтор."""
+    try:
+        expired = _clock() >= deadline
+    except Exception:
+        async with _writing(run) as session:
+            await fail_step(session, claim.number, BEFORE_REQUEST, failure="retry")
+        raise
+    if expired:
+        why = Verdict(Kind.DEADLINE, TOO_LONG.format(run.limit))
+        async with _writing(run) as session:
+            await _skip(session, run, shot, why, claim=claim)
+    return expired
 
 
 def _go_on(stopping: Callable[[], bool]) -> None:
@@ -349,14 +404,20 @@ async def _close(
             raise _ReleasedError(closed.words)
 
 
-async def _skip(session: AsyncSession, run: _Run, shot: _Shot, why: Verdict) -> ClaimState:
-    """Замер без запроса: строка «не измерялась» и шаг «сделан», сверх предела попыток — тоже.
-    Сделанную попытку и открытую, пока ждёт ответа, не трогает; ответ — что с попыткой."""
-    claim = await _attempt(session, run, shot)
+async def _skip(
+    session: AsyncSession, run: _Run, shot: _Shot, why: Verdict, *, claim: Claim | None = None
+) -> ClaimState:
+    """Закрыть замер без запроса. При истечении срока использовать уже взятую попытку."""
+    if claim is None:
+        claim = await _attempt(session, run, shot)
     if claim.state is ClaimState.TAKEN:
         verdict = Verdict(why.kind, NOT_ASKED.format(why.reason))
         read = failed(shot.url, shot.strategy, verdict)
-        await close_speed(session, claim.number, run.audit_id, shot.path, read, last=True, key=None)
+        closed = await close_speed(
+            session, claim.number, run.audit_id, shot.path, read, last=True, key=None
+        )
+        if not closed.written:
+            raise _ReleasedError(closed.words)
     return claim.state
 
 

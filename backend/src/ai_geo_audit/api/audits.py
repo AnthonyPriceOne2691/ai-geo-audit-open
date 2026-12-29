@@ -260,7 +260,7 @@ async def _results(session: AsyncSession, found: Card) -> CardResults | None:
         return None
     number = found.item.id
     query = select(CheckResult.code, CheckResult.status).where(CheckResult.audit_id == number)
-    statuses: dict[str, Status] = dict((await session.execute(query)).all())
+    statuses = {code: Status(status) for code, status in await session.execute(query)}
     pages = (
         select(func.count())
         .select_from(CheckResultPage)

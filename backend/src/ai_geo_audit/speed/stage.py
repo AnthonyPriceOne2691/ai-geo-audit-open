@@ -46,6 +46,7 @@ from ai_geo_audit.audits.domain import AuditRefusedError
 from ai_geo_audit.audits.hold import hold, hold_answer
 from ai_geo_audit.audits.models import Audit, AuditMode, AuditSpeed, StepKind
 from ai_geo_audit.audits.steps import NO_AUDIT, Claim, ClaimState, claim_step, next_attempt
+from ai_geo_audit.audits.timing import ANSWER_MARGIN_SECONDS
 from ai_geo_audit.settings.keys import KeyMissing
 from ai_geo_audit.speed.psi import key_problem, measure, url_problem
 from ai_geo_audit.speed.psi_parse import STOPS, Kind, Outcome, SpeedRead, Verdict, failed
@@ -59,7 +60,6 @@ from ai_geo_audit.speed.store import (
     psi_key,
     speed_plan,
 )
-from ai_geo_audit.worker.timing import ANSWER_MARGIN_SECONDS
 
 log = logging.getLogger("ai_geo_audit.speed")
 

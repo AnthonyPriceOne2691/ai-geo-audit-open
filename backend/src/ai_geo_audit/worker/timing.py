@@ -1,9 +1,3 @@
-"""Общие сроки попыток исполнителя, обхода и замеров скорости."""
+"""Совместимость прежнего импорта запаса времени исполнителя."""
 
-from __future__ import annotations
-
-from typing import Final
-
-#: Запас на запись ответа сверх срока запроса, с. Вдвое больше предела ожидания замка
-#: действия (Ч3.5а), чтобы новая задача не закрыла попытку перед записью ответа.
-ANSWER_MARGIN_SECONDS: Final = 10
+from ai_geo_audit.audits.timing import ANSWER_MARGIN_SECONDS as ANSWER_MARGIN_SECONDS

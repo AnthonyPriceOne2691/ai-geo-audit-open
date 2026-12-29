@@ -167,17 +167,36 @@ def _imports(module: str) -> set[str]:
 
 
 def test_worker_import_direction() -> None:
-    """Исполнитель вызывает обход. Общий модуль сроков независим от обоих этапов."""
+    """Обход использует прежний импорт, скорость получает запас из общего модуля аудита."""
     stages = "ai_geo_audit.worker.stages"
     crawl = "ai_geo_audit.worker.crawl"
     timing = "ai_geo_audit.worker.timing"
+    shared = "ai_geo_audit.audits.timing"
     speed = "ai_geo_audit.speed.stage"
+    margin = "ANSWER_MARGIN_SECONDS"
     for module in (crawl, speed):
         imports = _imports(module)
         assert stages not in imports, module
-        assert timing in imports, module
-    assert timing in _imports(stages)
+    for module in (crawl, stages):
+        assert f"{timing}.{margin}" in _imports(module), module
+    speed_imports = _imports(speed)
+    assert f"{shared}.{margin}" in speed_imports
+    assert not any(name.startswith("ai_geo_audit.worker.") for name in speed_imports)
+    assert "ai_geo_audit.worker" not in speed_imports
     assert not _imports(timing).intersection({stages, crawl, speed})
+    assert not _imports(shared).intersection({stages, crawl, speed, timing})
+
+
+def test_worker_timing_reexports_answer_margin() -> None:
+    """Прежний модуль только передаёт имя константы из общего модуля аудита."""
+    tree = _module_tree("ai_geo_audit.worker.timing")
+    body = tree.body[1:] if ast.get_docstring(tree) is not None else tree.body
+    [statement] = body
+    assert isinstance(statement, ast.ImportFrom)
+    assert statement.level == 0
+    assert statement.module == "ai_geo_audit.audits.timing"
+    [alias] = statement.names
+    assert alias.name == alias.asname == "ANSWER_MARGIN_SECONDS"
 
 
 def _return_lines(function: ast.AsyncFunctionDef) -> list[int]:

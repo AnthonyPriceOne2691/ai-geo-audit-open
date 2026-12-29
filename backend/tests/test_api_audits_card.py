@@ -91,6 +91,7 @@ async def test_a962_the_card_is_the_item_with_its_own_fields(
             "launched_by": None,
             "started_at": "2026-12-11T09:00:00Z",
             "reason": None,
+            "file_state": "none",
         },
     )
 
@@ -119,6 +120,8 @@ async def test_a962_the_card_is_the_same_for_every_role(
     assert authtools.refused(flagged, "change-password") == []
     assert [(r.status_code, r.json()["id"]) for r in roles] == [(200, 1)] * 3
     assert roles[0].json() == roles[1].json() == roles[2].json()
+    assert roles[0].json()["file_state"] == "none"
+    assert "results" not in roles[0].json()
 
 
 @pytest.mark.parametrize(
@@ -221,6 +224,28 @@ def _assert_no_book(response: httpx.Response) -> None:
     )
     assert "content-disposition" not in response.headers
     assert response.headers["cache-control"] == "no-store"
+
+
+async def test_card_building_hides_previous_file_for_every_role(passes: Passes) -> None:
+    """При сборке прежняя версия не меняет состояние и не открывает скачивание."""
+    previous = _xls(1, 1, name="previous-book.xlsx")
+    await insert_committed(
+        *BASE,
+        row(1, "running", stage="file", started_at=CREATED),
+        previous,
+    )
+    before = await _snapshot()
+    async with client(create_app()) as http:
+        for who in "uma":
+            response = await http.get("/api/audits/1", headers=passes[who])
+            assert response.status_code == 200
+            card = response.json()
+            assert (card["status"], card["file_state"]) == ("running", "building")
+            assert "results" not in card
+            assert previous[1]["name"] not in response.text
+            assert previous[1]["body"] not in response.content
+            _assert_no_book(await http.get("/api/audits/1/xls", headers=passes[who]))
+    assert await _snapshot() == before
 
 
 async def test_xls_latest_version_of_this_audit_for_every_role(passes: Passes) -> None:

@@ -48,7 +48,7 @@ from ai_geo_audit.checks.summary import summary
 from ai_geo_audit.checks.verdict import Status
 from ai_geo_audit.queue import ring
 from ai_geo_audit.reports.source import PAGE_ORDER
-from ai_geo_audit.reports.state import read_xls
+from ai_geo_audit.reports.state import State, file_state, read_xls
 from ai_geo_audit.storage.engine import get_engine
 from ai_geo_audit.storage.session import session_scope
 
@@ -179,6 +179,8 @@ class AuditCard(ListItem):
     launched_by: None = None
     started_at: Moment | None
     reason: str | None
+    #: Состояние книги без сведений о версии и причине удержания.
+    file_state: State
     results: CardResults | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
@@ -282,7 +284,7 @@ async def _results(session: AsyncSession, found: Card) -> CardResults | None:
     )
 
 
-def _card(found: Card, results: CardResults | None = None) -> AuditCard:
+def _card(found: Card, state: State, results: CardResults | None = None) -> AuditCard:
     """Общие поля карточки собираются тем же способом, что у элемента списка."""
     return AuditCard(
         **dict(_item(found.item, View.CURRENT)),
@@ -297,6 +299,7 @@ def _card(found: Card, results: CardResults | None = None) -> AuditCard:
         logs_ai_bots=found.logs_ai_bots,
         started_at=found.started_at,
         reason=found.reason,
+        file_state=state,
         results=results,
     )
 
@@ -306,8 +309,9 @@ async def opened(number: int) -> AuditCard:
     async with session_scope() as session, card_snapshot(session, number) as found:
         if found is None:
             raise Refusal("not-found")
+        state = (await file_state(session, number)).state
         results = await _results(session, found)
-    return _card(found, results)
+    return _card(found, state, results)
 
 
 @router.get("/{id}")

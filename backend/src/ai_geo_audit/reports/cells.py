@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 import sys
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Final
 from xml.sax.saxutils import escape
@@ -25,7 +25,7 @@ QUOTED: Final = 1
 HEAD: Final = 2
 DATE_TIME: Final = 3
 #: Начало отсчёта Excel для современных дат в системе 1900 с учётом фиктивного 29 февраля.
-_EXCEL_EPOCH: Final = datetime(1899, 12, 30)
+_EXCEL_EPOCH: Final = date(1899, 12, 30)
 
 _DANGER: Final = ("=", "+", "-", "@", "\t", "\r", "\n")
 #: Пределы `double`: конечное `Decimal` вне них таблица не прочтёт, а огромный порядок дал бы
@@ -89,7 +89,9 @@ def cell(ref: str, value: str | int | Decimal | datetime | None, *, style: int =
     if isinstance(value, str):
         return text(ref, value, style=style)
     if isinstance(value, datetime):
-        serial = (value - _EXCEL_EPOCH).total_seconds() / 86_400
+        days = (value.date() - _EXCEL_EPOCH).days
+        seconds = value.hour * 3600 + value.minute * 60 + value.second
+        serial = days + seconds / 86_400
         return f'<c r="{ref}" s="{DATE_TIME}"><v>{serial}</v></c>'
     if not _fits(value):
         return ""

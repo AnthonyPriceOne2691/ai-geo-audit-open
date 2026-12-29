@@ -112,6 +112,11 @@ def test_a1001_summary_passport_score_counts_blocks() -> None:
             46_388 - 1 / 86_400,
         ),
         (datetime(2026, 12, 31, 21, tzinfo=UTC), datetime(2027, 1, 1), 46_388),
+        (
+            datetime(2026, 12, 31, 21, 0, 1, tzinfo=UTC),
+            datetime(2027, 1, 1, 0, 0, 1),
+            46_388 + 1 / 86_400,
+        ),
     ],
 )
 def test_a1001_moscow_midnight_excel_date(

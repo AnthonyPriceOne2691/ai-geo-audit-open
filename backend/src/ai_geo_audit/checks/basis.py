@@ -52,9 +52,33 @@ def _measure(finding: Finding, unit: Unit | None) -> str:
     return f"{_amount(finding.value, unit)}; {label} — {_amount(finding.threshold, unit)}"
 
 
+_UNIT_FORMS: Final = {
+    Unit.CHARS: ("знак", "знака"),
+    Unit.CLICKS: ("клик", "клика"),
+}
+
+
+def _unit_word(value: Decimal | None, unit: Unit | None) -> str:
+    """Форма единицы по модулю числа. У дроби — родительный единственного числа."""
+    if unit is None:
+        return ""
+    word = UNIT_WORDS[unit]
+    if value is None or unit not in _UNIT_FORMS:
+        return word
+    one, few = _UNIT_FORMS[unit]
+    if value != value.to_integral_value():
+        return few
+    last = abs(int(value)) % 100
+    if last in (11, 12, 13, 14):
+        return word
+    if last % 10 == 1:
+        return one
+    return few if last % 10 in (2, 3, 4) else word
+
+
 def _amount(value: Decimal | None, unit: Unit | None) -> str:
     text = "—" if value is None else number(value)
-    word = UNIT_WORDS[unit] if unit is not None else ""
+    word = _unit_word(value, unit)
     return f"{text}{NBSP}{word}" if word else text
 
 

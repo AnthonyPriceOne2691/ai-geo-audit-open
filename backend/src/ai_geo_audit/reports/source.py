@@ -181,7 +181,12 @@ def _check(row: EditionRow, name: str, result: CheckResult) -> CheckRow:
     """Строка «Проверок»: строка редакции и её итог; счёт страниц — только у итога со счётом."""
     counts = (result.pages_ok, result.pages_attention, result.pages_error, result.pages_no_data)
     tally = None if None in counts else Tally(*cast("tuple[int, int, int, int]", counts))
-    finding = Finding(result.status, result.basis, result.value, result.threshold, result.detail)
+    detail = result.detail
+    if result.basis is Basis.KEY_PAGE and detail is not None:
+        detail = shown(detail)
+    # Доля относится к итогу. Для замеров страниц _Source сохраняет исходную единицу.
+    unit = Unit.PERCENT if result.basis is Basis.SHARE else result.unit
+    finding = Finding(result.status, result.basis, result.value, result.threshold, detail)
     return CheckRow(
         code=row.code,
         block=row.block,
@@ -189,12 +194,12 @@ def _check(row: EditionRow, name: str, result: CheckResult) -> CheckRow:
         importance=str(row.importance),
         scope=str(row.scope),
         status=str(result.status),
-        basis_text=describe(finding, unit=result.unit, tally=tally),
+        basis_text=describe(finding, unit=unit, tally=tally),
         value=result.value,
         threshold=result.threshold,
-        unit=_unit(result.unit),
+        unit=_unit(unit),
         pages=None if tally is None else Counts(*tally),
-        detail=result.detail,
+        detail=detail,
         recommendation=result.recommendation,
     )
 

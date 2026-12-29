@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Coroutine, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from functools import partial
@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ai_geo_audit.audits.domain import display
 from ai_geo_audit.audits.models import MODE_WORDS, Audit
+from ai_geo_audit.audits.sitemap_summary import SitemapSummary, saved_sitemap, sitemap_summary
 from ai_geo_audit.audits.steps import AUDIT_NUMBER, checked_number
 from ai_geo_audit.checks.basis import describe
 from ai_geo_audit.checks.models import CheckResult, CheckResultPage
@@ -87,6 +88,14 @@ class _Source:
     unit: Unit | None
 
 
+def _shown_sitemap(sitemap: SitemapSummary | None) -> SitemapSummary | None:
+    """Пути карты для книги приводятся к читаемому виду до проверки стоп-листом."""
+    if sitemap is None:
+        return None
+    missing = tuple(replace(page, path=shown(page.path)) for page in sitemap.missing)
+    return replace(sitemap, missing=missing)
+
+
 def _go_on() -> None:
     """Перед пачкой спрашивать нечего."""
 
@@ -113,7 +122,9 @@ async def report_data(
         for row, check in zip(rows, checks, strict=True)
         if check.pages is not None
     )
+    saved = await session.scalar(select(saved_sitemap(number)))
     return ReportData(
+        sitemap=_shown_sitemap(await sitemap_summary(session, number, saved)),
         passport=await _passport(session, number),
         summary=await _summary(session, number),
         checks=checks,
@@ -181,7 +192,12 @@ def _check(row: EditionRow, name: str, result: CheckResult) -> CheckRow:
     """Строка «Проверок»: строка редакции и её итог; счёт страниц — только у итога со счётом."""
     counts = (result.pages_ok, result.pages_attention, result.pages_error, result.pages_no_data)
     tally = None if None in counts else Tally(*cast("tuple[int, int, int, int]", counts))
-    finding = Finding(result.status, result.basis, result.value, result.threshold, result.detail)
+    detail = result.detail
+    if result.basis is Basis.KEY_PAGE and detail is not None:
+        detail = shown(detail)
+    # Доля относится к итогу. Для замеров страниц _Source сохраняет исходную единицу.
+    unit = Unit.PERCENT if result.basis is Basis.SHARE else result.unit
+    finding = Finding(result.status, result.basis, result.value, result.threshold, detail)
     return CheckRow(
         code=row.code,
         block=row.block,
@@ -189,12 +205,12 @@ def _check(row: EditionRow, name: str, result: CheckResult) -> CheckRow:
         importance=str(row.importance),
         scope=str(row.scope),
         status=str(result.status),
-        basis_text=describe(finding, unit=result.unit, tally=tally),
+        basis_text=describe(finding, unit=unit, tally=tally),
         value=result.value,
         threshold=result.threshold,
-        unit=_unit(result.unit),
+        unit=_unit(unit),
         pages=None if tally is None else Counts(*tally),
-        detail=result.detail,
+        detail=detail,
         recommendation=result.recommendation,
     )
 

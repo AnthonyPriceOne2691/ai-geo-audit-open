@@ -31,6 +31,72 @@ def test_a1131_title_reads_in_cyrillic(body: bytes, content_type: str, source: s
     assert (f["titles"], f["charset_from"]) == (["Привет"], source)
 
 
+@pytest.mark.parametrize(
+    "meta",
+    [
+        b'<meta data-charset="utf-8" charset="windows-1251">',
+        b'<meta x-charset="utf-8"><meta charset="windows-1251">',
+        b'<meta DATA-CHARSET="utf-8" CHARSET = "windows-1251">',
+        b'<meta data-charset="utf-8" content="text/html; charset=windows-1251">',
+        b'<meta http-equiv="Content-Type" content="text/html;charset=windows-1251">',
+        b'<meta content="text/html; x-charset=utf-8; charset=windows-1251">',
+    ],
+    ids=[
+        "data-charset-same-tag",
+        "x-charset-before-meta",
+        "uppercase-attributes",
+        "data-charset-before-content",
+        "http-equiv-content",
+        "x-charset-inside-content",
+    ],
+)
+def test_a1131_separate_meta_charset_reads_cyrillic(meta: bytes) -> None:
+    """Посторонняя пометка перед charset не меняет кодировку страницы."""
+    f = facts(meta + CP1251, [("Content-Type", HTML)])
+    assert (f["titles"], f["charset"], f["charset_from"]) == (["Привет"], "cp1251", "meta")
+
+
+@pytest.mark.parametrize("name", ["data-charset", "x-charset"])
+@pytest.mark.parametrize("where", ["header", "meta"])
+def test_a1131_false_charset_alone_keeps_default(name: str, where: str) -> None:
+    """Без настоящей метки действует UTF-8 по умолчанию."""
+    body = TITLE.encode()
+    content_type = HTML
+    if where == "header":
+        content_type = f"{HTML}; {name}=windows-1251"
+    else:
+        body = f'<meta {name}="windows-1251">'.encode() + body
+    f = facts(body, [("Content-Type", content_type)])
+    assert (f["titles"], f["charset"], f["charset_from"]) == (["Привет"], "utf-8", "default")
+
+
+@pytest.mark.parametrize(
+    ("body", "content_type", "charset", "source"),
+    [
+        (b'<meta charset="windows-1251">' + CP1251, HTML + "; x-charset=utf-8", "cp1251", "meta"),
+        (
+            b'<meta charset="utf-8">' + CP1251,
+            HTML + "; data-charset=utf-8; charset=windows-1251",
+            "cp1251",
+            "header",
+        ),
+        (
+            codecs.BOM_UTF8 + b'<meta charset="windows-1251">' + TITLE.encode(),
+            HTML + "; charset=windows-1251",
+            "utf-8",
+            "bom",
+        ),
+    ],
+    ids=["meta-over-false-header", "header-over-meta", "bom-over-header-and-meta"],
+)
+def test_a1131_only_real_charset_affects_source_priority(
+    body: bytes, content_type: str, charset: str, source: str
+) -> None:
+    """Приоритет источников сохраняется при конфликтующих пометках."""
+    f = facts(body, [("Content-Type", content_type)])
+    assert (f["titles"], f["charset"], f["charset_from"]) == (["Привет"], charset, source)
+
+
 def test_a1131_unknown_label_falls_to_meta() -> None:
     """A1131: метки, которую Python не знает, нет — следующий источник, `<meta>`."""
     body = b'<meta charset="koi8-r">' + TITLE.encode("koi8-r")

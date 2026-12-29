@@ -3,7 +3,7 @@
 Одним запросом — итоги аудита и счёт их выводов страниц по статусу; сводку Ч5.1б, колонки счёта
 страниц итога и `report_data` пересчёт не читает. Счёт итогов по статусам — по итогам проверок
 набора; оценки сайта и блоков — `score` слоя проверок над статусами строк (`scored`) и важностью
-редакции, правилом оценки реестра настроек, как у сводки; проверка набора без итога — «Нет данных».
+редакции по правилу на момент создания аудита. Проверка набора без итога — «Нет данных».
 Счёт выводов страниц — у итога со счётом страниц или с выводами; у прочих его нет. Строки редакции
 — `check_rows`, как у сводки.
 """
@@ -67,7 +67,7 @@ async def recount(session: AsyncSession, audit_id: object) -> Recount:
             tally = tallies.setdefault(code, Counter())
             if page_status is not None:
                 tally[page_status] += count
-    setting = await values.current(session, "score_rule")
+    setting = await values.score_rule_for_audit(session, number)
     rule = ScoreRule.of(cast("Mapping[str, object]", setting.value))
     blocks: dict[str, list[tuple[Importance, Status]]] = {}
     for row in rows:

@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -21,6 +23,8 @@ from ai_geo_audit.audits import forecast, reasons, timeline
 from ai_geo_audit.audits.listing import REPEATABLE, SNAPSHOT, Item, item_of
 from ai_geo_audit.audits.models import Audit, AuditStep, LogsAiBots, StepStatus
 from ai_geo_audit.audits.ordering import places
+from ai_geo_audit.audits.sitemap_summary import SitemapSummary, saved_sitemap, sitemap_summary
+from ai_geo_audit.reference.models import ReferenceRevision
 from ai_geo_audit.sets.models import CheckSet, CheckSetVersion, VersionStatus
 
 #: Колонки аудита карточки сверх элемента списка — по именам договора.
@@ -46,6 +50,7 @@ class Card:
     set_id: int
     set_name: str
     version: int
+    edition: int
     page_limit: int
     queries: list[str]
     competitors: list[str]
@@ -56,6 +61,7 @@ class Card:
     logs_ai_bots: LogsAiBots | None
     started_at: datetime | None
     reason: str | None
+    sitemap: SitemapSummary | None = None
 
 
 def _row(number: int) -> Select[Any]:
@@ -70,30 +76,41 @@ def _row(number: int) -> Select[Any]:
         query.add_columns(*columns, Audit.created_at, finished_at, fact, repeat, *OWN)
         .add_columns(Audit.forecast_seconds)
         .add_columns(place.c.place, CheckSet.id.label("set_id"), CheckSet.name.label("set_name"))
-        .add_columns(own.number.label("version"))
+        .add_columns(own.number.label("version"), ReferenceRevision.number.label("edition"))
         .join(own, own.id == Audit.check_set_version_id)
         .join(CheckSet, CheckSet.id == own.set_id)
+        .join(ReferenceRevision, ReferenceRevision.id == Audit.reference_revision_id)
         .outerjoin(place, place.c.id == Audit.id)
     )
 
 
 async def read_card(session: AsyncSession, number: int) -> Card | None:
-    """Карточка аудита `number` или `None`; сессия — без транзакции до и после."""
+    """Карточка аудита `number` или `None`. До и после чтения транзакции нет."""
+    async with card_snapshot(session, number) as found:
+        return found
+
+
+@asynccontextmanager
+async def card_snapshot(session: AsyncSession, number: int) -> AsyncIterator[Card | None]:
+    """Держит снимок открытым для чтения итогов в той же сессии, в том числе при POST."""
     await session.connection(execution_options=SNAPSHOT)
     try:
         r = (await session.execute(_row(number))).one_or_none()
         if r is None:
-            return None
+            yield None
+            return
         pair = tuple_(AuditStep.kind, AuditStep.target)
         done = func.count(pair.distinct()).filter(AuditStep.status == StepStatus.DONE)
         counting = select(func.count(pair.distinct()), done).where(AuditStep.audit_id == number)
-        targets, made = (await session.execute(counting)).one()
+        query = counting.add_columns(saved_sitemap(number))
+        targets, made, saved = (await session.execute(query)).one()
         dates = {}
         if r.status in forecast.DATED:
             dates = await forecast.dates(session, await forecast.current_parallel(session))
+        item = item_of(r, made, targets, dates)
+        own = {column.key: getattr(r, column.key) for column in OWN}
+        own["reason"] = reasons.in_words(r.status, r.reason)
+        own["sitemap"] = await sitemap_summary(session, number, saved)
+        yield Card(item, r.set_id, r.set_name, r.version, r.edition, **own)
     finally:
         await session.rollback()
-    item = item_of(r, made, targets, dates)
-    own = {column.key: getattr(r, column.key) for column in OWN}
-    own["reason"] = reasons.in_words(r.status, r.reason)
-    return Card(item, r.set_id, r.set_name, r.version, **own)

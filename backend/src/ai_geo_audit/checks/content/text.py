@@ -16,8 +16,10 @@ from ai_geo_audit.checks.verdict import Basis, Finding, Status
 
 
 def same_text(facts: Mapping[str, object], limits: Mapping[str, Decimal]) -> Finding:
-    """Вывод правила 18: `same_text` больше нуля — «тот же текст у других страниц: N»."""
+    """Правило 18. Без счётчика — «Нет данных», ноль — «ОК», есть повторы — «Ошибка»."""
     same = count(facts.get("same_text"))
+    if same is None:
+        return Finding(Status.NO_DATA, Basis.EMPTY)
     if same:
         return Finding(
             Status.ERROR, Basis.FINDING, detail=f"тот же текст у других страниц: {number(same)}"

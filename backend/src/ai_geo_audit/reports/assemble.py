@@ -114,14 +114,14 @@ class Order:
 
 
 async def order(engine: AsyncEngine, audit_id: int) -> Order:
-    """Следующая версия файла аудита и её имя: домен аудита, день его последней проверки. Закрытых
-    шагов проверок нет — день сборки по часам базы."""
+    """Имя следующей версии включает домен, день последней проверки по UTC и номер аудита.
+    При отсутствии закрытых шагов проверок используется день сборки по часам базы в UTC."""
     async with AsyncSession(engine) as session:
         found = select(Audit.domain, func.timezone("UTC", func.now())).where(Audit.id == audit_id)
         domain, now = (await session.execute(found)).one()
         version = await next_version(session, audit_id)
         day = await file_day(session, audit_id) or now.date()
-    return Order(audit_id, version, file_name(domain, day, version))
+    return Order(audit_id, version, file_name(domain, day, version, audit_id=audit_id))
 
 
 async def assemble(engine: AsyncEngine, what: Order, halt: Halt) -> Assembled:

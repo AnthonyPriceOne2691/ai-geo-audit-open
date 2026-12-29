@@ -23,6 +23,7 @@ from collections.abc import Iterator
 
 import httpx
 import pytest
+from frontier_site import START, Robots, a, crawl, items, own
 from hang_guard import WATCH, no_hang
 from robots_fakes import Reply, RobotsSite, crawl_env, install_site, moved
 from test_crawl_sitemap_read import (
@@ -44,7 +45,10 @@ from test_crawl_sitemap_read import (
 )
 
 from ai_geo_audit import config
+from ai_geo_audit.audits.sitemap_summary import reading_status
+from ai_geo_audit.crawl.frontier import Frontier
 from ai_geo_audit.crawl.robots_read import ChainDeadlineError, bot_headers
+from ai_geo_audit.crawl.sitemap_inflate import inflate
 from ai_geo_audit.crawl.sitemap_read import FOREIGN_MAP, REPEAT
 from ai_geo_audit.crawl.sitemap_record import FileRecord, Outcome, Source
 
@@ -245,6 +249,68 @@ async def test_redirected_index_self_reference_preserves_last_file_and_resume(
     assert len(history) == 2
     assert (history[1]["requests"], history[1]["files_left"]) == (2, 0)
     assert history[1]["queue"] == "[]"
+
+
+MAP_LIMIT = 65_536
+MAP_XML = urlset().ljust(MAP_LIMIT, b" ")
+MAP_PACKED = gzip.compress(MAP_XML, mtime=0)
+MAP_RAW_OVER = gzip.compress(MAP_XML[:-1], compresslevel=0, mtime=0)
+MAP_EXPANDED_OVER = gzip.compress(MAP_XML + b" ", mtime=0)
+MAP_TORN = MAP_PACKED[:-1]
+MAP_BAD_CRC = MAP_PACKED[:-8] + bytes([MAP_PACKED[-8] ^ 1]) + MAP_PACKED[-7:]
+
+
+def test_gzip_size_limit_applies_to_the_sum_of_members() -> None:
+    """№2859. Ровно предел допустим, лишний байт следующего члена отсекается."""
+    exact = inflate(MAP_PACKED, MAP_LIMIT)
+    assert (exact.data, exact.cut, exact.sign) == (MAP_XML, False, None)
+    extra = inflate(MAP_PACKED + gzip.compress(b" ", mtime=0), MAP_LIMIT)
+    assert (extra.data, extra.cut, extra.sign) == (MAP_XML, True, None)
+    assert len(MAP_RAW_OVER) > MAP_LIMIT
+    assert len(MAP_EXPANDED_OVER) < MAP_LIMIT
+    expanded = inflate(MAP_EXPANDED_OVER, MAP_LIMIT)
+    assert (expanded.data, expanded.cut, expanded.sign) == (MAP_XML, True, None)
+    torn = inflate(MAP_TORN, MAP_LIMIT)
+    assert (torn.data, torn.cut, torn.sign) == (MAP_XML, True, "сжатый файл (gzip) оборван")
+
+
+@pytest.mark.parametrize(
+    ("body", "expected", "truncated"),
+    [
+        pytest.param(MAP_RAW_OVER, "size", True, id="before-inflate"),
+        pytest.param(MAP_EXPANDED_OVER, "size", True, id="after-inflate"),
+        pytest.param(MAP_TORN, "broken", True, id="missing-trailer"),
+        pytest.param(MAP_BAD_CRC, "broken", False, id="bad-checksum"),
+        pytest.param(MAP_PACKED, "complete", False, id="exact-limit"),
+    ],
+)
+async def test_gzip_reason_and_link_crawl(
+    site: RobotsSite,
+    monkeypatch: pytest.MonkeyPatch,
+    body: bytes,
+    expected: str,
+    truncated: bool,
+) -> None:
+    """№2859. После первой карты читается следующая и доступна ссылка с главной."""
+    crawl_env(monkeypatch, MAX_RESPONSE_BYTES=str(MAP_LIMIT))
+    second = at("/next.xml")
+    serve(site, {"s.xml": body, "next.xml": urlset(at("/kept"))})
+    record = await read(lines(S_XML, second))
+    assert requested(site) == [S_XML, second]
+    first, following = record.files
+    assert first.truncated is truncated
+    assert ("сжатый файл (gzip) оборван" in first.signs) is (body == MAP_TORN)
+    assert following.outcome is Outcome.READ
+    assert reading_status(record) == expected
+    assert record.complete is (expected == "complete")
+    assert not record.end and not record.interrupted
+    assert [page.path for page in record.pages] == ["/kept"]
+    queue = Frontier(START, 4, own, Robots())
+    queue.add_sitemap(page.url for page in record.pages)
+    assert crawl(queue, {"/": a("/linked")}) == items(
+        ("/", 2, 0), ("/kept", 3, None), ("/linked", 4, 1)
+    )
+    assert queue.end == ""
 
 
 async def test_parse_drops_reach_the_record(site: RobotsSite) -> None:

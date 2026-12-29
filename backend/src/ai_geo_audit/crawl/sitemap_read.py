@@ -407,6 +407,10 @@ def _parsed(url: str, source: Source, response: httpx.Response, parsed: SitemapF
     """Файл с телом 2xx: «прочитан» или «не карта»; вид, записи, записи с `lastmod`, признаки и
     «обрезан» — из разбора; конечный адрес за границей — пусто и признак после признаков разбора."""
     final, sign = final_url(response.url)
+    signs = parsed.signs
+    if "guard_truncated" in response.extensions:
+        # Транспорт остановился на пределе, поэтому конец gzip мог не попасть в разбор.
+        signs = tuple(item for item in signs if item != "сжатый файл (gzip) оборван")
     return FileRecord(
         url,
         source,
@@ -416,6 +420,6 @@ def _parsed(url: str, source: Source, response: httpx.Response, parsed: SitemapF
         kind=parsed.kind,
         entries=len(parsed.entries),
         with_lastmod=sum(1 for entry in parsed.entries if entry.lastmod),
-        signs=(*parsed.signs, *sign),
-        truncated=parsed.truncated,
+        signs=(*signs, *sign),
+        truncated=parsed.truncated or "guard_truncated" in response.extensions,
     )

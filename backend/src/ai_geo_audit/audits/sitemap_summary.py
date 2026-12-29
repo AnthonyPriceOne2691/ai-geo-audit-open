@@ -57,7 +57,8 @@ def reading_status(record: SitemapRecord) -> str:
         return "size"
     for file in record.files:
         if file.truncated:
-            return "size"
+            # У оборванного gzip тоже выставлен флаг неполного тела.
+            return "broken" if "сжатый файл (gzip) оборван" in file.signs else "size"
         if any(sign.startswith(TOO_MANY) for sign in file.signs):
             return "urls"
         if any(sign.startswith(_BROKEN_SIGNS) for sign in file.signs):

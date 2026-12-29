@@ -202,7 +202,7 @@ class _Reading(ReadingState):
             return
         for _ in range(len(self.queue)):
             item = self.queue.popleft()
-            if isinstance(item, tuple) and item[0] in addresses:
+            if isinstance(item, tuple) and _url_key(item[0]) in addresses:
                 self.seen.remove(item[0])
             else:
                 self.queue.append(item)
@@ -213,10 +213,9 @@ class _Reading(ReadingState):
         файла проверки перед запросом (К8): конец «файлов больше», как прежде, если раньше не
         попросили кончить и срок не вышел."""
         self._redirects = {
-            final
+            _url_key(file.final_url)
             for file in self.files
-            if file.outcome is Outcome.READ and file.final_url
-            if (final := clean_url(file.final_url)) is not None and final != file.url
+            if file.outcome is Outcome.READ and file.final_url and file.final_url != file.url
         }
         self._exclude_read(self._redirects)
         while self.queue and not self.end:
@@ -306,8 +305,8 @@ class _Reading(ReadingState):
         self.files.append(file)
         if file.outcome is Outcome.READ:
             self.found = True
-            final = clean_url(file.final_url) if file.final_url else None
-            if final is not None and final != url:
+            if file.final_url and file.final_url != url:
+                final = _url_key(file.final_url)
                 self._redirects.add(final)
                 self._exclude_read({final})
             # Дочерние карты сверяем с хостом ответа после всех перенаправлений.
@@ -335,7 +334,7 @@ class _Reading(ReadingState):
                 self.dropped[LONG] += 1
             elif url is None or not self._ours(url, host):
                 self.dropped[FOREIGN_MAP] += 1
-            elif url not in self.seen and url not in self._redirects:
+            elif url not in self.seen and _url_key(url) not in self._redirects:
                 families.add(at, url)
         self._take_index(entries, families)
 
@@ -379,6 +378,15 @@ class _Reading(ReadingState):
                     return
                 self.paths.add(path)
                 self.pages.append(page)
+
+
+def _url_key(url: str) -> str:
+    """Сравнивать адреса в представлении HTTPX с сохранением регистра пути и запроса."""
+    try:
+        return str(httpx.URL(url))
+    except httpx.InvalidURL:
+        # Негодный адрес обработает штатный путь запроса файла.
+        return url
 
 
 def _index_url(entry: Entry) -> str:

@@ -53,7 +53,13 @@ from ai_geo_audit.checks.stage import Work
 from ai_geo_audit.crawl.frontier import Frontier
 from ai_geo_audit.crawl.robots_read import ChainDeadlineError, bot_headers
 from ai_geo_audit.crawl.sitemap_inflate import inflate
-from ai_geo_audit.crawl.sitemap_read import FOREIGN_MAP, REPEAT, ReadingContext, read_sitemaps
+from ai_geo_audit.crawl.sitemap_read import (
+    FOREIGN_MAP,
+    REPEAT,
+    ReadingContext,
+    _url_key,
+    read_sitemaps,
+)
 from ai_geo_audit.crawl.sitemap_record import FileRecord, Outcome, Source
 from ai_geo_audit.crawl.sitemap_state import InvalidSitemapStateError
 from ai_geo_audit.crawl.sitemap_status import reading_status
@@ -386,6 +392,87 @@ async def test_redirected_queued_index_keeps_child_and_resumes(site: RobotsSite)
     assert (last["requests"], last["files_left"], last["over"]) == (2, 0, False)
     assert last["queue"] == "[]"
     assert last["seen"] == saved["seen"]
+
+
+async def test_redirected_queued_index_host_case_and_resume(site: RobotsSite) -> None:
+    """№2934. Хост B в robots прописными буквами, после перенаправления — строчными."""
+    first, final, child = at("/a.xml"), at("/b.xml"), at("/c.xml")
+    declared = "https://SITE.EXAMPLE/b.xml"
+    rules = lines(first, declared)
+    routes: Routes = {
+        "a.xml": moved(final),
+        "b.xml": index(declared, child),
+        "c.xml": urlset(at("/first"), at("/second")),
+    }
+    serve(site, routes)
+    uninterrupted = await read(rules, files=2)
+    assert requested(site) == [first, final, child]
+    assert uninterrupted.lines == (first, declared)
+    assert [file.url for file in uninterrupted.files] == [first, child]
+    assert uninterrupted.files[0].final_url == final
+    assert [page.path for page in uninterrupted.pages] == ["/first", "/second"]
+    assert uninterrupted.complete and not uninterrupted.interrupted
+    assert (uninterrupted.end, uninterrupted.dropped) == ("", {})
+
+    site.requests.clear()
+    serve(site, routes)
+    history: list[dict[str, object]] = []
+
+    async def save(number: int, result: dict[str, object]) -> None:
+        assert number == len(history) + 1
+        history.append(json.loads(json.dumps(result)))
+
+    stopped = await read(rules, files=2, halt=lambda: bool(history), checkpoint=save)
+    assert stopped.interrupted and not stopped.complete
+    assert requested(site) == [first, final]
+    [saved] = history
+    assert (saved["requests"], saved["files_left"], saved["over"]) == (1, 1, False)
+    assert saved["queue"] == json.dumps([[child, Source.INDEX]])
+    assert saved["seen"] == json.dumps(sorted([first, child]))
+    resumed = await read(rules, files=2, history=tuple(history), checkpoint=save)
+    assert requested(site) == [first, final, child]
+    assert resumed == uninterrupted
+    assert len(history) == 2
+    assert history[1]["queue"] == "[]"
+    assert history[1]["files_left"] == 0
+    assert history[1]["over"] is False
+
+
+async def test_restored_redirect_key_preserves_path_and_query_case(site: RobotsSite) -> None:
+    """№2934. Вложенный индекс после восстановления исключает только тот же адрес B."""
+    first, final, child = at("/a.xml"), at("/b.xml?v=X"), at("/c.xml")
+    alias = "https://SITE.EXAMPLE/b.xml?v=X"
+    other_path, other_query = at("/B.xml?v=X"), at("/b.xml?v=x")
+    rules = lines(first)
+    serve(
+        site,
+        {
+            "a.xml": moved(final),
+            "b.xml?v=X": index(child),
+            "c.xml": index(alias, other_path, other_query),
+            "B.xml?v=X": urlset(at("/path")),
+            "b.xml?v=x": urlset(at("/query")),
+        },
+    )
+    history: list[dict[str, object]] = []
+
+    async def save(number: int, result: dict[str, object]) -> None:
+        assert number == 1
+        history.append(json.loads(json.dumps(result)))
+
+    stopped = await read(rules, files=4, halt=lambda: bool(history), checkpoint=save)
+    assert stopped.interrupted
+    assert requested(site) == [first, final]
+    resumed = await read(rules, files=4, history=history)
+    assert requested(site) == [first, final, child, other_path, other_query]
+    assert [page.path for page in resumed.pages] == ["/path", "/query"]
+    assert resumed.complete and not resumed.end and not resumed.interrupted
+
+
+def test_invalid_url_key_preserves_original_address() -> None:
+    """Негодный порт не прерывает сопоставление остальных адресов очереди."""
+    invalid = "https://site.example:bad/map.xml"
+    assert _url_key(invalid) == invalid
 
 
 async def test_redirected_queued_index_still_limits_distinct_children(site: RobotsSite) -> None:

@@ -34,13 +34,13 @@ class Summary(NamedTuple):
 
 
 async def summary(session: AsyncSession, audit_id: object) -> Summary:
-    """Сводка аудита в сессии вызывающего; правило оценки читается один раз на сводку."""
+    """Сводка в сессии вызывающего по правилу, действовавшему при создании аудита."""
     rows = await check_rows(session, audit_id)
     found = await session.execute(
         select(CheckResult.code, CheckResult.status).where(CheckResult.audit_id == audit_id)
     )
     statuses: dict[str, Status] = dict(found.all())
-    setting = await values.current(session, "score_rule")
+    setting = await values.score_rule_for_audit(session, audit_id)
     rule = ScoreRule.of(cast("Mapping[str, object]", setting.value))
     pairs: list[tuple[Importance, Status]] = []
     blocks: dict[str, list[tuple[Importance, Status]]] = {}

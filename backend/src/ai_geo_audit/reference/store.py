@@ -371,12 +371,13 @@ async def load(
 ) -> Written:
     """Загрузка файла (A311, A314): под замком по порядку — содержимое равно активной («уже
     загружено» при любом знаке), знак, правка после файла без `--replace-edits`, пропавшая
-    строка; затем запись. Равенство — пустое «было — станет» `diff`, порядок строк — в нём."""
+    строка; затем запись. Равенство требует одинакового числа строк и пустого `diff`:
+    `diff` учитывает порядок и новые строки, но не показывает пропавшие (№2480)."""
     sha256, seen = expect
 
     async def decide(session: AsyncSession, active: ReferenceRevision | None) -> NewRevision | int:
         rows = await revision_rows(session, active.id) if active else []
-        if active is not None and not diff(rows, found.rows):
+        if active is not None and len(rows) == len(found.rows) and not diff(rows, found.rows):
             return active.number
         number = active.number if active else 0
         why = [FILE_CHANGED] if sha256 != found.sha256 else []

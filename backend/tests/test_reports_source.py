@@ -14,6 +14,7 @@ import asyncio
 import concurrent.futures
 import contextlib
 import hashlib
+import io
 import signal
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -23,7 +24,9 @@ from typing import Any
 
 import params_sample
 import pytest
+from openpyxl import load_workbook
 from reference_sample import insert_all, row
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from test_audits_create import SHIFT as CREATE_SHIFT
 from test_audits_create import SHOWN, execute, pairs, run
@@ -212,7 +215,7 @@ def expected_check(code: str) -> CheckRow:
         basis_text=describe(finding, unit=unit, tally=tally),
         value=item["value"],
         threshold=item["threshold"],
-        unit=None if unit is None else UNIT_WORDS[unit],
+        unit="%" if code == "12" else None if unit is None else UNIT_WORDS[unit],
         pages=None if tally is None else Counts(*tally),
         detail=item["detail"],
         recommendation=item["recommendation"],
@@ -246,6 +249,77 @@ async def test_a1014_each_check_row_carries_its_result(
     деталь и рекомендация итога."""
     data, _ = await read(committed, await audit_r(committed))
     assert list(data.checks) == [expected_check(code) for code in CODES]
+
+
+async def test_share_threshold_and_page_measurements_in_xlsx(
+    committed: AsyncEngine, audit_params: params_sample.Sample
+) -> None:
+    """№2392. Доля страниц измеряется в процентах, замеры сохраняют свои единицы."""
+    number = await audit_r(committed)
+    async with AsyncSession(committed) as session:
+        data = await report_data(session, number)
+        body = await asyncio.to_thread(build, data)
+    with io.BytesIO(body) as stream, contextlib.closing(load_workbook(stream)) as book:
+        checks = book["Проверки"]
+        assert checks["A3"].value == "12"
+        assert (checks["I3"].value, checks["J3"].value) == (10, "%")
+        assert "доля — 10\u00a0%" in checks["G3"].value
+        assert (checks["I2"].value, checks["J2"].value) == (2.5, "с")
+        pages = {
+            values[2]: values[4]
+            for values in book["Страницы"].iter_rows(min_row=2, values_only=True)
+            if values[0] == "12"
+        }
+        assert pages["/a%2Fb"] == "3\u00a0с; порог — 2,5\u00a0с"
+        assert pages["/q?x=д"] == "2700\u00a0мс; порог — 2500\u00a0мс"
+
+
+async def test_key_page_has_the_same_readable_path_on_both_sheets(
+    committed: AsyncEngine, audit_params: params_sample.Sample
+) -> None:
+    """№2397. Кириллица раскрывается одинаково, особые байты сохраняются в адресе."""
+    number = await audit_r(committed)
+    encoded = "/%D0%BA%D0%BE%D1%82%20%D0%B0%2F%FF?x=%D0%B4"
+    expected = "/кот%20а%2F%FF?x=д"
+    async with AsyncSession(committed) as session:
+        result_id = await session.scalar(
+            text(
+                "UPDATE check_results SET detail = :path"
+                " WHERE audit_id = :audit AND code = '14' RETURNING id"
+            ),
+            {"path": encoded, "audit": number},
+        )
+        assert result_id is not None
+        saved = await session.scalar(
+            text(
+                "UPDATE check_result_pages SET page = :path"
+                " WHERE result_id = :result AND page = '/' RETURNING page"
+            ),
+            {"path": encoded, "result": result_id},
+        )
+        assert saved == encoded
+        data = await report_data(session, number)
+        body = await asyncio.to_thread(build, data)
+        original = await session.execute(
+            text(
+                "SELECT r.detail, p.page FROM check_results r"
+                " JOIN check_result_pages p ON p.result_id = r.id"
+                " WHERE r.id = :result AND p.status = 'error'"
+            ),
+            {"result": result_id},
+        )
+        assert tuple(original.one()) == (encoded, encoded)
+    with io.BytesIO(body) as stream, contextlib.closing(load_workbook(stream)) as book:
+        checks = book["Проверки"]
+        assert checks["A5"].value == "14"
+        paths = [
+            values[2]
+            for values in book["Страницы"].iter_rows(min_row=2, values_only=True)
+            if values[0] == "14"
+        ]
+        assert paths == [expected]
+        assert checks["G5"].value == f"ошибка на ключевой странице {expected}"
+        assert checks["O5"].value == expected
 
 
 async def test_a1014_the_summary_is_the_summary_of_the_results(

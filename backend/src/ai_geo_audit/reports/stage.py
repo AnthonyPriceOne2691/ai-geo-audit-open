@@ -7,12 +7,14 @@
 Порядок:
 1. Шаг `file` с целью `xls:<язык>` сделан — «кончен» без сборки и записи.
 2. Сборка (`reports.assemble`) — вне транзакции записи; остановили — «остановлен», записи нет.
-3. Запись — одна фиксация: `hold`, шаг, строка версии, закрытие шага. Задача аудит не держит или шаг
-   не взят — откат, «остановлен».
-4. Файл не выпущен — после фиксации одна тревога и строка ERROR журнала; аудит идёт дальше.
+3. Запись объединяет `hold`, взятие шага, строку версии и закрытие шага одной фиксацией.
+   Под действующим захватом уже сделанный шаг означает «кончен» без записи и тревоги.
+   При потере захвата или ином отказе взять шаг — откат, «остановлен».
+4. О невыпущенном файле сообщает только записавший версию после подтверждения фиксации.
 
-Сбой среды, ошибка базы, срок задачи и отказ данным без итога проверки выходят к исполнителю: ни
-строки, ни сделанного шага нет, продолжение собирает заново.
+Сбой среды, ошибка базы, срок задачи и отказ данным без итога проверки выходят к исполнителю.
+Ошибка до фиксации оставляет транзакцию без записи. При потере подтверждения фиксации этап
+сам запись не повторяет.
 """
 
 from __future__ import annotations
@@ -60,7 +62,10 @@ async def run_file(work: Work, *, stopping: Callable[[], bool]) -> Ending:
         file = await assemble(work.engine, await order(work.engine, work.audit), halt)
     except HaltedError:
         return Ending.STOPPED
-    if not await _write(work, file):
+    state = await _write(work, file)
+    if state is ClaimState.DONE:
+        return Ending.DONE
+    if state is not ClaimState.TAKEN:
         return Ending.STOPPED
     if file.detail is not None:
         log.error(NOT_OUT, work.audit, file.version, file.detail)
@@ -83,18 +88,18 @@ async def _done(work: Work) -> bool:
         return bool((await session.execute(step)).scalar())
 
 
-async def _write(work: Work, file: Assembled) -> bool:
-    """Версия файла и её шаг — одной фиксацией; `False` — записи нет, откат."""
+async def _write(work: Work, file: Assembled) -> ClaimState | None:
+    """Исход взятия шага под замком. None означает потерю захвата, TAKEN — свою фиксацию."""
     async with AsyncSession(work.engine) as session:
         held = await hold(session, work.audit, work.job)
         if not held.holds:
-            return False
+            return None
         step = await claim_step(session, work.audit, StepKind.FILE, TARGET)
         if step.state is not ClaimState.TAKEN:
-            return False
+            return step.state
         row = file.row(work.audit)
         session.add(row)
         await session.flush()
         await finish_step(session, step.number, {"state": row.state.value, "version": row.version})
         await session.commit()
-    return True
+    return step.state

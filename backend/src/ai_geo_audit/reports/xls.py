@@ -17,6 +17,7 @@ import io
 import itertools
 import zipfile
 from collections.abc import Buffer, Iterable, Iterator
+from dataclasses import replace
 from typing import Final
 from xml.sax.saxutils import quoteattr
 
@@ -107,7 +108,8 @@ def build(data: ReportData, *, row_limit: int = ROWS, size_limit: int = SIZE_LIM
     buffer = _Bounded(size_limit)
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as book:
         _sheet(book, 2, sheets.checks(data), sheets.CHECK_WIDTHS, frozen=True)
-        names = [sheets.SUMMARY, sheets.CHECKS, *_pages(book, sheets.pages(data), row_limit)]
+        recorded = replace(data, pages=data.page_order.capture(data.pages, data.words))
+        names = [sheets.SUMMARY, sheets.CHECKS, *_pages(book, sheets.pages(recorded), row_limit)]
         _sheet(book, 1, sheets.summary(data), sheets.SUMMARY_WIDTHS)
         _book_parts(book, names)
     return buffer.getvalue()

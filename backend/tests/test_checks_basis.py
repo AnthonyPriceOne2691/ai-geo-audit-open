@@ -256,6 +256,72 @@ def test_share_without_tally_or_row_share(tally: Tally | None, limit: Decimal | 
     assert describe(finding, tally=tally) == "доля страниц"
 
 
+@pytest.mark.parametrize(
+    ("measure_unit", "value", "limit", "expected"),
+    [
+        (Unit.CHARS, "1", "2", f"1{NB}знак; порог — 2{NB}знака"),
+        (Unit.CHARS, "5", "21", f"5{NB}знаков; порог — 21{NB}знак"),
+        (Unit.CHARS, "11", "22", f"11{NB}знаков; порог — 22{NB}знака"),
+        (Unit.CHARS, "101", "2.5", f"101{NB}знак; порог — 2,5{NB}знака"),
+        (Unit.CHARS, "12", "3", f"12{NB}знаков; порог — 3{NB}знака"),
+        (Unit.CHARS, "14", "4", f"14{NB}знаков; порог — 4{NB}знака"),
+        (Unit.CHARS, "0", "1.00", f"0{NB}знаков; порог — 1{NB}знак"),
+        (Unit.CHARS, "-21", "111", f"-21{NB}знак; порог — 111{NB}знаков"),
+        (Unit.CLICKS, "1", "2", f"1{NB}клик; порог — 2{NB}клика"),
+        (Unit.CLICKS, "5", "21", f"5{NB}кликов; порог — 21{NB}клик"),
+        (Unit.CLICKS, "11", "22", f"11{NB}кликов; порог — 22{NB}клика"),
+        (Unit.CLICKS, "2.5", "101", f"2,5{NB}клика; порог — 101{NB}клик"),
+        (Unit.CLICKS, "13", "23", f"13{NB}кликов; порог — 23{NB}клика"),
+        (Unit.CLICKS, "114", "24", f"114{NB}кликов; порог — 24{NB}клика"),
+        (Unit.CLICKS, "10001", "0", f"10{NB}001{NB}клик; порог — 0{NB}кликов"),
+        (Unit.CLICKS, "-2", "1.5", f"-2{NB}клика; порог — 1,5{NB}клика"),
+    ],
+)
+def test_measure_unit_agrees_with_value_and_threshold(
+    measure_unit: Unit, value: str, limit: str, expected: str
+) -> None:
+    """К4 и К13. Формы замера и порога выбираются независимо друг от друга."""
+    finding = Finding(Status.ERROR, Basis.MEASURE, Decimal(value), Decimal(limit))
+    assert describe(finding, unit=measure_unit) == expected
+
+
+def test_fractional_clicks_keep_precision_and_override_the_row_unit() -> None:
+    """Дробная часть за пределами точности контекста влияет на форму слова."""
+    fraction = "0" * 30 + "1"
+    finding = Finding(
+        Status.ATTENTION,
+        Basis.MEASURE,
+        Decimal(f"1.{fraction}"),
+        Decimal("21.000"),
+        unit=Unit.CLICKS,
+    )
+    expected = f"1,{fraction}{NB}клика; порог «Внимание» — 21{NB}клик"
+    assert describe(finding, unit=Unit.CHARS) == expected
+
+
+@pytest.mark.parametrize(
+    ("measure_unit", "expected"),
+    [
+        (Unit.SECONDS, f"1{NB}с; порог — 2{NB}с"),
+        (Unit.MILLISECONDS, f"1{NB}мс; порог — 2{NB}мс"),
+        (Unit.MEGABYTES, f"1{NB}МБ; порог — 2{NB}МБ"),
+        (Unit.PERCENT, f"1{NB}%; порог — 2{NB}%"),
+        (Unit.COUNT, f"1{NB}шт.; порог — 2{NB}шт."),
+        (Unit.MONTHS, f"1{NB}мес.; порог — 2{NB}мес."),
+        (Unit.NUMBER, "1; порог — 2"),
+        (None, "1; порог — 2"),
+    ],
+)
+def test_other_measure_units_keep_their_labels(measure_unit: Unit | None, expected: str) -> None:
+    finding = Finding(Status.ERROR, Basis.MEASURE, Decimal(1), Decimal(2))
+    assert describe(finding, unit=measure_unit) == expected
+
+
+def test_missing_measure_keeps_the_reference_label() -> None:
+    finding = Finding(Status.ERROR, Basis.MEASURE, threshold=Decimal(1))
+    assert describe(finding, unit=Unit.CHARS) == f"—{NB}знаков; порог — 1{NB}знак"
+
+
 def test_unit_of_finding_is_last_field() -> None:
     """Единица вывода — последнее поле, после детали: позиционные выводы прежних правил целы."""
     assert [field.name for field in fields(Finding)][-2:] == ["detail", "unit"]

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import runpy
+import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -259,6 +261,47 @@ def test_database_failure_keeps_file_and_hides_detail(
     assert record.exc_info is None
     assert record.exc_text is None
     assert marker not in caplog.text
+
+
+def test_standalone_database_failure_reaches_project_log(tmp_path: Path) -> None:
+    """Самостоятельная команда пишет ошибку без обработчиков журнала pytest."""
+    target = tmp_path / "monthly.csv"
+    target.write_bytes(b"previous")
+    script = """
+import logging
+import runpy
+import sys
+
+sys.path.insert(0, sys.argv.pop(1))
+from ai_geo_audit import storage
+
+
+def broken(name):
+    raise RuntimeError("monthly-internal-marker")
+
+
+storage.build_engine = broken
+assert not logging.getLogger("ai_geo_audit.monthly").hasHandlers()
+runpy.run_module("ai_geo_audit.monthly", run_name="__main__")
+"""
+    argv = [sys.executable, "-I", "-c", script, str(dbtools.BACKEND / "src")]
+    done = subprocess.run(
+        [*argv, "2020-01", "Аудит", str(target)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert done.returncode == 3
+    assert target.read_bytes() == b"previous"
+    assert done.stderr == "Сбой выгрузки (RuntimeError)\n"
+    [line] = done.stdout.splitlines()
+    record = json.loads(line)
+    assert "ERROR" in record.values()
+    assert "RuntimeError" in record.values()
+    assert "monthly-internal-marker" not in line
+    assert "Traceback" not in line
 
 
 def test_command_usage_and_module_entry(monkeypatch: pytest.MonkeyPatch) -> None:

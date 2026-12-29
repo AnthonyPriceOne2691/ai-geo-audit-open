@@ -9,6 +9,7 @@ import logging
 import re
 import sys
 from collections.abc import Sequence
+from contextlib import redirect_stderr
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -24,13 +25,12 @@ from ai_geo_audit.audits.listing import SNAPSHOT
 from ai_geo_audit.audits.models import Audit, AuditStatus, AuditStep, StepKind, StepStatus
 from ai_geo_audit.checks.models import CheckResult, CheckResultPage
 from ai_geo_audit.checks.verdict import Status
+from ai_geo_audit.logs import setup_logging
 from ai_geo_audit.reference.models import ReferenceCheck
 from ai_geo_audit.sets.models import CheckSet, CheckSetItem, CheckSetVersion, ItemKind, SetKind
 from ai_geo_audit.storage import build_engine
 
 log = logging.getLogger("ai_geo_audit.monthly")
-# Без настроенных обработчиков стандартный lastResort дублирует ошибку в stderr.
-log.addHandler(logging.NullHandler())
 
 MOSCOW: Final = ZoneInfo("Europe/Moscow")
 JUDGED: Final = (Status.OK, Status.ATTENTION, Status.ERROR)
@@ -179,6 +179,10 @@ def main(argv: Sequence[str], *, now: datetime | None = None) -> int:
     except ValueError as refusal:
         sys.stderr.write(f"{refusal}\n")
         return 2
+    if not log.hasHandlers():
+        # Журнал команды идёт в stdout, в stderr остаётся сообщение для вызывающего.
+        with redirect_stderr(sys.stdout):
+            setup_logging(fmt="json")
     try:
         count = asyncio.run(_read(start, end))
         _write(call.path, call.name, call.month, count)

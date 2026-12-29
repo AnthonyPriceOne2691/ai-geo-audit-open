@@ -39,11 +39,11 @@ export const placeOf = (outcome: Outcome): View =>
 export interface Steps extends Write {
   /** Шаг: запрос и куда после удачи. */
   step: (call: () => Promise<Outcome>, next: (outcome: Outcome) => View) => void;
-  /** «Обновить»: наборы перечитать, место — заново. */
+  /** После конфликта состава перечитать карточку без перехода. */
   refresh: () => void;
 }
 
-export function useSteps(go: Go, here: View): Steps {
+export function useSteps(go: Go, here: View, refreshDraft?: () => void): Steps {
   const client = useQueryClient();
   const write = useWrite();
   // Наборы перечитает новое место; форма создания аудита стоит на той же странице — открытая
@@ -71,7 +71,15 @@ export function useSteps(go: Go, here: View): Steps {
       await stale();
       go(view, line, source === null ? lateLine : SAY.lateOutcome(source, lateLine));
     });
-  return { ...write, step, refresh: () => void stale().then(() => go(here)) };
+  const refresh = (): void => {
+    if (refreshDraft && write.refused?.failure.kind === 'conflict') {
+      void stale();
+      refreshDraft();
+      return;
+    }
+    void stale().then(() => go(here));
+  };
+  return { ...write, step, refresh };
 }
 
 /** Отказ шага: строки и причины — общим видом; «Обновить» или «Повторить» не раньше срока. */

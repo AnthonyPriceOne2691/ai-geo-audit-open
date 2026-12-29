@@ -526,6 +526,73 @@ function held(then: Reply): { reply: Reply; release: () => void } {
   return { reply: (seen) => gate.then(() => then(seen)), release };
 }
 
+describe('№2886: отметки после конфликта состава', () => {
+  const offline: Reply = () => Promise.reject(new TypeError('Сеть недоступна'));
+  const failures: [string, Reply][] = [
+    ['500', json(500, { detail: 'Сбой чтения' })],
+    ['обрыв сети', offline],
+  ];
+  const fresh: SetCard = {
+    ...ALPHA,
+    versions: [ACTIVE_1, { ...DRAFT_2, saves: 4, codes: ['94'] }],
+  };
+
+  for (const [kind, failure] of failures) {
+    it(`409 и ${kind} сохраняют выбор до успешного повтора`, async () => {
+      const user = await openCard(ALPHA);
+      await user.click(button('Изменить состав'));
+      const tick = (name: RegExp): HTMLElement => screen.getByRole('checkbox', { name });
+      const save = (): HTMLElement => button('Сохранить черновик');
+      expect(tick(/^92/)).not.toBeChecked();
+      expect(tick(/^91/)).toBeChecked();
+      await user.click(tick(/^92/));
+      await user.click(tick(/^91/));
+      answer('POST', DRAFT, json(409, CONFLICT));
+      await user.click(save());
+      expect(await screen.findByRole('alert')).toHaveTextContent(CONFLICT.detail);
+      expect(bodyOf(DRAFT)).toMatchObject({ expected: [12, 3] });
+      const retained = (): void => {
+        expect(tick(/^92/)).toBeChecked();
+        expect(tick(/^91/)).not.toBeChecked();
+        expect(tick(/^94/)).not.toBeChecked();
+        expect(save()).toBeDisabled();
+        expect(requests(DRAFT)).toHaveLength(1);
+      };
+      retained();
+      const path = setPath(ALPHA.id);
+      const before = requests(path).length;
+      const first = held(failure);
+      answer('GET', path, first.reply);
+      await user.click(button('Обновить'));
+      await waitFor(() => expect(requests(path)).toHaveLength(before + 1));
+      retained();
+      first.release();
+      expect(await screen.findByText(/^Не обновилось/)).toBeVisible();
+      retained();
+      expect(button('Повторить запрос')).toBeEnabled();
+      const second = held(json(200, fresh));
+      answer('GET', path, second.reply);
+      await user.click(button('Повторить запрос'));
+      await waitFor(() => expect(requests(path)).toHaveLength(before + 2));
+      retained();
+      second.release();
+      await waitFor(() => expect(tick(/^94/)).toBeChecked());
+      expect(tick(/^92/)).not.toBeChecked();
+      expect(tick(/^91/)).not.toBeChecked();
+      expect(screen.queryByText(/^Не обновилось/)).toBeNull();
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(save()).toBeEnabled();
+      expect(requests(path)).toHaveLength(before + 2);
+      expect(requests(DRAFT)).toHaveLength(1);
+      answer('POST', DRAFT, json(200, outcome(2, 'сохранён черновик')));
+      await user.click(save());
+      await outcomeLine('Сохранён черновик');
+      expect(requests(DRAFT)).toHaveLength(2);
+      expect(bodyOf(DRAFT, 1)).toMatchObject({ expected: [12, 4], codes: ['94'] });
+    });
+  }
+});
+
 describe('№2886: поздний ответ по другому набору', () => {
   for (const [status, response, message] of [
     [200, versionless(2, 'описание сохранено'), 'Набор «альфа» — Описание сохранено'],

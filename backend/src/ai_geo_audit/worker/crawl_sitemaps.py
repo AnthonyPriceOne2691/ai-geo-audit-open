@@ -19,7 +19,8 @@ from ai_geo_audit.checks.stage import Work
 from ai_geo_audit.crawl.frontier import Frontier
 from ai_geo_audit.crawl.page_fetch import PageWaitStoppedError
 from ai_geo_audit.crawl.robots_read import RobotsRecord
-from ai_geo_audit.crawl.sitemap_read import files_for_limit, read_sitemaps
+from ai_geo_audit.crawl.sitemap_read import ReadingContext, files_for_limit, read_sitemaps
+from ai_geo_audit.crawl.sitemap_record import SitemapRecord
 from ai_geo_audit.crawl.sitemap_status import reading_status
 from ai_geo_audit.worker import stop
 
@@ -84,6 +85,21 @@ async def _checkpoint(work: Work, parent: int, number: int, result: dict[str, ob
             raise MissingPageError
 
 
+def _saved_paths(result: dict[str, object] | None) -> list[str]:
+    """Закрытый шаг должен содержать список строк даже при пустой карте."""
+    if result is None:
+        raise MissingPageError
+    raw = result.get("paths")
+    if not isinstance(raw, list):
+        raise MissingPageError
+    paths: list[str] = []
+    for path in raw:
+        if not isinstance(path, str):
+            raise MissingPageError
+        paths.append(path)
+    return paths
+
+
 async def load_sitemaps(
     work: Work,
     frontier: Frontier,
@@ -101,14 +117,18 @@ async def load_sitemaps(
         if stop.stop_requested():
             raise PageWaitStoppedError
 
-    next_at = 0.0
+    next_at: float = 0.0
     if claim.state is ClaimState.DONE:
-        paths = (claim.result or {}).get("paths")
-        if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
-            raise MissingPageError
+        paths = _saved_paths(claim.result)
     elif claim.state is ClaimState.TAKEN:
+        maps: SitemapRecord | None = None
         try:
             async with guard(work, claim.number):
+                context = ReadingContext(
+                    history=await _history(work),
+                    checkpoint=partial(_checkpoint, work, claim.number),
+                    before_request=check_request,
+                )
                 maps = await read_sitemaps(
                     frontier.start,
                     record,
@@ -116,13 +136,13 @@ async def load_sitemaps(
                     pause=pause,
                     files=files_for_limit(frontier.limit),
                     halt=stop.stop_requested,
-                    before_request=check_request,
-                    history=await _history(work),
-                    checkpoint=partial(_checkpoint, work, claim.number),
+                    context=context,
                 )
                 if maps.interrupted:
                     raise PageWaitStoppedError
         except (PageClaimLostError, PageWaitStoppedError):
+            return None
+        if maps is None:
             return None
         next_at = asyncio.get_running_loop().time() + pause
         paths = [page.path for page in maps.pages]

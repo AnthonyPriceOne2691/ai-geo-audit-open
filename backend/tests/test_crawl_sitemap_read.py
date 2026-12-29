@@ -41,10 +41,12 @@ from ai_geo_audit.crawl.sitemap_read import (
     FOREIGN_MAP,
     HALTED,
     REPEAT,
+    ReadingContext,
     files_for_limit,
     read_sitemaps,
 )
 from ai_geo_audit.crawl.sitemap_record import FileRecord, Outcome, Page, SitemapRecord, Source
+from ai_geo_audit.crawl.sitemap_state import Checkpoint, History, InvalidSitemapStateError
 
 NS = "http://www.sitemaps.org/schemas/sitemap/0.9"
 #: Ответы Сайта по имени файла на `site.example` или по «хост/путь»; байты — 200 с этим телом.
@@ -101,10 +103,19 @@ def own(url: str) -> str | PageRefusal:
     return page_path(url, "site.example")
 
 
-async def read(robots_txt: RobotsRecord | None = None, **options: Any) -> SitemapRecord:
+async def read(
+    robots_txt: RobotsRecord | None = None,
+    *,
+    history: History = (),
+    checkpoint: Checkpoint | None = None,
+    **options: Any,
+) -> SitemapRecord:
     """Чтение от `https://site.example/`: robots.txt «прочитан» без строк и запретов, пауза 0,
     если не сказано иное."""
-    return await read_sitemaps(START, robots_txt or lines(), own, **{"pause": 0.0, **options})
+    context = ReadingContext(history=history, checkpoint=checkpoint)
+    return await read_sitemaps(
+        START, robots_txt or lines(), own, context=context, **{"pause": 0.0, **options}
+    )
 
 
 def not_read(cause: str) -> str:
@@ -630,6 +641,15 @@ async def test_resume_retains_url_limit_and_rejects_broken_history(
         pytest.param("over", 1, id="invalid-flag"),
         pytest.param("files", "{}", id="files-not-list"),
         pytest.param("files", "[]", id="missing-file"),
+        pytest.param("files", "[null]", id="null-file"),
+        pytest.param("files", "[{}]", id="incomplete-file"),
+        pytest.param("pages", json.dumps(["a/b"]), id="string-page"),
+        pytest.param("pages", json.dumps([[START, "/"]]), id="short-page"),
+        pytest.param("pages", json.dumps([[START, "/", 1]]), id="numeric-lastmod"),
+        pytest.param("queue", json.dumps([[I_XML]]), id="short-queue-item"),
+        pytest.param("queue", json.dumps([[S_XML, Source.ROBOTS]]), id="replay-request"),
+        pytest.param("seen", json.dumps([S_XML, I_XML, I_XML]), id="duplicate-seen"),
+        pytest.param("seen", json.dumps([GONE, I_XML]), id="replaced-request"),
         pytest.param("pages", json.dumps([[START, "relative", None]]), id="relative-path"),
         pytest.param("pages", json.dumps([[START, "/", None]] * 2), id="duplicate-path"),
         pytest.param("queue", json.dumps([["invalid", Source.INDEX]]), id="invalid-url"),
@@ -661,6 +681,50 @@ async def test_corrupt_sitemap_checkpoint_stops_before_request(
     with pytest.raises(ValueError) as caught:
         await read(rules, history=[saved | {field: value}])
     assert type(caught.value).__name__ == "InvalidSitemapStateError"
+    assert requested(site) == [S_XML]
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("url", None),
+        ("source", 1),
+        ("outcome", []),
+        ("reason", False),
+        ("status", True),
+        ("final_url", 1),
+        ("kind", {}),
+        ("entries", -1),
+        ("with_lastmod", False),
+        ("signs", "ошибка"),
+        ("signs", [None]),
+        ("truncated", 0),
+        ("cause", []),
+        ("unknown", None),
+    ],
+)
+async def test_invalid_file_fields_prevent_resume(
+    site: RobotsSite, field: str, value: object
+) -> None:
+    """№2910. Повреждение поля файла отклоняется до второго запроса."""
+    history: list[dict[str, object]] = []
+
+    async def keep(number: int, result: dict[str, object]) -> None:
+        assert number == 1
+        history.append(result)
+
+    rules = lines(S_XML, I_XML)
+    serve(site, {"s.xml": urlset(at("/a")), "i.xml": urlset(at("/b"))})
+    stopped = await read(rules, checkpoint=keep, halt=lambda: bool(history))
+    assert stopped.interrupted
+    [saved] = history
+    raw = saved["files"]
+    assert isinstance(raw, str)
+    [file] = json.loads(raw)
+    file[field] = value
+    damaged = saved | {"files": json.dumps([file])}
+    with pytest.raises(InvalidSitemapStateError):
+        await read(rules, history=[damaged])
     assert requested(site) == [S_XML]
 
 

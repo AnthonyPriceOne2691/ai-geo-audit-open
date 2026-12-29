@@ -48,7 +48,7 @@ from ai_geo_audit import config
 from ai_geo_audit.crawl.frontier import Frontier
 from ai_geo_audit.crawl.robots_read import ChainDeadlineError, bot_headers
 from ai_geo_audit.crawl.sitemap_inflate import inflate
-from ai_geo_audit.crawl.sitemap_read import FOREIGN_MAP, REPEAT
+from ai_geo_audit.crawl.sitemap_read import FOREIGN_MAP, REPEAT, ReadingContext, read_sitemaps
 from ai_geo_audit.crawl.sitemap_record import FileRecord, Outcome, Source
 from ai_geo_audit.crawl.sitemap_status import reading_status
 
@@ -243,7 +243,16 @@ async def test_redirected_index_self_reference_preserves_last_file_and_resume(
     assert (first["requests"], first["files_left"], first["over"]) == (1, 1, False)
     assert first["queue"] == json.dumps([[child, Source.INDEX]])
     assert first["seen"] == json.dumps(sorted([I_XML, child]))
-    resumed = await read(rules, files=2, history=tuple(history), checkpoint=save)
+    checked: list[str] = []
+
+    async def before_request(request: httpx.Request) -> None:
+        checked.append(str(request.url))
+
+    context = ReadingContext(
+        history=tuple(history), checkpoint=save, before_request=before_request
+    )
+    resumed = await read_sitemaps(START, rules, own, pause=0.0, files=2, context=context)
+    assert checked == [child]
     assert requested(site) == [I_XML, final, child]
     assert resumed == uninterrupted
     assert len(history) == 2

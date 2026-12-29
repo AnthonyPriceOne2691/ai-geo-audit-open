@@ -15,7 +15,7 @@ from sqlalchemy.sql.selectable import ScalarSelect
 
 from ai_geo_audit.audits.models import AuditPage, AuditStep, StepKind, StepStatus
 
-_REASONS: Final = {
+_REASONS: Final[dict[str, str | None]] = {
     "complete": None,
     "absent": "Карта сайта не найдена",
     "files": "Достигнут предел числа файлов карты",
@@ -61,11 +61,14 @@ async def sitemap_summary(
     session: AsyncSession, number: int, result: object
 ) -> SitemapSummary | None:
     """Сохраняем порядок карты. Ответы по ссылкам вне карты в сводку не входят."""
-    if not isinstance(result, dict) or not isinstance(result.get("paths"), list):
+    if not isinstance(result, dict):
         return None
-    paths = dict.fromkeys(p for p in result["paths"] if isinstance(p, str) and p.startswith("/"))
-    code = result.get("reading")
-    reason = _REASONS.get(code, _UNKNOWN) if isinstance(code, str) else _UNKNOWN
+    raw: object = result.get("paths")
+    if not isinstance(raw, list):
+        return None
+    paths: dict[str, None] = dict.fromkeys(p for p in raw if isinstance(p, str) and p.startswith("/"))
+    code: object = result.get("reading")
+    reason: str | None = _REASONS.get(code, _UNKNOWN) if isinstance(code, str) else _UNKNOWN
     statuses: dict[str, int] = {}
     if paths:
         query = select(AuditPage.path, AuditPage.status).where(

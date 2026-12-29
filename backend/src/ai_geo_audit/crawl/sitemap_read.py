@@ -17,6 +17,7 @@ import asyncio
 import enum
 import ssl
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Final, cast
 
 import httpx
@@ -90,6 +91,15 @@ def files_for_limit(limit: int) -> int:
     return min(config.crawl.sitemap_max_files, max(20, -(-limit // 50)))
 
 
+@dataclass(frozen=True, slots=True)
+class ReadingContext:
+    """История чтения, фиксация файлов и проверка перед каждым запросом."""
+
+    history: History = ()
+    checkpoint: Checkpoint | None = None
+    before_request: Callable[[httpx.Request], Awaitable[None]] | None = None
+
+
 async def read_sitemaps(
     start: str,
     robots: RobotsRecord,
@@ -99,9 +109,7 @@ async def read_sitemaps(
     halt: Callable[[], bool] | None = None,
     pause: float,
     files: int | None = None,
-    before_request: Callable[[httpx.Request], Awaitable[None]] | None = None,
-    history: History = (),
-    checkpoint: Checkpoint | None = None,
+    context: ReadingContext | None = None,
 ) -> SitemapRecord:
     """Карты сайта начала аудита `start` — запись, без исключения. `robots` — запись Ч4.2:
     строки `Sitemap` и `allows` типичных адресов; `own` — путь своей страницы или причина отказа
@@ -115,10 +123,11 @@ async def read_sitemaps(
     cap = config.crawl.sitemap_max_files if files is None else files
     async with guarded_client(headers=bot_headers()) as client:
         reading = _Reading(client, own, halt, pause, total, cap)
-        reading.restore(history)
-        reading.checkpoint = checkpoint
-        if before_request is not None:
-            client.event_hooks["request"].append(before_request)
+        if context is not None:
+            reading.restore(context.history)
+            reading.checkpoint = context.checkpoint
+            if context.before_request is not None:
+                client.event_hooks["request"].append(context.before_request)
         await reading.run(start, robots, lines)
     return SitemapRecord(
         tuple(map(cut, lines)),

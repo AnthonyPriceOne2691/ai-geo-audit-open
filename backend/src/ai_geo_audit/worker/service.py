@@ -89,6 +89,8 @@ def build(connection: Redis) -> AuditWorker:
         connection=connection,
         queue_class=AuditQueue,
         job_class=AuditJob,
+        # Описание rq содержит имя из очереди ещё до проверки в AuditJob.perform.
+        log_job_description=False,
         serializer=SERIALIZER,
         worker_ttl=WORKER_TTL_SECONDS,
         job_monitoring_interval=JOB_MONITORING_INTERVAL_SECONDS,

@@ -36,8 +36,10 @@ MARKS = "AGA_TEST_MARKS"
 CALLBACK_FIELDS = ("success_callback_name", "failure_callback_name", "stopped_callback_name")
 #: pickle, который при распаковке импортирует модуль-метку и зовёт `touch()` (A507 (2)).
 PICKLE = b"cworker_marker\ntouch\n(tR."
-REFUSED_TASK = f"задача не из списка: {MARKER}"
-REFUSED_CALLBACK = f"колбэк не из списка: {MARKER}"
+REFUSED_TASK = "задача не из списка"
+REFUSED_CALLBACK = "колбэк не из списка"
+PRIVATE_MARK = "a507-synthetic-mark"
+PRIVATE_URL = f"https://queue.example/operation?label={PRIVATE_MARK}"
 SETTLED = (JobStatus.FINISHED, JobStatus.FAILED)
 
 
@@ -60,15 +62,30 @@ def make(client: Redis, func: str, **options: object) -> AuditJob:
     return AuditJob.create(func, connection=client, serializer=JSONSerializer, **options)
 
 
-def test_a507_task_outside_the_list_is_refused_before_import(unimported: None) -> None:
-    """A507 (1) в процессе: функция вне списка — отказ до импорта, причина — имя функции."""
-    job = make(redistools.client(redistools.session_db()), MARKER)
-    with pytest.raises(JobRefusedError, match=f"^{REFUSED_TASK}$"):
+def assert_no_queue_names(text: str) -> None:
+    """Проверяем отдельно имя, адрес без параметров и значение параметра."""
+    assert MARKER not in text
+    assert "queue.example" not in text
+    assert PRIVATE_MARK not in text
+
+
+@pytest.mark.parametrize("name", [MARKER, PRIVATE_URL])
+def test_a507_task_outside_the_list_is_refused_before_import(
+    name: str, unimported: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A507 (1) в процессе: отказ до импорта, в причине только вид отказа."""
+    job = make(redistools.client(redistools.session_db()), name)
+    with pytest.raises(JobRefusedError, match=f"^{REFUSED_TASK}$") as refused:
         job.perform()
+    assert refused.value.args == (REFUSED_TASK,)
+    assert_no_queue_names(str(refused.value))
+    assert_no_queue_names(caplog.text)
     assert "worker_marker" not in sys.modules
 
 
+@pytest.mark.parametrize("name", [MARKER, PRIVATE_URL])
 def test_a507_callbacks_outside_the_list_are_none_and_a_log_line(
+    name: str,
     unimported: None,
     client: Redis,
     monkeypatch: pytest.MonkeyPatch,
@@ -78,14 +95,17 @@ def test_a507_callbacks_outside_the_list_are_none_and_a_log_line(
     импорта и без исключения (его зовут и пути главного процесса); у задачи из списка с колбэком вне
     списка отказ — по колбэку, раньше функции."""
     monkeypatch.setattr(AuditJob, "allowed", frozenset({"worker_jobs.ok"}))
-    callbacks = {f"on_{kind}": Callback(MARKER) for kind in ("success", "failure", "stopped")}
+    callbacks = {f"on_{kind}": Callback(name) for kind in ("success", "failure", "stopped")}
     job = make(client, "worker_jobs.ok", **callbacks)
     with caplog.at_level(logging.WARNING, logger="ai_geo_audit.worker"):
         found = (job.success_callback, job.failure_callback, job.stopped_callback)
     assert found == (None, None, None)
     assert [r.getMessage() for r in caplog.records] == [REFUSED_CALLBACK] * 3
-    with pytest.raises(JobRefusedError, match=f"^{REFUSED_CALLBACK}$"):
+    with pytest.raises(JobRefusedError, match=f"^{REFUSED_CALLBACK}$") as refused:
         job.perform()
+    assert refused.value.args == (REFUSED_CALLBACK,)
+    assert_no_queue_names(str(refused.value))
+    assert_no_queue_names(caplog.text)
     assert "worker_marker" not in sys.modules
 
 
@@ -211,11 +231,14 @@ def test_a507_list_refuses_foreign_functions_data_and_callbacks(
     listed = queue.enqueue(worker_jobs.steps, "a507-3", 1, 0.0).id
     listed_cb = plant_callbacks(client, queue.enqueue(worker_jobs.ok))
     foreign_cb = plant_callbacks(client, queue.enqueue(MARKER))
+    address = queue.enqueue(PRIVATE_URL).id
+    address_cb = queue.enqueue(worker_jobs.ok, on_failure=Callback(PRIVATE_URL)).id
+    jobs = [foreign, pickled, listed, listed_cb, foreign_cb, address, address_cb]
     logs = tmp_path / "worker"
     process = harness(master_file, logs, **{MARKS: str(marks)})
     try:
         ready(client, process, logs)
-        found = settled(client, [foreign, pickled, listed, listed_cb, foreign_cb], 15)
+        found = settled(client, jobs, 15)
         alive = process.poll() is None
     finally:
         workertools.stop(process)
@@ -227,6 +250,12 @@ def test_a507_list_refuses_foreign_functions_data_and_callbacks(
     assert "DeserializationError" in reason(client, pickled)
     assert REFUSED_CALLBACK in reason(client, listed_cb)
     assert REFUSED_CALLBACK in reason(client, foreign_cb)
+    assert found[5:] == [JobStatus.FAILED, JobStatus.FAILED]
+    assert REFUSED_TASK in reason(client, address)
+    assert REFUSED_CALLBACK in reason(client, address_cb)
+    for refused in (foreign, listed_cb, foreign_cb, address, address_cb):
+        assert_no_queue_names(reason(client, refused))
+    assert_no_queue_names(workertools.output(logs))
     assert sorted(p.name for p in marks.iterdir()) == []
     assert alive
 
@@ -259,6 +288,8 @@ def test_a507_abandoned_job_callbacks_are_not_imported_on_maintenance(
     assert "AbandonedJobError" in reason(client, job.id)
     assert job.id in audit_queue(client).failed_job_registry.get_job_ids()
     assert REFUSED_CALLBACK in said
+    assert_no_queue_names(workertools.output(logs))
+    assert_no_queue_names(reason(client, job.id))
     assert sorted(p.name for p in marks.iterdir()) == []
     assert alive
     assert len(registered) == 1

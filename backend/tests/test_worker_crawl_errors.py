@@ -30,7 +30,7 @@ from ai_geo_audit.audits.models import (
     StepStatus,
 )
 from ai_geo_audit.audits.page_store import ELSEWHERE
-from ai_geo_audit.audits.steps import ClaimState, claim_step
+from ai_geo_audit.audits.steps import Claim, ClaimState, claim_step
 from ai_geo_audit.crawl import page_fetch, robots_read, sitemap_read
 from ai_geo_audit.crawl.page_fetch import DISALLOWED
 from ai_geo_audit.worker import crawl, stages, stop
@@ -50,6 +50,57 @@ def absent_maps(monkeypatch: pytest.MonkeyPatch) -> None:
         return httpx.AsyncClient(transport=httpx.MockTransport(absent))
 
     monkeypatch.setattr(sitemap_read, "guarded_client", client)
+
+
+@pytest.mark.parametrize("case", ["lost", "corrupt", "exhausted", "rejected"])
+async def test_sitemap_step_failure_never_starts_pages(
+    committed: AsyncEngine, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Без подтверждённого результата карты обход не выдаёт страницу и не пишет конец."""
+    monkeypatch.setattr(stop, "_requested", Event())
+    await insert_committed(*BASE, audit("maps"))
+    work = await claim_work(committed, job(1))
+    async with AsyncSession(committed) as session:
+        await session.execute(
+            update(Audit).where(Audit.id == work.audit).values(mode=AuditMode.URGENT)
+        )
+        await _save_rules(session, work.audit)
+        await session.commit()
+    targets: list[str] = []
+    save = AsyncMock(return_value=False)
+    fetch = AsyncMock(side_effect=AssertionError("запрос страницы до записи карты"))
+    monkeypatch.setattr(crawl, "fetch_page", fetch)
+
+    async def reserve(target: str, seconds: int, attempts: int) -> Claim | None:
+        targets.append(target)
+        if target == "sitemaps":
+            assert seconds == math.ceil(config.crawl.sitemap_seconds)
+            assert attempts == crawl.PAGE_ATTEMPTS
+            if case == "lost":
+                return None
+            if case == "corrupt":
+                return Claim(2, 1, ClaimState.DONE, {"paths": [None]}, "", False)
+            if case == "exhausted":
+                return Claim(2, attempts, ClaimState.EXHAUSTED, None, "", False)
+        return await stages.take(
+            work, StepKind.PAGE, target, limit_seconds=seconds, max_attempts=attempts
+        )
+
+    if case in ("corrupt", "exhausted"):
+        with pytest.raises(crawl.MissingPageError):
+            await crawl.run_crawl(work, reserve, save)
+    else:
+        assert await crawl.run_crawl(work, reserve, save) is None
+    assert targets == [crawl.ROBOTS_TARGET, "sitemaps"]
+    fetch.assert_not_called()
+    assert await crawl.saved_end(work) is None
+    if case == "rejected":
+        async with AsyncSession(committed) as session:
+            step = await claim_step(session, work.audit, StepKind.PAGE, "sitemaps")
+            assert step.state is ClaimState.RUNNING
+            save.assert_awaited_once_with(step.number, {"paths": []})
+    else:
+        save.assert_not_called()
 
 
 async def test_save_end_rejected_write_identifies_audit_and_rolls_back(

@@ -1,0 +1,82 @@
+"""Чтение карт под захватом задачи и восстановление путей до первой выдачи Frontier."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
+
+import httpx
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ai_geo_audit.audits.hold import hold
+from ai_geo_audit.audits.steps import Claim, ClaimState
+from ai_geo_audit.checks.stage import Work
+from ai_geo_audit.crawl.frontier import Frontier
+from ai_geo_audit.crawl.page_fetch import PageWaitStoppedError
+from ai_geo_audit.crawl.robots_read import RobotsRecord
+from ai_geo_audit.crawl.sitemap_read import files_for_limit, read_sitemaps
+from ai_geo_audit.worker import stop
+
+
+class MissingPageError(Exception):
+    """Сделанный шаг страницы должен иметь сохранённый итог."""
+
+
+class PageClaimLostError(Exception):
+    """Прежняя задача больше не может продолжать цепочку запросов."""
+
+
+async def require_page_claim(work: Work, _request: httpx.Request) -> None:
+    """Сверить захват перед каждым запросом карты или страницы, включая перенаправления."""
+    async with AsyncSession(work.engine) as session:
+        if not (await hold(session, work.audit, work.job)).holds:
+            raise PageClaimLostError
+
+
+async def load_sitemaps(
+    work: Work,
+    frontier: Frontier,
+    record: RobotsRecord,
+    claim: Claim,
+    *,
+    pause: float,
+    guard: Callable[[Work, int], AbstractAsyncContextManager[None]],
+    save: Callable[[int, dict[str, object]], Awaitable[bool]],
+) -> float | None:
+    """Вернуть время следующего запроса, 0 при восстановлении или None при остановке."""
+
+    async def check_request(request: httpx.Request) -> None:
+        await require_page_claim(work, request)
+        if stop.stop_requested():
+            raise PageWaitStoppedError
+
+    next_at = 0.0
+    if claim.state is ClaimState.DONE:
+        paths = (claim.result or {}).get("paths")
+        if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+            raise MissingPageError
+    elif claim.state is ClaimState.TAKEN:
+        try:
+            async with guard(work, claim.number):
+                maps = await read_sitemaps(
+                    frontier.start,
+                    record,
+                    frontier.own,
+                    pause=pause,
+                    files=files_for_limit(frontier.limit),
+                    halt=stop.stop_requested,
+                    before_request=check_request,
+                )
+                if maps.interrupted:
+                    raise PageWaitStoppedError
+        except (PageClaimLostError, PageWaitStoppedError):
+            return None
+        next_at = asyncio.get_running_loop().time() + pause
+        paths = [page.path for page in maps.pages]
+        if not await save(claim.number, {"paths": paths}):
+            return None
+    else:
+        raise MissingPageError
+    frontier.add_sitemap(frontier.origin + path for path in paths)
+    return next_at

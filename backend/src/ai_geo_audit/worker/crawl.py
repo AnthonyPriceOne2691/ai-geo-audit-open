@@ -45,10 +45,15 @@ from ai_geo_audit.crawl.page_fetch import (
     page_client,
 )
 from ai_geo_audit.crawl.robots_read import RobotsRecord, read_robots
-from ai_geo_audit.crawl.sitemap_read import files_for_limit, read_sitemaps
 from ai_geo_audit.facts.decode import decode
 from ai_geo_audit.facts.parse_pass import COPY_MAX
 from ai_geo_audit.worker import stop
+from ai_geo_audit.worker.crawl_sitemaps import (
+    MissingPageError,
+    PageClaimLostError,
+    load_sitemaps,
+    require_page_claim,
+)
 from ai_geo_audit.worker.timing import ANSWER_MARGIN_SECONDS
 
 Reserve = Callable[[str, int, int], Awaitable[Claim | None]]
@@ -63,25 +68,6 @@ POLL_SECONDS: Final = 0.25
 
 class RobotsUnavailableError(Exception):
     """Правила сайта неизвестны, начинать обход нельзя."""
-
-
-class MissingPageError(Exception):
-    """Сделанный шаг страницы должен иметь сохранённый итог."""
-
-
-class PageClaimLostError(Exception):
-    """Прежняя задача больше не может продолжать цепочку запросов страницы."""
-
-
-async def _require_page_claim(work: Work, _request: httpx.Request) -> None:
-    """Сверить захват перед отправкой каждого запроса, включая цели перенаправлений.
-
-    Полученный ответ принадлежит попытке. Следующий запрос требует действующего
-    захвата, поскольку другая задача могла уже обновить правила сайта.
-    """
-    async with AsyncSession(work.engine) as session:
-        if not (await hold(session, work.audit, work.job)).holds:
-            raise PageClaimLostError
 
 
 @dataclass(slots=True)
@@ -140,45 +126,24 @@ class _Walk:
         return False
 
     async def sitemaps(self, record: RobotsRecord, save: Save) -> bool:
-        """Одна попытка чтения карт. При продолжении пути снова проходят через Frontier."""
-        frontier = self.frontier
+        """Перед первой выдачей добавить карту и учесть паузу после её чтения."""
         seconds = math.ceil(config.crawl.sitemap_seconds)
         claim = await _reserve(self.reserve, "sitemaps", seconds, PAGE_ATTEMPTS)
         if claim is None:
             return False
-        if claim.state is ClaimState.DONE:
-            paths = (claim.result or {}).get("paths")
-            if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
-                raise MissingPageError
-        elif claim.state is ClaimState.TAKEN:
-            try:
-                async with _request_guard(self.work, claim.number):
-                    maps = await read_sitemaps(
-                        frontier.start,
-                        record,
-                        frontier.own,
-                        pause=self.pause,
-                        files=files_for_limit(frontier.limit),
-                        halt=stop.stop_requested,
-                        before_request=self.check_map_request,
-                    )
-                    if maps.interrupted:
-                        raise PageWaitStoppedError
-            except (PageClaimLostError, PageWaitStoppedError):
-                return False
-            self.next_at = asyncio.get_running_loop().time() + self.pause
-            paths = [page.path for page in maps.pages]
-            if not await save(claim.number, {"paths": paths}):
-                return False
-        else:
-            raise MissingPageError
-        frontier.add_sitemap(frontier.origin + path for path in paths)
+        next_at = await load_sitemaps(
+            self.work,
+            self.frontier,
+            record,
+            claim,
+            pause=self.pause,
+            guard=_request_guard,
+            save=save,
+        )
+        if next_at is None:
+            return False
+        self.next_at = next_at
         return True
-
-    async def check_map_request(self, request: httpx.Request) -> None:
-        await _require_page_claim(self.work, request)
-        if stop.stop_requested():
-            raise PageWaitStoppedError
 
     async def request(self, item: Item, claim: Claim) -> PageFetch:
         """Цели перенаправлений ограничены тем же доменом и правилами сайта."""
@@ -328,7 +293,7 @@ async def run_crawl(work: Work, reserve: Reserve, save: Save) -> str | None:
     if saved is None:
         return None
     async with page_client() as client:
-        client.event_hooks["request"].append(partial(_require_page_claim, work))
+        client.event_hooks["request"].append(partial(require_page_claim, work))
         walk = _Walk(work, frontier, reserve, client, pause, saved)
         if len(saved) < audit.page_limit:
             walk.next_at = asyncio.get_running_loop().time() + pause

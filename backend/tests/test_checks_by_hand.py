@@ -513,13 +513,13 @@ CONTENT_CASES = {
         MODEL_ERROR,
         TEXT_ADVICE,
     ),
-    # Ч5.5, п. 5, A1475. До решения владельца фиксируем текущее «ОК» правила
-    # при отсутствии same_text. Ч5.5а, A1470 — итог движка model_part.
+    # Ч5.5, п. 5, A1475. Без счётчика same_text правило и страница дают empty.
+    # Ч5.5а, A1470. Итог комбинированной проверки остаётся model_part.
     "text-missing-owner-decision": ContentExample(
         "18",
         {"outcome": "read"},
-        RAW_OK,
-        MODEL_PART,
+        EMPTY,
+        EMPTY,
         MODEL_PART,
         None,
     ),

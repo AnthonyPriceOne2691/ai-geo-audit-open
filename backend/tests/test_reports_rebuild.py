@@ -20,12 +20,12 @@ import dbtools
 import params_sample
 import pytest
 from filetools import (
+    DAY,
     Work,
     at_file_stage,
     file_steps,
     files,
     finished,
-    name_of,
     outbox,
     use_service,
     use_stoplist,
@@ -96,6 +96,11 @@ def own[Found](act: Callable[[AsyncEngine], Awaitable[Found]]) -> Found:
     return asyncio.run(acted())
 
 
+def name_of(number: int, version: int) -> str:
+    """Ожидаемое имя пересобранной книги с номером аудита и версией файла."""
+    return f"{CANON}_{DAY}_a{number}_v{version}.xlsx"
+
+
 def versions() -> list[tuple[int, str, str | None]]:
     """Версии файла: номер, состояние, причина."""
     return [(row["version"], row["state"], row["reason"]) for row in asyncio.run(files())]
@@ -127,8 +132,8 @@ def test_a1023_after_the_cause_is_gone_the_command_releases_version_2(
     assert versions() == [(1, "withheld", NOT_SET), (2, "ready", None)]
     last = asyncio.run(files())[-1]
     assert (code, err) == (0, "")
-    assert out == f"версия 2: готов — {name_of(2)}, {last['size']} байт\n"
-    assert (last["name"], in_book(last["body"])) == (name_of(2), 2)
+    assert out == f"версия 2: готов — {name_of(number, 2)}, {last['size']} байт\n"
+    assert (last["name"], in_book(last["body"])) == (name_of(number, 2), 2)
     assert outbox() == [alert(number, f"{NOT_SET}: путь не задан")]
 
 
@@ -138,7 +143,7 @@ def test_a1023_an_audit_finished_without_versions_gets_version_1(cli: Call) -> N
     number = own(finished)
     code, out, _ = cli("rebuild", str(number))
     assert (code, versions()) == (0, [(1, "ready", None)])
-    assert out.startswith(f"версия 1: готов — {name_of(1)}, ")
+    assert out.startswith(f"версия 1: готов — {name_of(number, 1)}, ")
     assert asyncio.run(file_steps()) == []
 
 
@@ -150,7 +155,7 @@ async def test_latest_withheld_hides_previous_ready(
     имеет состояние `withheld` и не возвращает тело книги."""
     number = await finished(committed)
     ready = await rebuild.rebuild(committed, number)
-    assert (ready.version, ready.name, ready.reason) == (1, name_of(1), None)
+    assert (ready.version, ready.name, ready.reason) == (1, name_of(number, 1), None)
     [original] = await files()
     body = original["body"]
     assert isinstance(body, bytes) and body
@@ -160,7 +165,7 @@ async def test_latest_withheld_hides_previous_ready(
         **key,
         "version": 1,
         "state": "ready",
-        "name": name_of(1),
+        "name": name_of(number, 1),
         "body": body,
         "size": len(body),
         "sha256": hashlib.sha256(body).hexdigest(),
@@ -171,18 +176,18 @@ async def test_latest_withheld_hides_previous_ready(
         assert (summary["Номер аудита"], summary["Версия файла"]) == (number, 1)
     async with AsyncSession(committed) as session:
         first = await file_state(session, number)
-        assert await read_xls(session, number) == (name_of(1), body)
-    assert first == FileState(State.READY, None, 1, name_of(1))
+        assert await read_xls(session, number) == (name_of(number, 1), body)
+    assert first == FileState(State.READY, None, 1, name_of(number, 1))
 
     with monkeypatch.context() as settings:
         use_stoplist(settings, "")
         withheld = await rebuild.rebuild(committed, number)
-    assert (withheld.version, withheld.name, withheld.reason) == (2, name_of(2), NOT_SET)
+    assert (withheld.version, withheld.name, withheld.reason) == (2, name_of(number, 2), NOT_SET)
     assert withheld.body is None
     async with AsyncSession(committed) as session:
         current = await file_state(session, number)
         assert await read_xls(session, number) is None
-    assert current == FileState(State.WITHHELD, NOT_SET, 2, name_of(2))
+    assert current == FileState(State.WITHHELD, NOT_SET, 2, name_of(number, 2))
 
     previous, latest = await files()
     assert previous == original
@@ -190,7 +195,7 @@ async def test_latest_withheld_hides_previous_ready(
         **key,
         "version": 2,
         "state": "withheld",
-        "name": name_of(2),
+        "name": name_of(number, 2),
         "body": None,
         "size": None,
         "sha256": None,
@@ -206,7 +211,7 @@ def test_without_closed_check_steps_the_day_of_the_name_is_the_day_of_the_build(
     assert cli("rebuild", str(number))[0] == 0
     [row] = asyncio.run(files())
     days = {before, datetime.now(UTC).date()}
-    assert row["name"] in {f"{CANON}_{day}_v1.xlsx" for day in days}
+    assert row["name"] in {f"{CANON}_{day}_a{number}_v1.xlsx" for day in days}
 
 
 def test_a1023_a_withheld_version_is_code_1_without_an_alert(cli: Call) -> None:
@@ -268,7 +273,7 @@ async def test_a1023_two_commands_at_once_give_two_versions_in_a_row(
         (3, "ready"),
     ]
     assert [in_book(row["body"]) for row in rows] == [1, 2, 3]
-    assert [row["name"] for row in rows] == [name_of(version) for version in (1, 2, 3)]
+    assert [row["name"] for row in rows] == [name_of(number, version) for version in (1, 2, 3)]
 
 
 async def test_an_audit_taken_back_before_the_write_is_refused(
@@ -348,7 +353,7 @@ def test_the_command_runs_as_a_module(
     )
     done = run(["-m", "ai_geo_audit.reports", "rebuild", str(number)], env)
     assert (done.returncode, versions()) == (0, [(1, "ready", None)]), done.stderr[-1500:]
-    assert done.stdout.startswith(f"версия 1: готов — {name_of(1)}, ")
+    assert done.stdout.startswith(f"версия 1: готов — {name_of(number, 1)}, ")
     closed = make_url(dbtools.own_url()).set(port=1)
     gone = env | {"DATABASE_URL": closed.render_as_string(hide_password=False)}
     failed = run(["-m", "ai_geo_audit.reports", "rebuild", str(number)], gone)

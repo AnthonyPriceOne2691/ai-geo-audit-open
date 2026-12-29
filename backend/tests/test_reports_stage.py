@@ -29,11 +29,11 @@ import reports_sample as sample
 import test_api_audits_card
 import test_audits_actions
 from filetools import (
+    DAY,
     Work,
     at_file_stage,
     file_steps,
     files,
-    name_of,
     outbox,
     use_service,
     use_stoplist,
@@ -45,6 +45,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from test_audits_claim import job
 from test_audits_create import SHOWN, execute
+from test_audits_domain import CANON
 from test_audits_models import seed
 from test_checks_record import JOB_A, PAUSE, fetch
 from test_checks_stage import job_deadline
@@ -103,6 +104,11 @@ def folder(redis_url: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> I
     assert list((tmp_path / "tmp").iterdir()) == []
 
 
+def name_of(number: int, version: int) -> str:
+    """Ожидаемое имя книги с днём последней проверки по UTC и номером аудита."""
+    return f"{CANON}_{DAY}_a{number}_v{version}.xlsx"
+
+
 def alert(number: int, reason: str) -> list[str]:
     """Тревога о невыпущенном файле — строками, без времени."""
     return [
@@ -153,7 +159,7 @@ async def test_a1017_the_stage_releases_version_1(
 ) -> None:
     """A1017: «кончен»; версия 1 `ready` — единственная: тело — собранное побайтно, размер и sha256
     сходятся, книгу открывает `openpyxl`, проверка собранного — «годен»; имя — домен, день
-    последней проверки, версия; шаг — «сделан»; тревоги нет."""
+    последней проверки, номер аудита, версия; шаг — «сделан»; тревоги нет."""
     number = await at_file_stage(committed)
     built = spied(monkeypatch, assemble, "build")
     assert await staged(committed, number) is Ending.DONE
@@ -166,7 +172,7 @@ async def test_a1017_the_stage_releases_version_1(
         "language": "ru",
         "version": 1,
         "state": "ready",
-        "name": name_of(1),
+        "name": name_of(number, 1),
         "size": len(body),
         "sha256": hashlib.sha256(body).hexdigest(),
         "reason": None,
@@ -274,7 +280,7 @@ async def _only_file(engine: AsyncEngine, number: int) -> dict[str, Any]:
     """Единственная версия и результат единственной попытки FILE из независимого чтения."""
     [saved] = await files()
     assert (saved["audit_id"], saved["kind"], saved["language"]) == (number, "xls", "ru")
-    assert (saved["version"], saved["name"]) == (1, name_of(1))
+    assert (saved["version"], saved["name"]) == (1, name_of(number, 1))
     async with AsyncSession(engine) as session:
         query = select(AuditStep).where(AuditStep.kind == StepKind.FILE)
         step = (await session.scalars(query)).one()
@@ -326,7 +332,8 @@ async def test_concurrent_file_saves_keep_one_xls_and_consistent_card(
         audit = await session.get_one(Audit, number)
         version = await session.get_one(CheckSetVersion, audit.check_set_version_id)
         check_set = await session.get_one(CheckSet, version.set_id)
-        assert await file_state(session, number) == FileState(State.READY, None, 1, name_of(1))
+        expected = FileState(State.READY, None, 1, name_of(number, 1))
+        assert await file_state(session, number) == expected
         assert card["id"] == audit.id == saved["audit_id"] == number
         assert card["status"] == audit.status.value == "done"
         assert (card["progress"], card["reason"], card["ready_at"]) == (100, None, None)
@@ -370,7 +377,8 @@ async def test_concurrent_withheld_file_alerts_once(
     errors = [record.getMessage() for record in caplog.records if record.levelno == logging.ERROR]
     assert errors == [f"файл отчёта не выпущен: аудит № {number}, версия 1 — {FOUND}"]
     async with AsyncSession(committed) as session:
-        assert await file_state(session, number) == FileState(State.WITHHELD, FOUND, 1, name_of(1))
+        expected = FileState(State.WITHHELD, FOUND, 1, name_of(number, 1))
+        assert await file_state(session, number) == expected
 
 
 async def test_file_commit_without_acknowledgement_is_not_retried(
@@ -427,7 +435,8 @@ async def test_a1017_the_executor_runs_the_ready_stage_to_the_end(
     work = stages.Work(committed, number, JOB_A)
     assert await stages.execute(work, time.monotonic()) is Outcome.DONE
     async with AsyncSession(committed) as session:
-        assert await file_state(session, number) == FileState(State.READY, None, 1, name_of(1))
+        expected = FileState(State.READY, None, 1, name_of(number, 1))
+        assert await file_state(session, number) == expected
 
 
 async def test_the_ready_stage_asks_the_process_flag(committed: AsyncEngine) -> None:
@@ -552,7 +561,7 @@ async def _assert_retried_xls(engine: AsyncEngine, number: int, http: httpx.Asyn
     assert isinstance(body, bytes) and body
     assert (saved["audit_id"], saved["kind"], saved["language"]) == (number, "xls", "ru")
     assert (saved["state"], saved["version"], saved["reason"]) == ("ready", 1, None)
-    assert saved["name"] == name_of(1)
+    assert saved["name"] == name_of(number, 1)
     assert (saved["size"], saved["sha256"]) == (len(body), hashlib.sha256(body).hexdigest())
     [step] = await fetch(
         "SELECT audit_id, target, status, result::text AS payload, finished_at"
@@ -566,7 +575,8 @@ async def _assert_retried_xls(engine: AsyncEngine, number: int, http: httpx.Asyn
     assert response.status_code == 200
     card = response.json()
     async with AsyncSession(engine) as session:
-        assert await file_state(session, number) == FileState(State.READY, None, 1, name_of(1))
+        expected = FileState(State.READY, None, 1, name_of(number, 1))
+        assert await file_state(session, number) == expected
         audit = await session.get_one(Audit, number)
         version = await session.get_one(CheckSetVersion, audit.check_set_version_id)
         check_set = await session.get_one(CheckSet, version.set_id)
@@ -801,12 +811,13 @@ async def test_a1020_a_stoplist_entry_withholds_the_file_and_alerts_once(
     work = stages.Work(committed, number, JOB_A)
     assert await stages.execute(work, time.monotonic()) is Outcome.DONE
     [found] = await files()
-    assert (found["state"], found["reason"], found["name"]) == ("withheld", FOUND, name_of(1))
+    expected = ("withheld", FOUND, name_of(number, 1))
+    assert (found["state"], found["reason"], found["name"]) == expected
     assert (found["body"], found["size"], found["sha256"]) == (None, None, None)
     assert (await file_steps(), outbox()) == ([STEP], [alert(number, FOUND)])
     async with AsyncSession(committed) as session:
         found_state = await file_state(session, number)
-    assert found_state == FileState(State.WITHHELD, FOUND, 1, name_of(1))
+    assert found_state == FileState(State.WITHHELD, FOUND, 1, name_of(number, 1))
     assert "zzканарейк" not in caplog.text
     errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
     assert errors == [f"файл отчёта не выпущен: аудит № {number}, версия 1 — {FOUND}"]

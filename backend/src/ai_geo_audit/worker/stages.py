@@ -46,7 +46,7 @@ from ai_geo_audit.facts.supplier import audit_facts
 from ai_geo_audit.reports.stage import run_file
 from ai_geo_audit.reports.state import FILE_STAGE
 from ai_geo_audit.worker import crawl, stop
-from ai_geo_audit.worker.timing import ANSWER_MARGIN_SECONDS as ANSWER_MARGIN_SECONDS
+from ai_geo_audit.worker.timing import ANSWER_MARGIN_SECONDS
 
 log = logging.getLogger("ai_geo_audit.worker")
 

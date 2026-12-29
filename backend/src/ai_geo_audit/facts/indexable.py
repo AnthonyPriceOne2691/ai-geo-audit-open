@@ -1,7 +1,8 @@
-"""Индексируемая страница (Ч5.2б): исход записи «прочитана», нет `noindex` в директивах, canonical
-пуст или первый ведёт на свой путь. Иначе — причины по порядку: «не прочитана: <исход>»,
-«noindex», «canonical на другую страницу: <путь>», «canonical не на страницу сайта». Прочитанная
-страница без фактов — без причин: данных о директивах и canonical нет.
+"""Индексируемая страница (Ч5.2б): исход записи «прочитана», нет `noindex` в директивах,
+первый canonical в голове отсутствует или ведёт на свой путь. Заголовок HTTP `Link` учитывается
+как canonical в голове. Ссылки вне головы сохраняются в фактах и не влияют на индексируемость.
+Причины по порядку: «не прочитана: <исход>», «noindex», «canonical на другую страницу: <путь>»,
+«canonical не на страницу сайта». Прочитанная страница без фактов — без причин.
 """
 
 from __future__ import annotations
@@ -32,8 +33,9 @@ def reasons(path: str, outcome: Outcome, facts: Mapping[str, Any] | None) -> lis
         return []
     found = [NOINDEX] if facts.get("robots", {}).get("noindex") else []
     canonicals = facts.get("canonicals", [])
-    if canonicals:
-        target = canonicals[0].get("path")
+    canonical = next((entry for entry in canonicals if entry.get("in_head")), None)
+    if canonical is not None:
+        target = canonical.get("path")
         if target is None:
             found.append(FOREIGN)
         elif target != path:

@@ -88,6 +88,25 @@ def test_a1133_canonicals(page: str, expected: list[tuple[str | None, bool]]) ->
     assert found == expected
 
 
+def test_a1133_body_canonical_is_kept_without_excluding_page() -> None:
+    """№2725. Адрес вне головы остаётся в фактах и не исключает страницу из проверок."""
+    page = facts('<body><link rel="canonical" href="/other"></body>')
+    assert reasons("/p", Outcome.READ, page) == []
+    assert [(c["path"], c["in_head"]) for c in page["canonicals"]] == [("/other", False)]
+
+
+def test_a1133_link_header_after_body_canonical() -> None:
+    """№2725. После ссылки из тела учитывается canonical из HTTP Link."""
+    body = '<body><link rel="canonical" href="/body"></body>'
+    headers = [*UTF8, ("Link", '<https://site.example/header>; rel="canonical"')]
+    page = facts(body, headers)
+    assert [(c["path"], c["in_head"]) for c in page["canonicals"]] == [
+        ("/body", False),
+        ("/header", True),
+    ]
+    assert reasons("/p", Outcome.READ, page) == ["canonical на другую страницу: /header"]
+
+
 def test_canonical_ampersand_stays_text() -> None:
     """`&section` в `href` canonical — текст, как у ссылок Ч4.3в, а не знак «§»."""
     page = '<link rel="canonical" href="/p?a=1&section=2">'

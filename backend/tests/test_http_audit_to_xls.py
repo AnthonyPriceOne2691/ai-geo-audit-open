@@ -438,7 +438,7 @@ async def test_broken_sitemap_keeps_link_crawl_and_matches_saved_book(
     result = response.json()["results"]["sitemap"]
     assert result == {
         "count": 4,
-        "reason": "Файл карты повреждён или имеет неверный формат",
+        "reason": "Карта повреждена",
         "missing": [{"path": "/gone", "status": 410}, {"path": "/lost", "status": 404}],
     }
     body = await _download(site, number)

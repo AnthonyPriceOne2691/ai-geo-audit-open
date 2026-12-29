@@ -35,7 +35,10 @@ from test_audits_models import seed
 from test_sets_create import ids_of, raw_set
 from test_sets_models import NAME, connect
 
+from ai_geo_audit.audits.closing import finish_step
+from ai_geo_audit.audits.models import StepKind
 from ai_geo_audit.audits.sitemap_summary import MissingPage, SitemapSummary
+from ai_geo_audit.audits.steps import claim_step
 from ai_geo_audit.checks.basis import describe
 from ai_geo_audit.checks.summary import summary
 from ai_geo_audit.checks.verdict import WORDS as CHECK_WORDS
@@ -503,6 +506,37 @@ async def test_a1710_entries_in_site_details_from_the_base_leave_the_file_releas
         data = hide(await report_data(session, number), stoplist)
         body = await asyncio.to_thread(build, data)
     assert (data.hidden.cells, inspect(body, stoplist)) == (6, Verdict(ok=True))
+
+
+@pytest.mark.parametrize(
+    ("extra", "reason"),
+    [
+        ({"reading": "size"}, "Карта слишком большая"),
+        ({"reading": "broken"}, "Карта повреждена"),
+        ({}, "Сведения о полноте карты не сохранены"),
+    ],
+)
+async def test_saved_sitemap_reason_in_built_book(
+    committed: AsyncEngine,
+    audit_params: params_sample.Sample,
+    extra: dict[str, str],
+    reason: str,
+) -> None:
+    """№2859. Книга показывает причину из сохранённого шага и читает прежние записи."""
+    number = await audit_r(committed)
+    async with AsyncSession(committed) as session:
+        async with session.begin():
+            claim = await claim_step(session, number, StepKind.PAGE, "sitemaps")
+            saved = {"paths": ["/kept", "/kept", "/other"]} | extra
+            assert (await finish_step(session, claim.number, saved)).written
+        data = await report_data(session, number)
+        assert data.sitemap == SitemapSummary(2, reason, ())
+        body = await asyncio.to_thread(build, data)
+    assert numbers.verify(body, data) == Verdict(ok=True)
+    with io.BytesIO(body) as stream, contextlib.closing(load_workbook(stream)) as book:
+        rows = list(book["Сводка"].iter_rows(max_col=2, values_only=True))
+        assert [value for label, value in rows if label == "Адресов из карты сайта"] == [2]
+        assert [value for label, value in rows if label == "Чтение карты"] == [reason]
 
 
 async def test_sitemap_paths_are_hidden_and_checked_in_the_book(

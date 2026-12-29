@@ -111,7 +111,7 @@ async def test_the_card_says_the_same_numbers_as_the_list(
         ("файлов больше 3", "files", "Достигнут предел числа файлов карты"),
         ("адресов больше 5", "urls", "Достигнут предел числа адресов карты"),
         ("дольше 1 с", "time", "Вышло время чтения карты"),
-        ("превышен размер", "size", "Карта превышает допустимый размер"),
+        ("превышен размер", "size", "Карта слишком большая"),
     ],
 )
 async def test_card_keeps_sitemap_limit_and_legacy_paths(
@@ -131,6 +131,33 @@ async def test_card_keeps_sitemap_limit_and_legacy_paths(
     assert current is not None and current.sitemap == SitemapSummary(2, reason, ())
     assert legacy is not None
     assert legacy.sitemap == SitemapSummary(2, "Сведения о полноте карты не сохранены", ())
+
+
+@pytest.mark.parametrize(
+    ("signs", "code", "reason"),
+    [
+        ((), "size", "Карта слишком большая"),
+        (("сжатый файл (gzip) оборван",), "broken", "Карта повреждена"),
+    ],
+)
+async def test_card_distinguishes_sitemap_size_and_damage(
+    committed: AsyncEngine, signs: tuple[str, ...], code: str, reason: str
+) -> None:
+    """№2859. Два неполных файла дают разные объяснения в карточке."""
+    await insert_committed(*BASE, row(1, "done", t(9)))
+    file = FileRecord(
+        "https://site.example/map.gz", Source.ROBOTS, Outcome.READ, signs=signs, truncated=True
+    )
+    reading = reading_status(SitemapRecord(files=(file,)))
+    assert reading == code
+    async with AsyncSession(committed) as session:
+        async with session.begin():
+            claim = await claim_step(session, 1, StepKind.PAGE, "sitemaps")
+            result = {"paths": ["/kept"], "reading": reading}
+            assert (await finish_step(session, claim.number, result)).written
+        card = await read_card(session, 1)
+    assert card is not None
+    assert card.sitemap == SitemapSummary(1, reason, ())
 
 
 @pytest.mark.parametrize(

@@ -249,7 +249,9 @@ async def test_redirected_index_self_reference_preserves_last_file_and_resume(
         checked.append(str(request.url))
 
     context = ReadingContext(
-        history=tuple(history), checkpoint=save, before_request=before_request
+        history=tuple(history),
+        checkpoint=save,
+        before_request=before_request,
     )
     resumed = await read_sitemaps(START, rules, own, pause=0.0, files=2, context=context)
     assert checked == [child]

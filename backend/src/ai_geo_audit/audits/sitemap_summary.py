@@ -66,7 +66,9 @@ async def sitemap_summary(
     raw: object = result.get("paths")
     if not isinstance(raw, list):
         return None
-    paths: dict[str, None] = dict.fromkeys(p for p in raw if isinstance(p, str) and p.startswith("/"))
+    paths: dict[str, None] = dict.fromkeys(
+        p for p in raw if isinstance(p, str) and p.startswith("/")
+    )
     code: object = result.get("reading")
     reason: str | None = _REASONS.get(code, _UNKNOWN) if isinstance(code, str) else _UNKNOWN
     statuses: dict[str, int] = {}

@@ -340,6 +340,73 @@ async def test_redirected_index_self_reference_preserves_last_file_and_resume(
     assert history[1]["queue"] == "[]"
 
 
+async def test_redirected_queued_index_keeps_child_and_resumes(site: RobotsSite) -> None:
+    """№2934. Объявленный в robots конечный индекс не занимает место дочерней карты."""
+    first, final, child = at("/a.xml"), at("/b.xml"), at("/c.xml")
+    rules = lines(first, final)
+    routes: Routes = {
+        "a.xml": moved(final),
+        "b.xml": index(child),
+        "c.xml": urlset(at("/first"), at("/second")),
+    }
+    serve(site, routes)
+    uninterrupted = await read(rules, files=2)
+    assert requested(site) == [first, final, child]
+    assert uninterrupted.lines == (first, final)
+    parent, nested = uninterrupted.files
+    assert (parent.url, parent.final_url, parent.source) == (first, final, Source.ROBOTS)
+    assert (nested.url, nested.source) == (child, Source.INDEX)
+    assert parent.outcome is nested.outcome is Outcome.READ
+    assert [page.path for page in uninterrupted.pages] == ["/first", "/second"]
+    assert uninterrupted.complete and not uninterrupted.interrupted
+    assert (uninterrupted.end, uninterrupted.dropped) == ("", {})
+
+    site.requests.clear()
+    serve(site, routes)
+    history: list[dict[str, object]] = []
+
+    async def save(number: int, result: dict[str, object]) -> None:
+        assert number == len(history) + 1
+        history.append(json.loads(json.dumps(result)))
+
+    stopped = await read(rules, files=2, halt=lambda: bool(history), checkpoint=save)
+    assert stopped.interrupted and not stopped.complete
+    assert requested(site) == [first, final]
+    assert stopped.files == (parent,)
+    assert stopped.pages == ()
+    [saved] = history
+    assert (saved["requests"], saved["files_left"], saved["over"]) == (1, 1, False)
+    assert saved["queue"] == json.dumps([[child, Source.INDEX]])
+    assert saved["seen"] == json.dumps(sorted([first, child]))
+    resumed = await read(rules, files=2, history=tuple(history), checkpoint=save)
+    assert requested(site) == [first, final, child]
+    assert resumed == uninterrupted
+    assert len(history) == 2
+    last = history[1]
+    assert (last["requests"], last["files_left"], last["over"]) == (2, 0, False)
+    assert last["queue"] == "[]"
+    assert last["seen"] == saved["seen"]
+
+
+async def test_redirected_queued_index_still_limits_distinct_children(site: RobotsSite) -> None:
+    """№2934. Освобождается ровно одно место, повтор конечного адреса его не занимает."""
+    first, final, child = at("/a.xml"), at("/b.xml"), at("/c.xml")
+    serve(
+        site,
+        {
+            "a.xml": moved(final),
+            "b.xml": index(final, child, at("/d.xml")),
+            "c.xml": urlset(at("/kept")),
+            "d.xml": urlset(at("/extra")),
+        },
+    )
+    record = await read(lines(first, final), files=2)
+    assert requested(site) == [first, final, child]
+    assert [page.path for page in record.pages] == ["/kept"]
+    assert record.end == "не дочитан: файлов больше 2"
+    assert not record.complete and not record.interrupted
+
+
 MAP_LIMIT = 65_536
 MAP_XML = urlset().ljust(MAP_LIMIT, b" ")
 MAP_PACKED = gzip.compress(MAP_XML, mtime=0)

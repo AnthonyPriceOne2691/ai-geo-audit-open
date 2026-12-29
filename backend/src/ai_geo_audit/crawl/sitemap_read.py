@@ -196,10 +196,29 @@ class _Reading(ReadingState):
             self.queue.append((url, source))
             self.enqueued += 1
 
+    def _exclude_read(self, addresses: set[str]) -> None:
+        """Освободить места конечных адресов, сохранив порядок остальных файлов и записей."""
+        if not addresses or not self.queue:
+            return
+        for _ in range(len(self.queue)):
+            item = self.queue.popleft()
+            if isinstance(item, tuple) and item[0] in addresses:
+                self.seen.remove(item[0])
+            else:
+                self.queue.append(item)
+        self.enqueued = len(self.seen)
+
     async def _drain(self) -> None:
         """Очередь по порядку, пока чтение не кончено; срезанный индекс — на месте отрезанного
         файла проверки перед запросом (К8): конец «файлов больше», как прежде, если раньше не
         попросили кончить и срок не вышел."""
+        self._redirects = {
+            final
+            for file in self.files
+            if file.outcome is Outcome.READ and file.final_url
+            if (final := clean_url(file.final_url)) is not None and final != file.url
+        }
+        self._exclude_read(self._redirects)
         while self.queue and not self.end:
             item = self.queue.popleft()
             if isinstance(item, FileRecord):
@@ -287,6 +306,10 @@ class _Reading(ReadingState):
         self.files.append(file)
         if file.outcome is Outcome.READ:
             self.found = True
+            final = clean_url(file.final_url) if file.final_url else None
+            if final is not None and final != url:
+                self._redirects.add(final)
+                self._exclude_read({final})
             # Дочерние карты сверяем с хостом ответа после всех перенаправлений.
             self._take(str(response.url), parsed)
 
@@ -304,12 +327,7 @@ class _Reading(ReadingState):
         или на хосте индекса, ещё не виденный; адрес за границей после кодирования — отсев `LONG`;
         иной — отсев «карта чужого сайта», без запроса."""
         host = _host(index)
-        # Конечные адреса индексов уже прочитаны, но не занимают отдельных мест в seen.
-        read_indexes = {
-            clean_url(file.final_url)
-            for file in self.files
-            if file.kind is Kind.INDEX and file.outcome is Outcome.READ and file.final_url
-        }
+        # Конечные адреса перенаправлений не занимают отдельных мест в seen.
         families = Families(len(entries))
         for at, entry in enumerate(entries):
             url = clean_url(entry.url)
@@ -317,7 +335,7 @@ class _Reading(ReadingState):
                 self.dropped[LONG] += 1
             elif url is None or not self._ours(url, host):
                 self.dropped[FOREIGN_MAP] += 1
-            elif url not in self.seen and url not in read_indexes:
+            elif url not in self.seen and url not in self._redirects:
                 families.add(at, url)
         self._take_index(entries, families)
 

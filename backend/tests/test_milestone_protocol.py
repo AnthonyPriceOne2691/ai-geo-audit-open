@@ -141,9 +141,7 @@ def _card(card: dict[str, Any], statuses: dict[str, str]) -> Numbers:
     }
 
 
-def _book(
-    body: bytes, statuses: dict[str, str], pages: list[tuple[str, str, str]]
-) -> Numbers:
+def _book(body: bytes, statuses: dict[str, str], pages: list[tuple[str, str, str]]) -> Numbers:
     """Открываем скачанную книгу и отделяем обе шапки от фактических строк."""
     with closing(load_workbook(BytesIO(body))) as book:
         assert book.sheetnames == ["Сводка", "Проверки", "Страницы"]

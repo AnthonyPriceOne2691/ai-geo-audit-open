@@ -529,11 +529,49 @@ async def test_sitemap_paths_are_hidden_and_checked_in_the_book(
             (404, "[скрыто]"),
             (410, "/gone"),
         ]
-        sheet.cell(len(rows) - 4, 2).value = 4
+        assert len(rows) - 4 == 28
+        assert sheet["B28"].value == 3
+        sheet["B28"].value = 4
         changed = io.BytesIO()
         book.save(changed)
     verdict = numbers.verify(changed.getvalue(), data)
-    assert not verdict.ok and verdict.reason == numbers.DATA + f" — Сводка!B{len(rows) - 4}"
+    assert not verdict.ok
+    assert verdict.reason == numbers.DATA + " — лист книги «Сводка», ячейка B28"
+
+
+async def test_sitemap_shows_cyrillic_and_hides_readable_paths(
+    committed: AsyncEngine, audit_params: params_sample.Sample
+) -> None:
+    """Пути карты сохраняют служебные байты, а стоп-лист скрывает читаемое слово."""
+    number = await audit_r(committed)
+    encoded = "/%D0%BA%D0%BE%D1%82%20%D0%B0%2F%FF?x=%D0%B4"
+    forbidden = "/%D0%BA%D0%BE%D1%82%D0%B8%D0%BA"
+    expected = "/кот%20а%2F%FF?x=д"
+    missing = (MissingPage(encoded, 404), MissingPage(forbidden, 410))
+    original = SitemapSummary(2, None, missing)
+    readable = source._shown_sitemap(original)
+    visible = (MissingPage(expected, 404), MissingPage("/котик", 410))
+    assert readable == SitemapSummary(2, None, visible)
+    assert original.missing == (MissingPage(encoded, 404), MissingPage(forbidden, 410))
+    stoplist = parse("котик\n")
+    async with AsyncSession(committed) as session:
+        report = await report_data(session, number)
+        data = hide(replace(report, sitemap=readable), stoplist)
+        body = await asyncio.to_thread(build, data)
+    assert data.hidden.cells == 1
+    assert inspect(body, stoplist) == Verdict(ok=True)
+    assert numbers.verify(body, data) == Verdict(ok=True)
+    with io.BytesIO(body) as stream, contextlib.closing(load_workbook(stream)) as book:
+        sheet = book["Сводка"]
+        rows = list(sheet.iter_rows(max_col=2, values_only=True))
+        assert rows[-5:] == [
+            ("Адресов из карты сайта", 2),
+            ("Чтение карты", "Карта прочитана полностью"),
+            ("Ответ сайта", "Страница из карты"),
+            (404, expected),
+            (410, "[скрыто]"),
+        ]
+        assert sheet["B11"].value == 1
 
 
 def basis_text(code: str, path: str, _: str) -> str:

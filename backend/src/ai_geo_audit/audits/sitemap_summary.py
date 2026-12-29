@@ -29,6 +29,7 @@ _REASONS: Final = {
     "unavailable": "Не удалось получить файл карты",
 }
 _UNKNOWN: Final = "Сведения о полноте карты не сохранены"
+_BROKEN_SIGNS: Final = ("XML не разобран", "сжатый файл", "после сжатых")
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,7 +60,7 @@ def reading_status(record: SitemapRecord) -> str:
             return "size"
         if any(sign.startswith(TOO_MANY) for sign in file.signs):
             return "urls"
-        if any(sign.startswith(("XML не разобран", "сжатый файл", "после сжатых")) for sign in file.signs):
+        if any(sign.startswith(_BROKEN_SIGNS) for sign in file.signs):
             return "broken"
         if file.outcome is Outcome.NOT_READ:
             return "unavailable"

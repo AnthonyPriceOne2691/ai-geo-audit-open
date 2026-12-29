@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Coroutine, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from functools import partial
@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ai_geo_audit.audits.domain import display
 from ai_geo_audit.audits.models import MODE_WORDS, Audit
-from ai_geo_audit.audits.sitemap_summary import saved_sitemap, sitemap_summary
+from ai_geo_audit.audits.sitemap_summary import SitemapSummary, saved_sitemap, sitemap_summary
 from ai_geo_audit.audits.steps import AUDIT_NUMBER, checked_number
 from ai_geo_audit.checks.basis import describe
 from ai_geo_audit.checks.models import CheckResult, CheckResultPage
@@ -88,6 +88,14 @@ class _Source:
     unit: Unit | None
 
 
+def _shown_sitemap(sitemap: SitemapSummary | None) -> SitemapSummary | None:
+    """Пути карты для книги приводятся к читаемому виду до проверки стоп-листом."""
+    if sitemap is None:
+        return None
+    missing = tuple(replace(page, path=shown(page.path)) for page in sitemap.missing)
+    return replace(sitemap, missing=missing)
+
+
 def _go_on() -> None:
     """Перед пачкой спрашивать нечего."""
 
@@ -116,7 +124,7 @@ async def report_data(
     )
     saved = await session.scalar(select(saved_sitemap(number)))
     return ReportData(
-        sitemap=await sitemap_summary(session, number, saved),
+        sitemap=_shown_sitemap(await sitemap_summary(session, number, saved)),
         passport=await _passport(session, number),
         summary=await _summary(session, number),
         checks=checks,

@@ -31,7 +31,7 @@ from ai_geo_audit.audits.models import (
 )
 from ai_geo_audit.audits.page_store import ELSEWHERE
 from ai_geo_audit.audits.steps import ClaimState, claim_step
-from ai_geo_audit.crawl import robots_read
+from ai_geo_audit.crawl import page_fetch, robots_read
 from ai_geo_audit.crawl.page_fetch import DISALLOWED
 from ai_geo_audit.worker import crawl, stages, stop
 
@@ -365,6 +365,56 @@ async def test_refresh_preserves_saved_pages_and_total_limit(
         else:
             expected_reason = ELSEWHERE if location == first else end
             assert rows == [(first, 200, None), (second, 302, expected_reason)]
+
+
+async def test_stop_during_retry_after_closes_attempt_without_page(
+    committed: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Остановка во время паузы оставляет попытку для продолжения без ложной страницы."""
+    flag = Event()
+    monkeypatch.setattr(stop, "_requested", flag)
+    await insert_committed(*BASE, audit("retrywait"))
+    work = await claim_work(committed, job(1))
+    async with AsyncSession(committed) as session:
+        await session.execute(
+            update(Audit)
+            .where(Audit.id == work.audit)
+            .values(mode=AuditMode.URGENT, priority_pages=["/"], page_limit=2)
+        )
+        await _save_rules(session, work.audit)
+        await session.commit()
+    calls: list[str] = []
+    waits: list[float] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(503, headers={"Retry-After": "8"})
+
+    async def interrupt(delay: float) -> None:
+        waits.append(delay)
+        flag.set()
+
+    def client() -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=httpx.MockTransport(reply))
+
+    monkeypatch.setattr(crawl, "page_client", client)
+    monkeypatch.setattr(page_fetch, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(page_fetch, "sleep", interrupt)
+    assert await stages._crawl(work) is stages.Ended.STOPPED
+    assert waits == [0.25]
+    assert calls == ["/"]
+    assert await crawl.saved_end(work) is None
+    async with AsyncSession(committed) as session:
+        attempts = select(AuditStep.status, AuditStep.failure, AuditStep.error).where(
+            AuditStep.audit_id == work.audit,
+            AuditStep.kind == StepKind.PAGE,
+            AuditStep.target == "/",
+        )
+        assert (await session.execute(attempts)).all() == [
+            (StepStatus.FAILED, StepFailure.RETRY, "PageWaitStoppedError")
+        ]
+        pages = select(AuditPage.id).where(AuditPage.audit_id == work.audit)
+        assert (await session.scalars(pages)).all() == []
 
 
 async def _reclaim_with_old_rules(work: stages.Work) -> stages.Work:

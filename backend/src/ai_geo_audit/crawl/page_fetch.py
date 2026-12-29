@@ -12,15 +12,20 @@ from __future__ import annotations
 import asyncio
 import enum
 import zlib
+from asyncio import sleep
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC
+from email.utils import parsedate_to_datetime
 from enum import StrEnum
 from http.cookiejar import DefaultCookiePolicy
+from time import monotonic, time
 from typing import Final
 from urllib.parse import urldefrag
 
 import httpx
 
+from ai_geo_audit import config
 from ai_geo_audit.crawl.frontier_paths import ACTION, is_action
 from ai_geo_audit.crawl.robots_read import CERTIFICATE, bot_headers, is_bad_certificate
 from ai_geo_audit.net.transport import guarded_client
@@ -45,6 +50,43 @@ BAD_LOCATION: Final = "негодный адрес перенаправлени�
 CYCLE: Final = "цикл перенаправлений"
 BAD_CERTIFICATE: Final = "сертификат не прошёл проверку"
 BAD_URL: Final = "негодный адрес страницы"
+RETRY_CODES: Final = frozenset({429, 503})
+STOP_POLL_SECONDS: Final = 0.25
+
+
+class PageWaitStoppedError(Exception):
+    """Исполнитель остановил ожидание до повторного запроса страницы."""
+
+
+def _retry_delay(value: str, pause: float) -> float:
+    """Retry-After в секундах или датой HTTP. Негодное значение оставляет паузу режима."""
+    value = value.strip()
+    delay = pause
+    if value.isascii() and value.isdigit():
+        delay = float(value)
+    elif value:
+        try:
+            when = parsedate_to_datetime(value)
+            if when.tzinfo is None:
+                # Устаревший формат HTTP asctime не содержит обозначения GMT.
+                if when.ctime() != value:
+                    return min(pause, config.crawl.max_delay_seconds)
+                when = when.replace(tzinfo=UTC)
+            delay = when.timestamp() - time()
+        except (ValueError, TypeError, OverflowError, OSError):
+            delay = pause
+    return min(max(pause, delay), config.crawl.max_delay_seconds)
+
+
+async def _wait_retry(delay: float, stopped: Callable[[], bool]) -> None:
+    """Отмерить паузу монотонными часами с проверкой остановки перед отправкой."""
+    until = monotonic() + delay
+    while not stopped():
+        left = until - monotonic()
+        if left <= 0:
+            return
+        await sleep(min(left, STOP_POLL_SECONDS))
+    raise PageWaitStoppedError
 
 
 class Outcome(StrEnum):
@@ -113,14 +155,19 @@ async def fetch_page(
     own: Callable[[str], str | enum.Enum],
     allows: Callable[[str], bool],
     seconds: float,
+    pause: float | None = None,
+    stopped: Callable[[], bool] = bool,
 ) -> PageFetch:
     """Страница по адресу — значение, без исключений из-за поведения сайта. `own` — путь своей
-    страницы или причина отказа (член перечисления); `allows` — разрешает ли robots.txt адрес;
-    `seconds` — срок адреса целиком: шаги, перенаправления и тело."""
+    страницы или причина отказа (член перечисления); `allows` — разрешает ли robots.txt адрес.
+    `seconds` охватывает перенаправления, ожидание, один повтор и тело. `pause` задаёт нижнюю
+    границу ожидания, по умолчанию срочную. Остановка прерывает его через PageWaitStoppedError.
+    """
     walk = _Walk(client, url, own, allows)
+    floor = config.crawl.urgent_pause_seconds if pause is None else pause
     try:
         async with asyncio.timeout(seconds) as limit:
-            await walk.run()
+            await walk.run(floor, stopped)
     except TimeoutError:
         if not limit.expired():
             raise
@@ -169,14 +216,15 @@ class _Walk:
         self.reason = ""
         self.cause: str | None = None
         self.retry = False
+        self.retried = False
         self.body_bytes = 0
         self.truncated = False
         self.copy: bytes | None = None
 
-    async def run(self) -> None:
+    async def run(self, pause: float, stopped: Callable[[], bool]) -> None:
         """Шаги до конца цепочки; сбой без ответа — «не прочитана» с причиной по классу ошибки."""
         try:
-            await self._steps()
+            await self._steps(pause, stopped)
         except httpx.TransportError as error:
             if is_bad_certificate(error):
                 self.fail(BAD_CERTIFICATE, cause=CERTIFICATE)
@@ -187,8 +235,8 @@ class _Walk:
         except httpx.InvalidURL:
             self.fail(BAD_URL)
 
-    async def _steps(self) -> None:
-        """Запрос, ответ в цепочку, суд цели — до конца цепочки."""
+    async def _steps(self, pause: float, stopped: Callable[[], bool]) -> None:
+        """Каждый ответ входит в цепочку. Один повтор разрешён на весь адрес."""
         seen = {urldefrag(self.url).url}
         target: str | None = self.url
         while target is not None:
@@ -202,11 +250,18 @@ class _Walk:
                 path = self._path(target)
                 spent = self.clock() - self.target_started
                 self.chain.append(Hop(target, path, response.status_code, location, spent))
-                target = self._next(response.status_code, location, seen)
-                if target is None:
-                    await self._last(response)
+                repeat = not self.retried and response.status_code in RETRY_CODES
+                if not repeat:
+                    target = self._next(response.status_code, location, seen)
+                    if target is None:
+                        await self._last(response)
             finally:
                 await response.aclose()
+            if repeat:
+                self.retried = True
+                delay = _retry_delay(response.headers.get("retry-after", ""), pause)
+                await _wait_retry(delay, stopped)
+                continue
             if target is not None:
                 seen.add(target)
         self.finished = self.clock()
@@ -244,7 +299,8 @@ class _Walk:
             return DISALLOWED
         if target in seen:
             return CYCLE
-        if len(self.chain) > self.client.max_redirects:
+        # Повтор того же GET добавляет ответ в цепочку и не расходует перенаправление.
+        if len(seen) > self.client.max_redirects:
             return f"перенаправлений больше {self.client.max_redirects}"
         return None
 
@@ -282,7 +338,8 @@ class _Walk:
 
     def fail(self, reason: str, *, cause: str | None = None, retry: bool = False) -> None:
         """«Не прочитана» с причиной: тела и копии нет."""
-        self.outcome, self.reason, self.cause, self.retry = Outcome.FAILED, reason, cause, retry
+        self.outcome, self.reason, self.cause = Outcome.FAILED, reason, cause
+        self.retry = retry and not self.retried
         self.body_bytes, self.truncated, self.copy = 0, False, None
         self.finished = self.clock()
 

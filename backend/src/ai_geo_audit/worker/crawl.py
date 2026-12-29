@@ -37,7 +37,13 @@ from ai_geo_audit.crawl import robots, robots_read
 from ai_geo_audit.crawl.frontier import Frontier, Item
 from ai_geo_audit.crawl.links import TEXT_MAX, PageLinks, page_links
 from ai_geo_audit.crawl.pace import pause_for
-from ai_geo_audit.crawl.page_fetch import Outcome, PageFetch, fetch_page, page_client
+from ai_geo_audit.crawl.page_fetch import (
+    Outcome,
+    PageFetch,
+    PageWaitStoppedError,
+    fetch_page,
+    page_client,
+)
 from ai_geo_audit.crawl.robots_read import RobotsRecord, read_robots
 from ai_geo_audit.facts.decode import decode
 from ai_geo_audit.facts.parse_pass import COPY_MAX
@@ -142,6 +148,8 @@ class _Walk:
                 own=self.frontier.own,
                 allows=redirects.allows,
                 seconds=config.crawl.page_seconds,
+                pause=self.pause,
+                stopped=stop.stop_requested,
             )
         fetched = redirects.result(fetched)
         self.next_at = asyncio.get_running_loop().time() + self.pause
@@ -183,7 +191,7 @@ class _Walk:
                 return await _give_up(self.work, item, claim)
             try:
                 fetched = await self.request(item, claim)
-            except PageClaimLostError:
+            except (PageClaimLostError, PageWaitStoppedError):
                 # _request_guard уже закрыл прерванную попытку под hold_answer.
                 break
             status = await _close(self.work, item, claim, fetched)

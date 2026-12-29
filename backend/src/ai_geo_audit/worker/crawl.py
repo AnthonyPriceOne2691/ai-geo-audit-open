@@ -1,7 +1,7 @@
 """Обход захваченного аудита через очередь адресов и попытки исполнителя.
 
-Очередь при продолжении воспроизводится из приоритетных путей, записи robots.txt и ссылок
-сохранённых копий. Запрос страницы возможен только после фиксации её попытки. Запись ответа
+При продолжении очередь применяет текущие правила к приоритетам, карте и ссылкам из копий.
+Запрос страницы возможен только после фиксации её попытки. Запись ответа
 закрывает ту же попытку под hold_answer. Отклонённое закрытие откатывает и вставки страниц.
 Сессии базы закрыты на время сетевого запроса, разбора ссылок и ожидания.
 """
@@ -45,6 +45,7 @@ from ai_geo_audit.crawl.page_fetch import (
     page_client,
 )
 from ai_geo_audit.crawl.robots_read import RobotsRecord, read_robots
+from ai_geo_audit.crawl.sitemap_read import files_for_limit, read_sitemaps
 from ai_geo_audit.facts.decode import decode
 from ai_geo_audit.facts.parse_pass import COPY_MAX
 from ai_geo_audit.worker import stop
@@ -137,6 +138,47 @@ class _Walk:
                 return True
             await asyncio.sleep(min(left, POLL_SECONDS))
         return False
+
+    async def sitemaps(self, record: RobotsRecord, save: Save) -> bool:
+        """Одна попытка чтения карт. При продолжении пути снова проходят через Frontier."""
+        frontier = self.frontier
+        seconds = math.ceil(config.crawl.sitemap_seconds)
+        claim = await _reserve(self.reserve, "sitemaps", seconds, PAGE_ATTEMPTS)
+        if claim is None:
+            return False
+        if claim.state is ClaimState.DONE:
+            paths = (claim.result or {}).get("paths")
+            if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+                raise MissingPageError
+        elif claim.state is ClaimState.TAKEN:
+            try:
+                async with _request_guard(self.work, claim.number):
+                    maps = await read_sitemaps(
+                        frontier.start,
+                        record,
+                        frontier.own,
+                        pause=self.pause,
+                        files=files_for_limit(frontier.limit),
+                        halt=stop.stop_requested,
+                        before_request=self.check_map_request,
+                    )
+                    if maps.interrupted:
+                        raise PageWaitStoppedError
+            except (PageClaimLostError, PageWaitStoppedError):
+                return False
+            self.next_at = asyncio.get_running_loop().time() + self.pause
+            paths = [page.path for page in maps.pages]
+            if not await save(claim.number, {"paths": paths}):
+                return False
+        else:
+            raise MissingPageError
+        frontier.add_sitemap(frontier.origin + path for path in paths)
+        return True
+
+    async def check_map_request(self, request: httpx.Request) -> None:
+        await _require_page_claim(self.work, request)
+        if stop.stop_requested():
+            raise PageWaitStoppedError
 
     async def request(self, item: Item, claim: Claim) -> PageFetch:
         """Цели перенаправлений ограничены тем же доменом и правилами сайта."""
@@ -288,14 +330,22 @@ async def run_crawl(work: Work, reserve: Reserve, save: Save) -> str | None:
     async with page_client() as client:
         client.event_hooks["request"].append(partial(_require_page_claim, work))
         walk = _Walk(work, frontier, reserve, client, pause, saved)
-        while not stop.stop_requested():
-            if len(walk.saved) >= audit.page_limit:
-                return f"лимит {audit.page_limit}"
-            item = frontier.next()
-            if item is None:
-                return frontier.end
-            if not await walk.visit(item):
-                break
+        if len(saved) < audit.page_limit:
+            walk.next_at = asyncio.get_running_loop().time() + pause
+            if not await walk.wait() or not await walk.sitemaps(record, save):
+                return None
+        return await _visit_pages(walk)
+
+
+async def _visit_pages(walk: _Walk) -> str | None:
+    while not stop.stop_requested():
+        if len(walk.saved) >= walk.frontier.limit:
+            return f"лимит {walk.frontier.limit}"
+        item = walk.frontier.next()
+        if item is None:
+            return walk.frontier.end
+        if not await walk.visit(item):
+            break
     return None
 
 

@@ -93,6 +93,8 @@ def _pages(patch: pytest.MonkeyPatch) -> None:
     transport = install_pages(patch)
     robots = page(b"User-agent: *\nDisallow: /closed\n", ("Content-Type", "text/plain"))
     transport.serve(f"{SITE}/robots.txt", robots)
+    transport.serve(f"{SITE}/sitemap.xml", page(status=404))
+    transport.serve(f"{SITE}/sitemap_index.xml", page(status=404))
     home = (
         b'<html><head><title>Home</title><meta name="description" content="About us"></head>'
         b'<body><h1>Overview</h1><img src="/one.png" alt="Cover"></body></html>'
@@ -210,6 +212,7 @@ async def _assert_stages(number: int, identifier: str) -> None:
     )
     assert steps == [
         (number, "page", "robots.txt", 1, "done"),
+        (number, "page", "sitemaps", 1, "done"),
         (number, "page", "/", 1, "done"),
         (number, "page", "/a", 1, "done"),
         (number, "page", "crawl_end", 1, "done"),

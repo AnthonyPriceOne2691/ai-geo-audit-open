@@ -27,7 +27,7 @@ import reference_sample
 import reports_sample as sample
 from filetools import file_steps, files, outbox, use_service
 from openpyxl import load_workbook
-from page_fakes import SITE, PageSite, install_pages, page
+from page_fakes import SITE, PageSite, install_pages, moved, page
 from rq.timeouts import JobTimeoutException
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
@@ -330,6 +330,9 @@ EXISTING = 41
 HOME = f"{SITE}/"
 NEXT = f"{SITE}/a"
 ROBOTS = f"{SITE}/robots.txt"
+MAP = f"{SITE}/sitemap.xml"
+INDEX = f"{SITE}/sitemap_index.xml"
+WITHOUT_MAP = [ROBOTS, MAP, INDEX, HOME, NEXT]
 ROOT_HTML = (
     b'<html><head><title>Home</title><meta name="description" content="About us"></head>'
     b'<body><h1>Overview</h1><nav><a href="/a">Next</a></nav>'
@@ -391,6 +394,8 @@ async def _site(
     assert await fetch(AUDIT_ROW) == [(EXISTING, "queued", None, None, None)]
     site = install_pages(monkeypatch)
     site.serve(ROBOTS, page(b"User-agent: *\nDisallow: /closed\n", ("Content-Type", "text/plain")))
+    site.serve(MAP, page(status=404))
+    site.serve(INDEX, page(status=404))
     site.serve(HOME, page(ROOT_HTML))
     site.serve(NEXT, page(NEXT_HTML))
     return site
@@ -473,10 +478,12 @@ async def test_real_stages_claim_existing_id_crawl_parse_and_save_rule_results(
     assert await _claimed_run(committed) is Outcome.DONE
     assert observed == [
         (EXISTING, "crawl", "robots.txt"),
+        (EXISTING, "crawl", "sitemaps"),
+        (EXISTING, "crawl", "sitemaps"),
         (EXISTING, "crawl", "/"),
         (EXISTING, "crawl", "/a"),
     ]
-    assert [str(req.url) for req in existing_site.requests] == [ROBOTS, HOME, NEXT]
+    assert [str(req.url) for req in existing_site.requests] == WITHOUT_MAP
     assert await fetch(AUDIT_ROW) == [(EXISTING, "done", job(1), "file", None)]
     assert await fetch(PAGE_STEPS) == [
         (EXISTING, "/", 1, "done"),
@@ -484,6 +491,81 @@ async def test_real_stages_claim_existing_id_crawl_parse_and_save_rule_results(
     ]
     await _assert_recorded()
     await _assert_report()
+
+
+@pytest.mark.parametrize("resume", [False, True])
+async def test_sitemap_fills_limit_without_home_links(
+    committed: AsyncEngine, existing_site: PageSite, monkeypatch: pytest.MonkeyPatch, resume: bool
+) -> None:
+    """Только главная приоритетна. Два пути доступны исключительно через карту."""
+    await execute("UPDATE audits SET page_limit = 3 WHERE id = $1", EXISTING)
+    site = existing_site
+    declared = f"{SITE}/pages.xml"
+    rules = f"User-agent: *\nDisallow: /closed\nSitemap: {declared}\n"
+    site.serve(ROBOTS, page(rules.encode(), ("Content-Type", "text/plain")))
+    third = f"{SITE}/b"
+    urls = [HOME, f"{SITE}/closed", "https://other.example/x", NEXT, NEXT, third, f"{SITE}/c"]
+    entries = "".join(f"<url><loc>{url}</loc></url>" for url in urls)
+    xml = f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{entries}</urlset>'
+    site.serve(declared, page(xml.encode(), ("Content-Type", "application/xml")))
+    site.serve(HOME, page(b"<html><title>Home</title><body>Overview</body></html>"))
+    site.serve(NEXT, page(b"<html><title>Details</title><body>A</body></html>"))
+    site.serve(third, page(b"<html><title>More</title><body>B</body></html>"))
+    if resume:
+        send = site.handle_async_request
+
+        async def stopping(request: httpx.Request) -> httpx.Response:
+            response = await send(request)
+            if str(request.url) == HOME:
+                stop._requested.set()
+            return response
+
+        with monkeypatch.context() as patch:
+            patch.setattr(site, "handle_async_request", stopping)
+            assert await _claimed_run(committed) is Outcome.QUEUED
+        assert await fetch(CRAWL_END) == []
+        assert await fetch(PAGE_STEPS) == [(EXISTING, "/", 1, "done")]
+        stop._requested.clear()
+    assert await _claimed_run(committed, task=2 if resume else 1) is Outcome.DONE
+    assert [str(req.url) for req in site.requests] == [ROBOTS, declared, HOME, NEXT, third]
+    assert await fetch(CRAWL_END) == [(EXISTING, 1, "done", "лимит 3")]
+    assert await fetch(PAGE_STEPS) == [
+        (EXISTING, "/", 1, "done"),
+        (EXISTING, "/a", 1, "done"),
+        (EXISTING, "/b", 1, "done"),
+    ]
+    assert await fetch("SELECT path FROM audit_pages ORDER BY path") == [("/",), ("/a",), ("/b",)]
+
+
+@pytest.mark.parametrize("action", ["stop", "redirect-stop", "pause"])
+async def test_sitemap_interruption_prevents_next_request(
+    committed: AsyncEngine, existing_site: PageSite, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    site = existing_site
+    if action != "stop":
+        site.serve(MAP, moved("/redirected.xml"))
+    send = site.handle_async_request
+
+    async def interrupt(request: httpx.Request) -> httpx.Response:
+        response = await send(request)
+        if str(request.url) == MAP:
+            if action == "pause":
+                async with AsyncSession(committed) as session:
+                    await change_status(session, await session.get_one(Audit, EXISTING), "paused")
+                    await session.commit()
+            else:
+                stop._requested.set()
+        return response
+
+    monkeypatch.setattr(site, "handle_async_request", interrupt)
+    expected = Outcome.LOST if action == "pause" else Outcome.QUEUED
+    assert await _claimed_run(committed) is expected
+    assert [str(req.url) for req in site.requests] == [ROBOTS, MAP]
+    assert await fetch(PAGE_STEPS) == []
+    assert await fetch(CRAWL_END) == []
+    assert await fetch("SELECT path FROM audit_pages") == []
+    rows = await fetch("SELECT status, failure FROM audit_steps WHERE target = 'sitemaps'")
+    assert rows == [("failed", "retry")]
 
 
 async def test_real_crawl_failure_keeps_finished_page_and_hides_exception_text(
@@ -533,7 +615,7 @@ async def test_real_crawl_resume_replays_saved_links_without_duplicate_requests(
     before = await fetch("SELECT id, copy FROM audit_pages WHERE path = '/'")
     stop._requested.clear()
     assert await _claimed_run(committed, task=2) is Outcome.DONE
-    assert [str(req.url) for req in existing_site.requests] == [ROBOTS, HOME, NEXT]
+    assert [str(req.url) for req in existing_site.requests] == WITHOUT_MAP
     assert await fetch(AUDIT_ROW) == [(EXISTING, "done", job(2), "file", None)]
     assert await fetch("SELECT id, copy FROM audit_pages WHERE path = '/'") == before
     assert await fetch(PAGE_STEPS) == [
@@ -561,7 +643,7 @@ async def test_real_crawl_lost_claim_accepts_started_answer_and_preserves_pause(
     monkeypatch.setattr(existing_site, "handle_async_request", pause)
     assert await _claimed_run(committed) is Outcome.LOST
     assert await fetch(AUDIT_ROW) == [(EXISTING, "paused", job(1), "crawl", None)]
-    assert [str(req.url) for req in existing_site.requests] == [ROBOTS, HOME]
+    assert [str(req.url) for req in existing_site.requests] == [ROBOTS, MAP, INDEX, HOME]
     assert await fetch(PAGE_STEPS) == [(EXISTING, "/", 1, "done")]
     assert await fetch("SELECT audit_id, path FROM audit_pages") == [(EXISTING, "/")]
     assert await fetch("SELECT code FROM check_results") == []
@@ -627,7 +709,7 @@ async def _resume_after_crawl(
     facts = await fetch("SELECT audit_id, path FROM audit_page_facts ORDER BY path")
     expected = [(EXISTING, "/"), (EXISTING, "/a")] if stage == "checks" else []
     assert facts == expected
-    assert [str(req.url) for req in site.requests] == [ROBOTS, HOME, NEXT]
+    assert [str(req.url) for req in site.requests] == WITHOUT_MAP
     copies = "SELECT id, audit_id, path, copy FROM audit_pages ORDER BY path"
     before = await fetch(copies)
     assert [(item[1], item[2]) for item in before] == [(EXISTING, "/"), (EXISTING, "/a")]
@@ -636,7 +718,7 @@ async def _resume_after_crawl(
     assert await fetch(AUDIT_ROW) == [(EXISTING, "done", job(2), "file", None)]
     assert await fetch(CRAWL_END) == [(EXISTING, 1, "done", end)]
     assert await fetch(copies) == before
-    assert [str(req.url) for req in site.requests] == [ROBOTS, HOME, NEXT]
+    assert [str(req.url) for req in site.requests] == WITHOUT_MAP
     assert await fetch(PAGE_STEPS) == [
         (EXISTING, "/", 1, "done"),
         (EXISTING, "/a", 1, "done"),
@@ -651,7 +733,7 @@ async def test_rule_29_uninterrupted_empty_frontier_reports_missing_inbound_link
     assert await fetch(AUDIT_ROW) == [(EXISTING, "done", job(1), "file", None)]
     assert await fetch(CRAWL_END) == [(EXISTING, 1, "done", "")]
     assert await fetch(RULE_29) == COMPLETE_29
-    assert [str(req.url) for req in unlinked_site.requests] == [ROBOTS, HOME, NEXT]
+    assert [str(req.url) for req in unlinked_site.requests] == WITHOUT_MAP
 
 
 @pytest.mark.parametrize("stage", ["parse", "checks"])
@@ -739,13 +821,14 @@ async def test_worker_resumes_file_after_checks(
     assert await fetch(AUDIT_ROW) == [(EXISTING, "queued", job(1), "file", None)]
     assert (await files(), await file_steps(), outbox()) == ([], [], [])
     assert await fetch(CRAWL_END) == [(EXISTING, 1, "done", "")]
-    assert [str(req.url) for req in existing_site.requests] == [ROBOTS, HOME, NEXT]
+    assert [str(req.url) for req in existing_site.requests] == WITHOUT_MAP
     await _assert_recorded()
     attempts = await fetch(
         "SELECT audit_id, kind, target, attempt, status FROM audit_steps ORDER BY id"
     )
     assert attempts == [
         (EXISTING, "page", "robots.txt", 1, "done"),
+        (EXISTING, "page", "sitemaps", 1, "done"),
         (EXISTING, "page", "/", 1, "done"),
         (EXISTING, "page", "/a", 1, "done"),
         (EXISTING, "page", "crawl_end", 1, "done"),
@@ -767,6 +850,6 @@ async def test_worker_resumes_file_after_checks(
         (job(2), "file"),
     ]
     assert await _previous_rows() == before
-    assert [str(req.url) for req in existing_site.requests] == [ROBOTS, HOME, NEXT]
+    assert [str(req.url) for req in existing_site.requests] == WITHOUT_MAP
     await _assert_recorded()
     await _assert_report()

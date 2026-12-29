@@ -31,11 +31,25 @@ from ai_geo_audit.audits.models import (
 )
 from ai_geo_audit.audits.page_store import ELSEWHERE
 from ai_geo_audit.audits.steps import ClaimState, claim_step
-from ai_geo_audit.crawl import page_fetch, robots_read
+from ai_geo_audit.crawl import page_fetch, robots_read, sitemap_read
 from ai_geo_audit.crawl.page_fetch import DISALLOWED
 from ai_geo_audit.worker import crawl, stages, stop
 
 pytestmark = pytest.mark.usefixtures("hang_dump")
+
+
+@pytest.fixture(autouse=True)
+def absent_maps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Отдельный синтетический транспорт для карт сохраняет учёт запросов страниц и правил."""
+
+    def absent(request: httpx.Request) -> httpx.Response:
+        assert request.url.path in ("/sitemap.xml", "/sitemap_index.xml")
+        return httpx.Response(404)
+
+    def client(**kwargs: object) -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=httpx.MockTransport(absent))
+
+    monkeypatch.setattr(sitemap_read, "guarded_client", client)
 
 
 async def test_save_end_rejected_write_identifies_audit_and_rolls_back(

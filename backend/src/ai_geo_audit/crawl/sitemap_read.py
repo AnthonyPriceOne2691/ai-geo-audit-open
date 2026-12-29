@@ -17,7 +17,7 @@ import asyncio
 import enum
 import ssl
 from collections import Counter, deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Final, cast
 
 import httpx
@@ -99,6 +99,7 @@ async def read_sitemaps(
     halt: Callable[[], bool] | None = None,
     pause: float,
     files: int | None = None,
+    before_request: Callable[[httpx.Request], Awaitable[None]] | None = None,
 ) -> SitemapRecord:
     """Карты сайта начала аудита `start` — запись, без исключения. `robots` — запись Ч4.2:
     строки `Sitemap` и `allows` типичных адресов; `own` — путь своей страницы или причина отказа
@@ -112,6 +113,8 @@ async def read_sitemaps(
     cap = config.crawl.sitemap_max_files if files is None else files
     async with guarded_client(headers=bot_headers()) as client:
         reading = _Reading(client, own, halt, pause, total, cap)
+        if before_request is not None:
+            client.event_hooks["request"].append(before_request)
         await reading.run(start, robots, lines)
     return SitemapRecord(
         tuple(map(cut, lines)),

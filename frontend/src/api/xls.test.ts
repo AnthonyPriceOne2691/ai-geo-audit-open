@@ -76,16 +76,14 @@ describe('Получение книги аудита', () => {
     expect(requests()).toHaveLength(0);
   });
 
-  it.each(['../report.xlsx', 'other.xlsm', 'a..b.xlsx', 'a/b.xlsx', 'a\\b.xlsx', '']) (
-    'отклоняет небезопасное имя «%s»',
-    async (name) => {
-      answer('GET', PATH, () => book(name));
-      await expect(fetchXls(21)).rejects.toMatchObject({
-        kind: 'not-service',
-        message: words.xls.invalid,
-      });
-    },
-  );
+  const unsafe = ['../report.xlsx', 'other.xlsm', 'a..b.xlsx', 'a/b.xlsx', 'a\\b.xlsx', ''];
+  it.each(unsafe)('отклоняет небезопасное имя «%s»', async (name) => {
+    answer('GET', PATH, () => book(name));
+    await expect(fetchXls(21)).rejects.toMatchObject({
+      kind: 'not-service',
+      message: words.xls.invalid,
+    });
+  });
 
   it('не принимает ответ без имени', async () => {
     const response = book();

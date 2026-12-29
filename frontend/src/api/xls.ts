@@ -2,7 +2,7 @@
 import { words } from '../words';
 
 import { cardPath } from './audits';
-import { ApiError } from './client';
+import { ApiError, type SessionEvent } from './client';
 import { dropPass, readPass } from './pass';
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -12,6 +12,23 @@ const ATTACHMENT = /^attachment;\s*filename="([A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Z
 export interface XlsFile {
   name: string;
   blob: Blob;
+}
+
+const sessionListeners = new Set<(event: SessionEvent) => void>();
+
+/** Подписка на отказы сеанса при получении двоичного ответа. */
+export function onXlsSession(listener: (event: SessionEvent) => void): () => void {
+  sessionListeners.add(listener);
+  return () => sessionListeners.delete(listener);
+}
+
+/** Запоздалый отказ прежнего входа не должен менять новый сеанс и его кэш. */
+function notifySession(refusal: string | null, token: string | undefined): void {
+  if (refusal !== 'signed-out' && refusal !== 'change-password') return;
+  if (token === undefined || readPass()?.token !== token) return;
+  const event: SessionEvent = refusal === 'signed-out' ? 'ended' : 'change-password';
+  if (event === 'ended') dropPass(token);
+  for (const listener of sessionListeners) listener(event);
 }
 
 /** Имя берём только из заголовка вложения по договору сервера. */
@@ -31,8 +48,8 @@ function refusalError(response: Response, token: string | undefined): ApiError {
   if (status === 401) return new ApiError('proxy-password', words.api.proxyPassword, { status });
   if (status === 403) {
     const refusal = response.headers.get('x-access-refusal');
+    notifySession(refusal, token);
     if (refusal === 'signed-out') {
-      if (token !== undefined) dropPass(token);
       return new ApiError('signed-out', words.session.reasons.ended, { status, refusal });
     }
     const text = refusal === 'change-password' ? words.login.changePassword : words.xls.forbidden;

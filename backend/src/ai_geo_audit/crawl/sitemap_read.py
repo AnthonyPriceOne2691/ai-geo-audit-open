@@ -278,7 +278,8 @@ class _Reading(ReadingState):
         self.files.append(file)
         if file.outcome is Outcome.READ:
             self.found = True
-            self._take(url, parsed)
+            # Дочерние карты сверяем с хостом ответа после всех перенаправлений.
+            self._take(str(response.url), parsed)
 
     def _take(self, url: str, parsed: SitemapFile) -> None:
         """Записи прочитанного файла: отсев разбора — суммой по значению причины; индекс — файлы в

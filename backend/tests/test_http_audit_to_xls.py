@@ -9,10 +9,11 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import hashlib
 import tempfile
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
@@ -30,10 +31,11 @@ import pytest
 import test_audit_commit_once as commit
 from filetools import files, outbox, use_service, use_stoplist
 from openpyxl import load_workbook
-from page_fakes import SITE, install_pages, page
+from page_fakes import SITE, install_pages, moved, page
 from reference_sample import row
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from test_audits_create import execute, next_revision
+from test_crawl_sitemap_read import index, urlset
 from test_sets_create import fetch, raw_set
 
 from ai_geo_audit import config
@@ -124,8 +126,31 @@ def _partial_map(patch: pytest.MonkeyPatch) -> None:
     transport.serve(f"{SITE}/linked", page(status=404))
 
 
+def _cdn_map(patch: pytest.MonkeyPatch) -> None:
+    """Обе страницы доступны только через сжатую карту на конечном хосте индекса."""
+    transport = install_pages(patch)
+    original = f"{SITE}/i.xml"
+    final = "https://cdn.example/index.xml"
+    child = "https://cdn.example/pages.xml.gz"
+    rules = f"User-agent: *\nDisallow: /closed\nSitemap: {original}\n"
+    transport.serve(f"{SITE}/robots.txt", page(rules.encode(), ("Content-Type", "text/plain")))
+    transport.serve(original, moved(final))
+    listing = index(child, "https://other.example/foreign.xml")
+    transport.serve(final, page(listing, ("Content-Type", "application/xml")))
+    packed = gzip.compress(urlset(f"{SITE}/fresh", f"{SITE}/lost"), mtime=0)
+    transport.serve(child, page(packed, ("Content-Type", "application/gzip")))
+    transport.serve(HOME, page())
+    transport.serve(NEXT, page())
+    transport.serve(f"{SITE}/fresh", page())
+    transport.serve(f"{SITE}/lost", page(status=404))
+
+
 def _worker(
-    database: str, redis_url: str, stoplist: Path, identifier: str, partial_map: bool
+    database: str,
+    redis_url: str,
+    stoplist: Path,
+    identifier: str,
+    setup: Callable[[pytest.MonkeyPatch], None],
 ) -> None:
     """В отдельном процессе RQ сам устанавливает сигналы и запускает процесс задачи."""
     with pytest.MonkeyPatch.context() as patch:
@@ -134,10 +159,7 @@ def _worker(
         patch.setattr(tempfile, "tempdir", str(stoplist.parent / "tmp"))
         params_sample.use(patch)
         use_stoplist(patch, stoplist)
-        if partial_map:
-            _partial_map(patch)
-        else:
-            _pages(patch)
+        setup(patch)
         assert [stage.name for stage in stages.STAGES] == ["crawl", "parse", "checks", "file"]
         with service.rq_client(redis_url) as connection:
             assert contract.audit_queue(connection).job_ids == [identifier]
@@ -147,12 +169,17 @@ def _worker(
 
 
 def _consume(
-    database: str, redis_url: str, stoplist: Path, identifier: str, *, partial_map: bool = False
+    database: str,
+    redis_url: str,
+    stoplist: Path,
+    identifier: str,
+    *,
+    setup: Callable[[pytest.MonkeyPatch], None] = _pages,
 ) -> None:
     """Новый интерпретатор исключает наследование цикла API и его соединений."""
     process = get_context("spawn").Process(
         target=_worker,
-        args=(database, redis_url, stoplist, identifier, partial_map),
+        args=(database, redis_url, stoplist, identifier, setup),
     )
     process.start()
     try:
@@ -399,7 +426,7 @@ async def test_broken_sitemap_keeps_link_crawl_and_matches_saved_book(
     number, _ = await _create(site)
     job = commit._job(site, number)
     await asyncio.to_thread(
-        _consume, dbtools.own_url(), redis_url, report_settings, job.id, partial_map=True
+        _consume, dbtools.own_url(), redis_url, report_settings, job.id, setup=_partial_map
     )
     assert await fetch(AUDIT) == [(number, "done", job.id, "file", None)]
     pages = await fetch(
@@ -422,6 +449,49 @@ async def test_broken_sitemap_keeps_link_crawl_and_matches_saved_book(
         ("Чтение карты", result["reason"]),
         ("Ответ сайта", "Страница из карты"),
         *((item["status"], item["path"]) for item in result["missing"]),
+    ]
+
+
+async def test_redirected_cdn_map_reaches_card_and_saved_book(
+    site: commit.Site, redis_url: str, report_settings: Path
+) -> None:
+    """№2837. Из двух адресов карты один возвращает 404 и попадает в сводку книги."""
+    number, _ = await _create(site)
+    job = commit._job(site, number)
+    await asyncio.to_thread(
+        _consume, dbtools.own_url(), redis_url, report_settings, job.id, setup=_cdn_map
+    )
+    assert await fetch(AUDIT) == [(number, "done", job.id, "file", None)]
+    assert site.queue.job_ids == []
+    assert site.queue.failed_job_registry.count == 0
+    pages = await fetch(
+        "SELECT path, status FROM audit_pages WHERE audit_id = $1 ORDER BY path", number
+    )
+    assert pages == [("/", 200), ("/a", 200), ("/fresh", 200), ("/lost", 404)]
+    steps = await fetch(
+        "SELECT target, status FROM audit_steps WHERE audit_id = $1"
+        " AND kind = 'page' AND target LIKE 'sitemap:%' ORDER BY id",
+        number,
+    )
+    assert steps == [("sitemap:1", "done"), ("sitemap:2", "done")]
+    response = await site.card(number)
+    assert response.status_code == 200
+    card = response.json()
+    assert (card["id"], card["status"], card["file_state"]) == (number, "done", "ready")
+    result = card["results"]["sitemap"]
+    assert result == {
+        "count": 2,
+        "reason": None,
+        "missing": [{"path": "/lost", "status": 404}],
+    }
+    body = await _download(site, number)
+    with closing(load_workbook(BytesIO(body))) as book:
+        rows = list(book["Сводка"].iter_rows(max_col=2, values_only=True))
+    assert rows[-4:] == [
+        ("Адресов из карты сайта", result["count"]),
+        ("Чтение карты", "Карта прочитана полностью"),
+        ("Ответ сайта", "Страница из карты"),
+        (404, "/lost"),
     ]
 
 

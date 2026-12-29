@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 from collections import defaultdict
 from collections.abc import Iterator
 
@@ -169,6 +170,34 @@ async def test_index_on_another_host_reads_its_host_and_own_maps(site: RobotsSit
         [("i.xml", "прочитан"), ("m.xml", "прочитан"), ("o.xml", "прочитан")],
         {FOREIGN_MAP: 2},
     )
+
+
+async def test_redirected_index_reads_gzip_only_on_final_host(site: RobotsSite) -> None:
+    """№2837. Индекс перенаправлен на CDN, посторонняя карта не запрашивается."""
+    final = "https://cdn.example/index.xml"
+    child = "https://cdn.example/pages.xml.gz"
+    foreign = "https://other.example/foreign.xml"
+    body = urlset(at("/fresh"), at("/lost"), "https://cdn.example/outside")
+    packed = gzip.compress(body, mtime=0)
+    serve(
+        site,
+        {
+            "i.xml": moved(final),
+            "cdn.example/index.xml": index(child, foreign, child),
+            "cdn.example/pages.xml.gz": Reply(200, packed, {"Content-Type": "application/gzip"}),
+        },
+    )
+    record = await read(lines(I_XML))
+    assert requested(site) == [I_XML, final, child]
+    assert record.lines == (I_XML,)
+    parent, nested = record.files
+    assert (parent.url, parent.final_url, parent.source) == (I_XML, final, Source.ROBOTS)
+    assert (nested.url, nested.final_url, nested.source) == (child, child, Source.INDEX)
+    assert parent.outcome is nested.outcome is Outcome.READ
+    assert (parent.status, nested.status, nested.entries) == (200, 200, 3)
+    assert [page.path for page in record.pages] == ["/fresh", "/lost"]
+    assert record.dropped == {FOREIGN_MAP: 1, "foreign": 1}
+    assert record.complete and not record.interrupted and not record.end
 
 
 async def test_parse_drops_reach_the_record(site: RobotsSite) -> None:

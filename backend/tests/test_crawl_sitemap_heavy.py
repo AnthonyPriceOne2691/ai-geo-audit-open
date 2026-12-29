@@ -128,7 +128,11 @@ async def test_crawl_sitemap_heavy(
         site = await sample._site(committed, monkeypatch, "13", [sample.HOME])
         crawl_env(monkeypatch, URGENT_PAUSE_SECONDS="0.05")
         assert files_for_limit(PAGE_LIMIT) >= FILES
-        await execute("UPDATE audits SET page_limit = $1 WHERE id = $2", PAGE_LIMIT, sample.EXISTING)
+        await execute(
+            "UPDATE audits SET page_limit = $1 WHERE id = $2",
+            PAGE_LIMIT,
+            sample.EXISTING,
+        )
         paths = [f"/catalog/item-{n}" for n in range(FILES * PER_FILE)]
         assert len(set(paths)) == 10_000
         urls = _serve(site, paths)

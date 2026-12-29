@@ -1,8 +1,8 @@
 """Директивы индексации (Ч5.2а1): `<meta name="robots">`, `<meta name="googlebot">` и все
 `X-Robots-Tag`.
 
-Префикс бота у заголовка — слово до первого «:», если оно без учёта регистра не директива
-(`max-image-preview:large, noindex` — директивы, не бот). Общие и `googlebot` — во флаги, иные
+Префикс бота ищется до первой запятой. Слово перед «:» проверяется без учёта регистра
+по списку директив (`max-image-preview:large, noindex`). Общие и `googlebot` — во флаги, иные
 боты — только в сырой список. `none` — `noindex` и `nofollow`; `max-snippet:0` — запрет сниппета.
 """
 
@@ -56,11 +56,12 @@ def directives(meta: list[tuple[str, str]], headers: list[tuple[str, str]]) -> R
 
 def _words(source: str, value: str) -> list[str]:
     """Директивы пары для флагов, в нижнем регистре; директивы иного бота — ни одной."""
+    words = value.split(",")
     if source == HEADER:
-        bot, colon, rest = value.partition(":")
+        bot, colon, rest = words[0].partition(":")
         bot = bot.strip().lower()
         if colon and bot not in DIRECTIVES:
             if bot != GOOGLEBOT:
                 return []
-            value = rest
-    return [word.strip().lower() for word in value.split(",")]
+            words[0] = rest
+    return [word.strip().lower() for word in words]

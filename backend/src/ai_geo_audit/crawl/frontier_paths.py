@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 from typing import Final
+from urllib.parse import unquote
 
 #: «Не страницы» — расширения последнего сегмента пути до `?`, без регистра; строками — картинки,
 #: стили и скрипты, шрифты, архивы, звук, видео, документы, данные.
@@ -22,6 +23,22 @@ NOT_PAGES: Final = frozenset(
     )
     for extension in kind
 )
+
+
+ACTION: Final = "действие на сайте"
+_ACTION_PARAMS: Final = frozenset({"add-to-cart", "remove_item", "add_to_wishlist", "replytocom"})
+_ACTION_PATHS: Final = frozenset({"logout", "log-out", "signout", "wp-login.php"})
+
+
+def is_action(path: str) -> bool:
+    """Действие определяется последним сегментом пути или именем параметра запроса."""
+    route, _, query = path.partition("?")
+    segment = route.rstrip("/").rpartition("/")[2]
+    if unquote(segment).lower() in _ACTION_PATHS:
+        return True
+    return any(
+        unquote(param.partition("=")[0]).lower() in _ACTION_PARAMS for param in query.split("&")
+    )
 
 
 def not_page(path: str) -> bool:

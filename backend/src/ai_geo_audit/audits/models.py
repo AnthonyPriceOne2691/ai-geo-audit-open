@@ -205,7 +205,11 @@ class Audit(Base):
     status: Mapped[AuditStatus] = mapped_column(
         enum_column(AuditStatus, name="status"), server_default=AuditStatus.QUEUED
     )
-    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    #: A759. При создании через SQLAlchemy время вычисляется при вставке под AUDIT_START.
+    #: Транзакция могла начаться до фиксации новой версии правила оценки.
+    created_at: Mapped[datetime] = mapped_column(
+        insert_default=func.clock_timestamp(), server_default=func.now()
+    )
     ignore_robots: Mapped[bool] = mapped_column(server_default=false())
     sc_sitemap_submitted: Mapped[bool | None]
     sc_video_indexed: Mapped[bool | None]

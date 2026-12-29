@@ -5,7 +5,13 @@ from __future__ import annotations
 from typing import Final
 
 from ai_geo_audit.crawl.sitemap_parse import TOO_MANY, Drop
-from ai_geo_audit.crawl.sitemap_record import DTD_REFUSALS, FileRecord, Outcome, SitemapRecord, Source
+from ai_geo_audit.crawl.sitemap_record import (
+    DTD_REFUSALS,
+    FileRecord,
+    Outcome,
+    SitemapRecord,
+    Source,
+)
 
 _LIMITS: Final = {"файлов": "files", "адресов": "urls", "дольше": "time"}
 _BROKEN_SIGNS: Final = ("XML не разобран", "сжатый файл", "после сжатых", *DTD_REFUSALS)

@@ -10,15 +10,18 @@ from __future__ import annotations
 import ast
 import io
 import re
+import runpy
+import shutil
 import tokenize
 from collections.abc import Iterator, Mapping
 from importlib.util import resolve_name
 from pathlib import Path
 from typing import NamedTuple
 
+import dbtools
 import pytest
 
-SOURCE = Path(__file__).resolve().parents[1] / "src"
+SOURCE = dbtools.BACKEND / "src"
 LIMIT = 500
 LOG_METHODS = frozenset(
     {"debug", "info", "warning", "warn", "error", "exception", "critical", "fatal", "log"}
@@ -219,6 +222,29 @@ def test_crawl_return_limit() -> None:
         [function] = [n for n in body if isinstance(n, ast.AsyncFunctionDef) and n.name == name]
         lines = _return_lines(function)
         assert len(lines) <= 6, f"{name} — возвраты в строках {lines}"
+
+
+def test_rules_in_mutants_read_original_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Перенесённые правила читают исходное дерево при наличии испорченной копии рядом."""
+    backend = tmp_path / "backend"
+    original = backend / "src"
+    mutant = backend / "mutants" / "src"
+    tests = backend / "mutants" / "tests"
+    for folder in (original, mutant, tests):
+        folder.mkdir(parents=True)
+    (original / "sample.py").write_text("import math\n", encoding="utf-8")
+    broken = "import sys\ntry: work()\nexcept Exception: pass\n"
+    (mutant / "sample.py").write_text(broken, encoding="utf-8")
+    copied = tests / "test_source_rules.py"
+    shutil.copyfile(__file__, copied)
+    monkeypatch.setattr(dbtools, "BACKEND", backend)
+    rules = runpy.run_path(str(copied))
+    assert differences(rules["scan"](mutant), {}) == ["sample.py:3: except Exception без обработки"]
+    assert rules["SOURCE"] == original
+    rules["test_source_rules"]()
+    assert rules["_imports"]("sample") == {"math"}
 
 
 def test_empty_tree_is_refused(tmp_path: Path) -> None:

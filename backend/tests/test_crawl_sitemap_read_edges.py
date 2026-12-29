@@ -19,7 +19,9 @@ import asyncio
 import gzip
 import json
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -45,12 +47,17 @@ from test_crawl_sitemap_read import (
 )
 
 from ai_geo_audit import config
+from ai_geo_audit.audits.sitemap_summary import sitemap_summary
+from ai_geo_audit.audits.steps import Claim, ClaimState
+from ai_geo_audit.checks.stage import Work
 from ai_geo_audit.crawl.frontier import Frontier
 from ai_geo_audit.crawl.robots_read import ChainDeadlineError, bot_headers
 from ai_geo_audit.crawl.sitemap_inflate import inflate
 from ai_geo_audit.crawl.sitemap_read import FOREIGN_MAP, REPEAT, ReadingContext, read_sitemaps
 from ai_geo_audit.crawl.sitemap_record import FileRecord, Outcome, Source
+from ai_geo_audit.crawl.sitemap_state import InvalidSitemapStateError
 from ai_geo_audit.crawl.sitemap_status import reading_status
+from ai_geo_audit.worker import crawl_sitemaps
 
 TIME_OUT = not_read("время чтения карт вышло")
 BAD_LINE = not_read("негодный адрес карты")
@@ -71,6 +78,77 @@ def site(monkeypatch: pytest.MonkeyPatch) -> RobotsSite:
     fake = install_site(monkeypatch)
     fake.routes = defaultdict(lambda: [Reply(404)])
     return fake
+
+
+@pytest.mark.parametrize("paths", [None, "/a", {"/a": 1}])
+async def test_summary_rejects_non_list_paths_without_query(paths: object) -> None:
+    """№2910. Неверный формат путей не даёт сводки и не требует запроса страниц."""
+    session = AsyncMock()
+    result = await sitemap_summary(session, 1, {"paths": paths, "reading": "complete"})
+    assert result is None
+    session.execute.assert_not_called()
+
+
+@pytest.mark.parametrize("result", [None, {"paths": "/a"}, {"paths": ["/a", None]}])
+async def test_invalid_done_sitemap_cannot_fill_frontier(
+    site: RobotsSite, result: dict[str, object] | None
+) -> None:
+    """№2910. Повреждённый итог закрытого шага исключает повторное чтение и запись."""
+    claim = Mock(spec=Claim, state=ClaimState.DONE, result=result)
+    frontier = Mock(spec=Frontier)
+    guard = Mock()
+    save = AsyncMock()
+    with pytest.raises(crawl_sitemaps.MissingPageError):
+        await crawl_sitemaps.load_sitemaps(
+            Mock(spec=Work),
+            frontier,
+            lines(S_XML),
+            claim,
+            pause=0.0,
+            guard=guard,
+            save=save,
+        )
+    guard.assert_not_called()
+    save.assert_not_called()
+    frontier.add_sitemap.assert_not_called()
+    assert requested(site) == []
+
+
+async def test_guard_exit_without_sitemap_result_prevents_save(
+    site: RobotsSite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """№2910. После подавленной ошибки восстановления нет итога для сохранения."""
+    work = Mock(spec=Work)
+    frontier = Mock(spec=Frontier, start=START, limit=4, own=own)
+    claim = Mock(spec=Claim, state=ClaimState.TAKEN, number=7)
+    history = AsyncMock(return_value=[{}])
+    monkeypatch.setattr(crawl_sitemaps, "_history", history)
+    save = AsyncMock()
+    caught: list[int] = []
+
+    @asynccontextmanager
+    async def guard(current: Work, number: int) -> AsyncIterator[None]:
+        assert current is work
+        try:
+            yield
+        except InvalidSitemapStateError:
+            caught.append(number)
+
+    next_at = await crawl_sitemaps.load_sitemaps(
+        work,
+        frontier,
+        lines(S_XML),
+        claim,
+        pause=0.0,
+        guard=guard,
+        save=save,
+    )
+    assert next_at is None
+    assert caught == [7]
+    history.assert_awaited_once_with(work)
+    save.assert_not_called()
+    frontier.add_sitemap.assert_not_called()
+    assert requested(site) == []
 
 
 def freeze_clock(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -728,6 +728,32 @@ async def test_invalid_file_fields_prevent_resume(
     assert requested(site) == [S_XML]
 
 
+async def test_repeated_request_in_two_checkpoints_prevents_resume(site: RobotsSite) -> None:
+    """№2910. Две фиксации одного адреса исключают запрос следующей карты."""
+    urls = maps(site, 3)
+    rules = lines(*urls)
+    history: list[dict[str, object]] = []
+
+    async def keep(number: int, result: dict[str, object]) -> None:
+        assert number == len(history) + 1
+        history.append(result)
+
+    stopped = await read(rules, checkpoint=keep, halt=lambda: len(history) == 2)
+    assert stopped.interrupted
+    assert requested(site) == urls[:2]
+    first, second = history
+    raw = second["files"]
+    assert isinstance(raw, str)
+    [file] = json.loads(raw)
+    assert file["url"] == urls[1]
+    file["url"] = urls[0]
+    damaged = second | {"files": json.dumps([file])}
+    with pytest.raises(InvalidSitemapStateError):
+        await read(rules, history=(first, damaged), checkpoint=keep)
+    assert requested(site) == urls[:2]
+    assert len(history) == 2
+
+
 async def test_restored_pages_must_fit_memory_budget(
     site: RobotsSite, monkeypatch: pytest.MonkeyPatch
 ) -> None:

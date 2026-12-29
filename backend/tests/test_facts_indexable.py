@@ -52,8 +52,7 @@ def test_a1149_first_head_canonical_decides() -> None:
     body = '<body><link rel="canonical" href="/body"></body>'
     own = facts('<head><link rel="canonical" href="/p"></head>' + body)
     other = facts(
-        '<head><link rel="canonical" href="/first"><link rel="canonical" href="/p"></head>'
-        + body
+        '<head><link rel="canonical" href="/first"><link rel="canonical" href="/p"></head>' + body
     )
     foreign = facts('<head><link rel="canonical" href="https://other.example/"></head>' + body)
     assert reasons("/p", Outcome.READ, own) == []

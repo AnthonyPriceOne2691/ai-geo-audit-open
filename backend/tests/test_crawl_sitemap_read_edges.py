@@ -448,12 +448,12 @@ async def test_restored_redirect_key_preserves_path_and_query_case(site: RobotsS
         site,
         {
             "a.xml": moved(final),
-            "b.xml?v=X": index(child),
             "c.xml": index(alias, other_path, other_query),
-            "B.xml?v=X": urlset(at("/path")),
-            "b.xml?v=x": urlset(at("/query")),
+            "B.xml": urlset(at("/path")),
         },
     )
+    # RobotsSite выбирает ответ по хосту и пути, оба значения v идут на один маршрут.
+    site.serve("site.example/b.xml", Reply(200, index(child)), Reply(200, urlset(at("/query"))))
     history: list[dict[str, object]] = []
 
     async def save(number: int, result: dict[str, object]) -> None:
@@ -467,6 +467,52 @@ async def test_restored_redirect_key_preserves_path_and_query_case(site: RobotsS
     assert requested(site) == [first, final, child, other_path, other_query]
     assert [page.path for page in resumed.pages] == ["/path", "/query"]
     assert resumed.complete and not resumed.end and not resumed.interrupted
+
+
+@pytest.mark.parametrize("stop_after", [1, 2])
+async def test_redirect_keeps_earlier_index_cut_on_resume(
+    site: RobotsSite, stop_after: int
+) -> None:
+    """№2934. Освобождение места B не возвращает ранее отсечённую индексом I карту C."""
+    first, final, child = at("/a.xml"), at("/b.xml"), at("/c.xml")
+    rules = lines(I_XML, first, final)
+    routes: Routes = {
+        "i.xml": index(child),
+        "a.xml": moved(final),
+        "b.xml": urlset(at("/kept")),
+        "c.xml": urlset(at("/cut")),
+    }
+    serve(site, routes)
+    uninterrupted = await read(rules, files=3)
+    assert requested(site) == [I_XML, first, final]
+    assert [file.url for file in uninterrupted.files] == [I_XML, first]
+    assert uninterrupted.files[1].final_url == final
+    assert [page.path for page in uninterrupted.pages] == ["/kept"]
+    assert uninterrupted.end == "не дочитан: файлов больше 3"
+    assert not uninterrupted.complete and not uninterrupted.interrupted
+
+    site.requests.clear()
+    serve(site, routes)
+    history: list[dict[str, object]] = []
+
+    async def save(number: int, result: dict[str, object]) -> None:
+        assert number == len(history) + 1
+        history.append(json.loads(json.dumps(result)))
+
+    stopped = await read(rules, files=3, halt=lambda: len(history) == stop_after, checkpoint=save)
+    assert stopped.interrupted and not stopped.complete
+    assert len(history) == stop_after
+    assert requested(site) == ([I_XML] if stop_after == 1 else [I_XML, first, final])
+    assert history[0]["over"] is True
+    assert history[0]["queue"] == json.dumps([[first, Source.ROBOTS], [final, Source.ROBOTS]])
+    resumed = await read(rules, files=3, history=tuple(history), checkpoint=save)
+    assert requested(site) == [I_XML, first, final]
+    assert resumed == uninterrupted
+    assert len(history) == 2
+    last = history[1]
+    assert (last["requests"], last["files_left"], last["over"]) == (2, 1, True)
+    assert last["queue"] == "[]"
+    assert last["seen"] == json.dumps(sorted([I_XML, first]))
 
 
 def test_invalid_url_key_preserves_original_address() -> None:

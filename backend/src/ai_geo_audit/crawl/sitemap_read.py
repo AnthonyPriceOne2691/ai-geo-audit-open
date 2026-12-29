@@ -224,8 +224,9 @@ class _Reading(ReadingState):
                 self.files.append(item)
             else:
                 await self._visit(*item)
-        if self.over and not self.end:
-            self._ended()
+        if self.over and not self.end and not self._ended():
+            # Удаление повтора освободило место, но ранее отсечённая карта уже потеряна.
+            self.end = f"не дочитан: файлов больше {self.max_files}"
 
     async def _visit(self, url: str, source: Source) -> None:
         """Файл очереди: проверки перед запросом — до паузы и после неё (кончить могут попросить

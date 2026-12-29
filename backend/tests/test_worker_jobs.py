@@ -141,6 +141,32 @@ def test_a507_worker_logs_only_the_refusal_kind(
     assert_no_queue_names(caplog.text)
 
 
+def test_a507_worker_forwards_other_exceptions_to_rq_once(
+    client: Redis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Обычный сбой получает родительский обработчик с исходной задачей и трассировкой."""
+    worker = service.build(client)
+    job = make(client, "worker_jobs.ok")
+    calls: list[tuple[object, ...]] = []
+
+    def observe(self: Worker, task: Job, *exc_info: object) -> None:
+        calls.append((self, task, *exc_info))
+
+    monkeypatch.setattr(Worker, "handle_exception", observe)
+    with pytest.raises(ValueError) as caught:
+        int("synthetic-error")
+    error = caught.value
+    traceback = error.__traceback__
+    assert traceback is not None
+    worker.handle_exception(job, type(error), error, traceback)
+    [(owner, task, kind, exception, trace)] = calls
+    assert owner is worker
+    assert task is job
+    assert kind is ValueError
+    assert exception is error
+    assert trace is traceback
+
+
 def test_a507_listed_task_and_callback_run_as_in_rq(
     client: Redis, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -122,6 +122,25 @@ def test_a507_any_one_callback_outside_the_list_refuses_before_the_function(
     assert "worker_marker" not in sys.modules
 
 
+@pytest.mark.parametrize("callback", [False, True])
+def test_a507_worker_logs_only_the_refusal_kind(
+    client: Redis, callback: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Обработчик исключения воркера не дописывает имя функции из очереди к отказу."""
+    worker = service.build(client)
+    options = {"on_failure": Callback(PRIVATE_URL)} if callback else {}
+    job = make(client, MARKER, **options)
+    expected = REFUSED_CALLBACK if callback else REFUSED_TASK
+    with pytest.raises(JobRefusedError, match=f"^{expected}$") as refused:
+        job.perform()
+    error = refused.value
+    caplog.clear()
+    with caplog.at_level(logging.ERROR, logger="ai_geo_audit.worker"):
+        worker.handle_exception(job, type(error), error, error.__traceback__)
+    assert [r.getMessage() for r in caplog.records] == [f"отказ воркера: {expected}"]
+    assert_no_queue_names(caplog.text)
+
+
 def test_a507_listed_task_and_callback_run_as_in_rq(
     client: Redis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -255,6 +274,8 @@ def test_a507_list_refuses_foreign_functions_data_and_callbacks(
     assert REFUSED_CALLBACK in reason(client, address_cb)
     for refused in (foreign, listed_cb, foreign_cb, address, address_cb):
         assert_no_queue_names(reason(client, refused))
+    assert f"отказ воркера: {REFUSED_TASK}" in said
+    assert f"отказ воркера: {REFUSED_CALLBACK}" in said
     assert_no_queue_names(workertools.output(logs))
     assert sorted(p.name for p in marks.iterdir()) == []
     assert alive

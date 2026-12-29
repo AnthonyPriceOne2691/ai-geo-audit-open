@@ -517,15 +517,59 @@ describe('A1690: сбой фиксации, нет права и конец се
   });
 });
 
-describe('A1691: двойное нажатие шага — один запрос', () => {
-  /** Ответ, что ждёт знака теста: запрос в пути, пока тест не отпустит. */
-  function held(then: Reply): { reply: Reply; release: () => void } {
-    let release = (): void => undefined;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
+/** Ответ, что ждёт знака теста: запрос в пути, пока тест не отпустит. */
+function held(then: Reply): { reply: Reply; release: () => void } {
+  let release = (): void => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { reply: (seen) => gate.then(() => then(seen)), release };
+}
+
+describe('№2886: поздний ответ по другому набору', () => {
+  for (const [status, response, message] of [
+    [200, versionless(2, 'описание сохранено'), 'Набор «альфа» — Описание сохранено'],
+    [
+      404,
+      { detail: 'Такого набора нет', kind: 'not-found', retry: false },
+      'Набор «альфа» — Набора уже нет',
+    ],
+  ] as const) {
+    it(`Ответ ${status} по «альфа» сохраняет экран и ввод «Бета»`, async () => {
+      const user = await openCard(ALPHA);
+      const gate = held(json(status, response));
+      answer('POST', DESCRIPTION, gate.reply);
+      answer('GET', setPath(BETA.id), json(200, BETA));
+      await user.click(button('Изменить описание'));
+      const first = screen.getByRole('textbox', { name: 'Описание' });
+      await user.clear(first);
+      await user.type(first, 'Правка А');
+      await user.click(button('Сохранить описание'));
+      await waitFor(() => expect(requests(DESCRIPTION)).toHaveLength(1));
+      expect(bodyOf(DESCRIPTION)).toEqual({ description: 'Правка А' });
+
+      await user.click(button('К списку наборов'));
+      await user.click(await screen.findByRole('button', { name: BETA.name }));
+      const beta = await cardOf(BETA.name);
+      await user.click(button('Изменить описание'));
+      const field = within(beta).getByRole('textbox', { name: 'Описание' });
+      await user.type(field, 'Правка Б');
+      expect(field).toHaveValue('Правка Б');
+
+      gate.release();
+      await outcomeLine(message);
+      expect(screen.getByRole('region', { name: BETA.name })).toBe(beta);
+      expect(within(beta).getByRole('textbox', { name: 'Описание' })).toBe(field);
+      expect(field).toHaveValue('Правка Б');
+      expect(field).toBeEnabled();
+      expect(screen.queryByRole('region', { name: ALPHA.name })).toBeNull();
+      expect(requests(DESCRIPTION)).toHaveLength(1);
+      expect(requests().filter((request) => request.method === 'POST')).toHaveLength(1);
     });
-    return { reply: (seen) => gate.then(() => then(seen)), release };
   }
+});
+
+describe('A1691: двойное нажатие шага — один запрос', () => {
 
   const CASES: [string, SetCard, string, string, string][] = [
     ['Опубликовать', ALPHA, PUBLISH, YES, ''],

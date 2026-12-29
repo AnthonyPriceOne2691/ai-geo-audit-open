@@ -15,7 +15,7 @@ import {
   useWrite,
   type Write,
 } from '../api/failure';
-import { SETS_KEY, type Outcome } from '../api/sets';
+import { SETS_KEY, type Outcome, type SetCard } from '../api/sets';
 import { Countdown, RefusalBox } from '../theme/refusal';
 import { words } from '../words';
 
@@ -24,8 +24,8 @@ const SAY = words.sets;
 /** Место раздела: список, карточка набора или сборка — нового (`id` `null`) или своего. */
 export type View = { at: 'list' } | { at: 'card'; id: number } | { at: 'build'; id: number | null };
 
-/** Перейти на место со строкой исхода или без неё. */
-export type Go = (view: View, line?: string | null) => void;
+/** При смене посещения показать только поздний итог, сохранив текущие поля. */
+export type Go = (view: View, line?: string | null, lateLine?: string) => void;
 
 /** Исход шага словами сервиса, с заглавной буквы: у сервиса они продолжают строку команды; без
  *  записи — «Без изменений» (A1687). */
@@ -54,17 +54,22 @@ export function useSteps(go: Go, here: View): Steps {
   };
   const step: Steps['step'] = (call, next) =>
     write.run(async () => {
+      const id = here.at === 'list' ? null : here.id;
+      const card = id === null ? undefined : client.getQueryData<SetCard>([...SETS_KEY, 'set', id]);
+      const source = card?.name ?? (id === null ? null : SAY.setNumber(id));
       let view: View = { at: 'list' };
       let line: string = SAY.gone;
+      let lateLine: string = SAY.goneLate;
       try {
         const outcome = await call();
         view = next(outcome);
         line = outcomeLine(outcome);
+        lateLine = line;
       } catch (error) {
         if (failureOf(error).kind !== 'gone') throw error;
       }
       await stale();
-      go(view, line);
+      go(view, line, source === null ? lateLine : SAY.lateOutcome(source, lateLine));
     });
   return { ...write, step, refresh: () => void stale().then(() => go(here)) };
 }

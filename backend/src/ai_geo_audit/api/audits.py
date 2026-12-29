@@ -30,7 +30,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, PlainSerializer, model_validator
 from pydantic_core import PydanticCustomError
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ai_geo_audit import config
@@ -43,10 +43,11 @@ from ai_geo_audit.audits.listing import Item, Listing, ListRequest, read_list
 from ai_geo_audit.audits.models import WORDS, AuditMode, AuditStatus, LogsAiBots
 from ai_geo_audit.audits.ordering import STATUSES, View
 from ai_geo_audit.audits.stage_names import TITLES
-from ai_geo_audit.checks.models import CheckResult
+from ai_geo_audit.checks.models import CheckResult, CheckResultPage
 from ai_geo_audit.checks.summary import summary
 from ai_geo_audit.checks.verdict import Status
 from ai_geo_audit.queue import ring
+from ai_geo_audit.reports.source import PAGE_ORDER
 from ai_geo_audit.reports.state import read_xls
 from ai_geo_audit.storage.engine import get_engine
 from ai_geo_audit.storage.session import session_scope
@@ -159,6 +160,8 @@ class CardResults(BaseModel):
     total: int
     counts: dict[Status, int]
     statuses: dict[str, Status]
+    #: Выводы проверок на листе «Страницы» без строки заголовков.
+    page_rows: int
 
 
 class AuditCard(ListItem):
@@ -256,6 +259,17 @@ async def _results(session: AsyncSession, found: Card) -> CardResults | None:
     number = found.item.id
     query = select(CheckResult.code, CheckResult.status).where(CheckResult.audit_id == number)
     statuses: dict[str, Status] = dict((await session.execute(query)).all())
+    pages = (
+        select(func.count())
+        .select_from(CheckResultPage)
+        .join(CheckResult, CheckResult.id == CheckResultPage.result_id)
+        .where(
+            CheckResult.audit_id == number,
+            CheckResult.pages_ok.is_not(None),
+            CheckResultPage.status.in_(PAGE_ORDER),
+        )
+    )
+    page_rows = (await session.execute(pages)).scalar_one()
     total = await summary(session, number)
     return CardResults(
         edition=found.edition,
@@ -264,6 +278,7 @@ async def _results(session: AsyncSession, found: Card) -> CardResults | None:
         total=total.site.total,
         counts=dict(total.counts),
         statuses=statuses,
+        page_rows=page_rows,
     )
 
 

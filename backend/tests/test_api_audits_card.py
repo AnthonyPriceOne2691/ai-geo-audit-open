@@ -157,6 +157,24 @@ async def test_a963_a_missing_number_is_not_found(api: httpx.AsyncClient) -> Non
     )
 
 
+async def test_done_card_returns_only_its_own_check_statuses(api: httpx.AsyncClient) -> None:
+    """Готовая карточка отдаёт статусы своего аудита даже при совпадении кодов проверок."""
+    await insert_committed(
+        *BASE,
+        row(1, "done"),
+        row(2, "done"),
+        ("check_results", {"audit_id": 1, "code": "13", "status": "ok", "basis": "finding"}),
+        ("check_results", {"audit_id": 1, "code": "18", "status": "no_data", "basis": "empty"}),
+        ("check_results", {"audit_id": 2, "code": "13", "status": "no_data", "basis": "empty"}),
+        ("check_results", {"audit_id": 2, "code": "29", "status": "ok", "basis": "finding"}),
+    )
+    first = await api.get("/api/audits/1")
+    second = await api.get("/api/audits/2")
+    assert (first.status_code, second.status_code) == (200, 200)
+    assert first.json()["results"]["statuses"] == {"13": "ok", "18": "no_data"}
+    assert second.json()["results"]["statuses"] == {"13": "no_data", "29": "ok"}
+
+
 def _xls(
     number: int,
     version: int,

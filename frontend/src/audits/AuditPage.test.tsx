@@ -370,11 +370,13 @@ describe('запрос карточки', () => {
   });
 });
 
-describe('Сводка и книга аудита', () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
+function restoreBookMocks(): void {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+}
+
+describe('Сводка и доступность книги аудита', () => {
+  afterEach(restoreBookMocks);
 
   it.each([
     ['none', 'Книги нет'],
@@ -420,6 +422,10 @@ describe('Сводка и книга аудита', () => {
     expect(within(card).getByText('Проверено 0 из 17')).toBeVisible();
     expect(within(card).getByRole('button', { name: DOWNLOAD })).toBeEnabled();
   });
+});
+
+describe('Скачивание книги из карточки аудита', () => {
+  afterEach(restoreBookMocks);
 
   it('двойное нажатие сохраняет один файл с именем сервера и освобождает URL', async () => {
     const card = await shown(CARDS.done);

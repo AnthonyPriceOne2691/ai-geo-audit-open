@@ -88,7 +88,9 @@ describe('Получение книги аудита', () => {
     await expect(fetchXls(id)).rejects.toMatchObject({ kind: 'path' });
     expect(requests()).toHaveLength(0);
   });
+});
 
+describe('Проверка ответа при скачивании книги аудита', () => {
   const unsafe = ['../report.xlsx', 'other.xlsm', 'a..b.xlsx', 'a/b.xlsx', 'a\\b.xlsx', ''];
   it.each(unsafe)('отклоняет небезопасное имя «%s»', async (name) => {
     answer('GET', PATH, () => book(name));

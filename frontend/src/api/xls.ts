@@ -62,6 +62,15 @@ function refusalError(response: Response, token: string | undefined): ApiError {
   return new ApiError('server', text, { status });
 }
 
+/** Браузер распаковывает тело, поэтому длину сверяем только для ответа без кодирования. */
+function checkBody(response: Response, blob: Blob): void {
+  const length = response.headers.get('content-length');
+  const encoded = response.headers.has('content-encoding');
+  if (blob.size === 0 || (!encoded && length !== null && Number(length) !== blob.size)) {
+    throw new ApiError('no-response', words.xls.interrupted);
+  }
+}
+
 async function download(id: number, signal: AbortSignal): Promise<XlsFile> {
   const token = readPass()?.token;
   const headers: Record<string, string> = { Accept: XLSX_MIME };
@@ -81,12 +90,24 @@ async function download(id: number, signal: AbortSignal): Promise<XlsFile> {
   if (!response.ok) throw refusalError(response, token);
   const name = fileName(response);
   const blob = await response.blob();
-  const length = response.headers.get('content-length');
-  const encoded = response.headers.has('content-encoding');
-  if (blob.size === 0 || (!encoded && length !== null && Number(length) !== blob.size)) {
+  checkBody(response, blob);
+  return { name, blob };
+}
+
+/** Сначала различаем отмену и истечение срока, затем прекращаем чтение при прочих сбоях. */
+function failDownload(
+  error: unknown,
+  caller: AbortSignal | undefined,
+  controller: AbortController,
+): never {
+  if (caller?.aborted) throw caller.reason as Error;
+  if (controller.signal.aborted) throw new ApiError('timeout', words.xls.timeout);
+  controller.abort();
+  if (error instanceof ApiError) throw error;
+  if (error instanceof TypeError || (error instanceof Error && error.name === 'AbortError')) {
     throw new ApiError('no-response', words.xls.interrupted);
   }
-  return { name, blob };
+  throw error;
 }
 
 /** Один срок на заголовки и тело. Отмена вызывающего сохраняет исходную причину. */
@@ -105,14 +126,7 @@ export async function fetchXls(id: number, caller?: AbortSignal): Promise<XlsFil
     // Даже если чтение Blob не реагирует на сигнал, ожидание завершится по общему сроку.
     return await Promise.race([download(id, signal), stopped]);
   } catch (error) {
-    if (caller?.aborted) throw caller.reason as Error;
-    if (signal.aborted) throw new ApiError('timeout', words.xls.timeout);
-    controller.abort();
-    if (error instanceof ApiError) throw error;
-    if (error instanceof TypeError || (error instanceof Error && error.name === 'AbortError')) {
-      throw new ApiError('no-response', words.xls.interrupted);
-    }
-    throw error;
+    failDownload(error, caller, controller);
   } finally {
     clearTimeout(timer);
     caller?.removeEventListener('abort', abort);

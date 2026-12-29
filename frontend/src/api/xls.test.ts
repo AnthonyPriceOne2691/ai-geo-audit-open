@@ -107,6 +107,26 @@ describe('Получение книги аудита', () => {
     });
   });
 
+  it('отклоняет пустое тело даже без объявленной длины', async () => {
+    const headers = book().headers;
+    headers.delete('Content-Length');
+    answer('GET', PATH, () => new Response(null, { headers }));
+    await expect(fetchXls(21)).rejects.toMatchObject({
+      kind: 'no-response',
+      message: words.xls.interrupted,
+    });
+  });
+
+  it('длина сжатого ответа может отличаться от размера распакованной книги', async () => {
+    const response = book();
+    response.headers.set('Content-Encoding', 'gzip');
+    response.headers.set('Content-Length', String(BYTES.length + 20));
+    answer('GET', PATH, () => response);
+    const file = await fetchXls(21);
+    expect(file.name).toBe(NAME);
+    expect(new Uint8Array(await file.blob.arrayBuffer())).toEqual(BYTES);
+  });
+
   it('перенаправление не открывает второй адрес', async () => {
     savePass(PASS);
     answer('GET', PATH, () => new Response(null, { status: 302, headers: { Location: '/' } }));
@@ -162,6 +182,28 @@ describe('Отказы при скачивании', () => {
       message: words.login.changePassword,
     });
     expect(readPass()).toEqual(PASS);
+  });
+
+  it('AbortError при чтении без отмены вызывающего означает обрыв связи', async () => {
+    const response = book();
+    const error = new Error('interrupted');
+    error.name = 'AbortError';
+    vi.spyOn(response, 'blob').mockRejectedValue(error);
+    answer('GET', PATH, () => response);
+    await expect(fetchXls(21)).rejects.toMatchObject({
+      kind: 'no-response',
+      message: words.xls.interrupted,
+    });
+    expect(requests()[0]?.init.signal?.aborted).toBe(true);
+  });
+
+  it('неожиданная ошибка чтения возвращается без подмены', async () => {
+    const response = book();
+    const error = new Error('unexpected');
+    vi.spyOn(response, 'blob').mockRejectedValue(error);
+    answer('GET', PATH, () => response);
+    await expect(fetchXls(21)).rejects.toBe(error);
+    expect(requests()[0]?.init.signal?.aborted).toBe(true);
   });
 
   it.each(['headers', 'body'])('обрыв связи при чтении %s', async (point) => {

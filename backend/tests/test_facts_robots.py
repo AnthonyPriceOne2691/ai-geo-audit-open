@@ -5,6 +5,9 @@ from __future__ import annotations
 import pytest
 from facts_sample import URL, UTF8, facts
 
+from ai_geo_audit.crawl.page_fetch import Outcome
+from ai_geo_audit.facts.indexable import reasons
+
 META = '<meta name="{}" content="{}">'
 
 
@@ -24,6 +27,33 @@ def test_a1132_directives(page: str, header: str | None, expected: dict[str, obj
     headers = UTF8 + ([("X-Robots-Tag", header)] if header else [])
     robots = facts(page, headers)["robots"]
     assert {key: robots.get(key) for key in expected} == expected
+
+
+@pytest.mark.parametrize(
+    ("header", "noindex", "limit"),
+    [
+        ("noindex, max-snippet:0", True, 0),
+        ("max-snippet:0, noindex", True, 0),
+        ("googlebot: noindex", True, None),
+        ("otherbot: noindex", False, None),
+        ("GoogleBot: noindex, max-snippet:0", True, 0),
+        ("otherbot: noindex, max-snippet:0", False, None),
+        ("unavailable_after: 25 Jun 2030 15:00:00 GMT, noindex", True, None),
+        ("noindex, unavailable_after: 25 Jun 2030 15:00:00 GMT", True, None),
+    ],
+)
+def test_a1132_header_bot_prefix_before_first_comma(
+    header: str, noindex: bool, limit: int | None
+) -> None:
+    """№2411. Двоеточие следующей директивы не меняет область действия заголовка."""
+    page = facts("", [*UTF8, ("X-Robots-Tag", header)])
+    robots = page["robots"]
+    assert robots["raw"] == [["X-Robots-Tag", header]]
+    assert robots["noindex"] is noindex
+    assert robots["nofollow"] is False
+    assert robots["nosnippet"] is (limit == 0)
+    assert robots.get("max_snippet") == limit
+    assert reasons("/", Outcome.READ, page) == (["noindex"] if noindex else [])
 
 
 def test_a1132_other_bot_in_raw() -> None:

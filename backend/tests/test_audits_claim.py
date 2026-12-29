@@ -11,7 +11,7 @@ import asyncio
 import contextlib
 import time
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 
 import asyncpg
@@ -21,11 +21,15 @@ import pytest
 from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
-from test_audits_models import AUDIT, BASE, insert_committed
+from test_audits_listing import read
+from test_audits_models import AUDIT, BASE, insert_committed, insert_rows
+from test_sets_models import connect
 
+from ai_geo_audit.audits.card import read_card
 from ai_geo_audit.audits.claim import Claimed, claim
 from ai_geo_audit.audits.domain import AuditRefusedError
 from ai_geo_audit.audits.models import Audit, AuditStatus
+from ai_geo_audit.audits.ordering import View
 from ai_geo_audit.audits.status import change_status
 from ai_geo_audit.settings import registry, values
 from ai_geo_audit.settings.values import SettingInvalid
@@ -325,6 +329,98 @@ async def holding_claim() -> AsyncIterator[None]:
             await lock.rollback()
     finally:
         await conn.close()
+
+
+async def test_claim_starts_after_creation_during_four_seconds_of_waiting(
+    committed: AsyncEngine,
+) -> None:
+    """№2503, п. 2. Пока захват ждёт, держатель замка создаёт и фиксирует аудит.
+    Журнал хранит начало транзакции захвата, карточка — время фактического старта.
+    """
+    await insert_committed(*BASE)
+    holder = await connect()
+    try:
+        await holder.execute("SELECT pg_advisory_lock($1)", locks.AUDIT_CLAIM)
+        async with asyncio.timeout(15), asyncio.TaskGroup() as tasks:
+            pending = tasks.create_task(take(committed, job(1)))
+            waiting = (
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'"
+                " AND objid = $1 AND NOT granted"
+                " AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
+            )
+            waiters = await asyncio.wait_for(dbtools.lock_waiters(locks.AUDIT_CLAIM), timeout=3)
+            assert waiters == 1
+            assert await holder.fetchval(waiting, locks.AUDIT_CLAIM) == 1
+            observed = await holder.fetchval("SELECT clock_timestamp()")
+            await holder.execute("SELECT pg_sleep(3)")
+            async with holder.transaction():
+                await insert_rows(holder, ("audits", AUDIT | {"id": 1}))
+            created = await holder.fetchval("SELECT created_at FROM audits WHERE id = 1")
+            await holder.execute("SELECT pg_sleep(1)")
+            assert await holder.fetchval(waiting, locks.AUDIT_CLAIM) == 1
+            before_release = await holder.fetchval("SELECT clock_timestamp()")
+            assert await holder.fetchval("SELECT pg_advisory_unlock($1)", locks.AUDIT_CLAIM)
+        assert pending.result() == taken(1, 1, N)
+        after_claim = await holder.fetchval("SELECT clock_timestamp()")
+        entered = await holder.fetchval(
+            "SELECT at FROM audit_transitions WHERE audit_id = 1 AND to_status = 'running'"
+        )
+        assert entered <= observed < created < before_release
+        assert before_release - observed >= timedelta(seconds=4)
+    finally:
+        await holder.close()
+
+    async with AsyncSession(committed) as session:
+        running = await session.get_one(Audit, 1)
+        started = running.started_at
+        assert running.status is AuditStatus.RUNNING
+        assert started is not None
+        assert created <= before_release <= started <= after_claim
+        finished = (await session.execute(text("SELECT now()"))).scalar_one()
+        changed = await change_status(session, running, AuditStatus.DONE)
+        assert changed.written
+        await session.commit()
+        card = await read_card(session, 1)
+    assert card is not None
+    [item] = (await read(committed, View.FINISHED)).items
+    assert item == card.item
+    assert (item.id, item.status) == (1, AuditStatus.DONE)
+    assert (item.created_at, card.started_at, item.finished_at) == (created, started, finished)
+    assert item.created_at <= card.started_at <= item.finished_at
+    assert item.fact == int((finished - entered).total_seconds())
+
+
+async def test_claim_keeps_first_start_and_moscow_day_on_resume(committed: AsyncEngine) -> None:
+    """№2503, п. 2. Соседние даты по Москве и первый старт продолженного аудита.
+    В списке проверяется дата создания, в карточке — также дата первого захвата.
+    """
+    moscow = timezone(timedelta(hours=3))
+    midnight = datetime(2026, 12, 9, 21, tzinfo=UTC)
+    previous = midnight - timedelta(seconds=2)
+    created = midnight + timedelta(seconds=1)
+    started = midnight + timedelta(seconds=2)
+    await insert_committed(
+        *BASE,
+        audit("previous", id=1, created_at=previous),
+        audit("resume", id=2, created_at=created, started_at=started, stage="b", job_id=job(7)),
+    )
+    assert await take(committed, job(8)) == taken(2, 1, N)
+    async with AsyncSession(committed) as session:
+        card = await read_card(session, 2)
+    assert card is not None
+    assert (card.started_at, card.item.stage) == (started, "b")
+    assert card.started_at.astimezone(moscow).date() == date(2026, 12, 10)
+    resumed, earlier = (await read(committed)).items
+    assert (resumed.id, resumed.created_at, earlier.id, earlier.created_at) == (
+        2,
+        created,
+        1,
+        previous,
+    )
+    assert resumed.created_at == card.item.created_at
+    assert resumed.created_at.astimezone(moscow).date() == date(2026, 12, 10)
+    assert earlier.created_at.astimezone(moscow).date() == date(2026, 12, 9)
+    assert (await state())["resume"] == (2, "running", job(8), "b", started)
 
 
 async def test_a521_a_held_claim_lock_waits_five_seconds_then_rolls_back(

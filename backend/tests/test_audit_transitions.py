@@ -7,12 +7,13 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 
 import asyncpg
 import dbtools
 import pytest
 from dbtools import public_tables, version
-from sqlalchemy import text
+from sqlalchemy import Connection, event, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from test_audits_claim import job, parallel, take
@@ -35,11 +36,27 @@ SEQUENCE = "pg_get_serial_sequence('audit_transitions', 'id')::regclass"
 
 async def test_a964_every_way_of_writing_the_status_leaves_its_row(committed: AsyncEngine) -> None:
     """A964: создание `create_audit` — «— → в очереди», захват — «в очереди → в работе», сырой
-    `UPDATE audits SET status` — «в работе → на паузе»; все три без автора. Время строки — время
-    её транзакции: `created_at` аудита, `started_at` захвата, `now()` транзакции сырой команды."""
-    await first(committed)
-    await parallel(committed, 1)
-    await take(committed, job(1))
+    `UPDATE audits SET status` — «в работе → на паузе». Все три без автора.
+    Время каждого перехода сверяем с `now()` соответствующей транзакции до фиксации.
+    После A759 `created_at` отражает момент вставки аудита.
+    """
+    moments: list[datetime] = []
+
+    def remember_transaction(connection: Connection) -> None:
+        moments.append(connection.execute(text("SELECT now()")).scalar_one())
+
+    event.listen(committed.sync_engine, "commit", remember_transaction)
+    try:
+        await first(committed)
+        # Последняя фиксация first — создание аудита после подготовки набора.
+        creation_at = moments[-1]
+        await parallel(committed, 1)
+        moments.clear()
+        claimed = await take(committed, job(1))
+    finally:
+        event.remove(committed.sync_engine, "commit", remember_transaction)
+    assert claimed.number == 1
+    [claim_at] = moments
     conn = await connect()
     try:
         async with conn.transaction():
@@ -48,9 +65,10 @@ async def test_a964_every_way_of_writing_the_status_leaves_its_row(committed: As
         created, started = await conn.fetchrow("SELECT created_at, started_at FROM audits")
     finally:
         await conn.close()
+    assert creation_at <= created <= claim_at < started <= raw_at
     assert await fetch(JOURNAL) == [
-        (1, None, "queued", created, None),
-        (1, "queued", "running", started, None),
+        (1, None, "queued", creation_at, None),
+        (1, "queued", "running", claim_at, None),
         (1, "running", "paused", raw_at, None),
     ]
 

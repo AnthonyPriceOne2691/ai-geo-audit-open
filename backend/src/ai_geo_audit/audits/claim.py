@@ -122,7 +122,7 @@ async def _work(
         .limit(1)
         .execution_options(populate_existing=True)
     )
-    # Если пауза опередила захват, один раз перечитываем очередь под тем же замком.
+    # Если пауза или отмена опередила захват, один раз перечитываем очередь под тем же замком.
     for attempt in range(2):
         audit = (await session.execute(first)).scalar()
         if audit is None:
@@ -130,14 +130,15 @@ async def _work(
         changed = await change_status(session, audit, AuditStatus.RUNNING)
         if changed.written:
             break
-        if attempt == 1 or changed.status is not AuditStatus.PAUSED:
+        if attempt == 1 or changed.status not in (AuditStatus.PAUSED, AuditStatus.CANCELLED):
             return Claimed(None, running, limit, changed.words)
     columns = (
         update(Audit)
         .where(Audit.id == audit.id)
         .values(
             job_id=job_id,
-            started_at=func.coalesce(Audit.started_at, func.now()),
+            # Начало транзакции могло предшествовать созданию аудита во время ожидания замка.
+            started_at=func.coalesce(Audit.started_at, func.clock_timestamp()),
             stage=func.coalesce(Audit.stage, first_stage),
         )
         .execution_options(synchronize_session=False)

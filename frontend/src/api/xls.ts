@@ -145,7 +145,7 @@ export async function fetchXls(id: number, caller?: AbortSignal): Promise<XlsFil
     // Даже если чтение Blob не реагирует на сигнал, ожидание завершится по общему сроку.
     return await Promise.race([download(id, signal), stopped]);
   } catch (error) {
-    failDownload(error, caller, controller);
+    return failDownload(error, caller, controller);
   } finally {
     clearTimeout(timer);
     caller?.removeEventListener('abort', abort);

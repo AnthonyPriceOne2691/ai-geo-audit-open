@@ -40,10 +40,11 @@ CRUMBS_FROM: Final = 2
 
 
 def navigation(facts: Mapping[str, object], limits: Mapping[str, Decimal]) -> Finding:
-    """Вывод правила 28: тупик и пропавшие крошки; доказанная причина сильнее обрезки другой."""
+    """Правило 28. Ссылка на свой путь не выводит из тупика. Доказанная причина сильнее обрезки."""
     depth, cut = count(facts.get("depth")), _cut(facts)
     reasons, missing = [], False
-    if not _paths(facts, "internal"):
+    final_path = facts.get("final_path")
+    if not any(path != final_path for path in _paths(facts, "internal")):
         missing = not cut.isdisjoint(LINKS_CUT)
         reasons += [] if missing else ["тупик: внутренних ссылок нет"]
     deep = depth is None or depth >= CRUMBS_FROM

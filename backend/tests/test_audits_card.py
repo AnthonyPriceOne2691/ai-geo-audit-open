@@ -18,7 +18,13 @@ from test_sets_models import NAME
 
 from ai_geo_audit.audits import stage_names, timeline
 from ai_geo_audit.audits.card import read_card
+from ai_geo_audit.audits.closing import finish_step
+from ai_geo_audit.audits.models import StepKind
 from ai_geo_audit.audits.ordering import View
+from ai_geo_audit.audits.sitemap_summary import SitemapSummary, reading_status
+from ai_geo_audit.audits.steps import claim_step
+from ai_geo_audit.crawl.sitemap_parse import TOO_MANY
+from ai_geo_audit.crawl.sitemap_record import FileRecord, Outcome, SitemapRecord, Source
 
 
 async def test_read_card_takes_one_snapshot_and_says_the_reason(
@@ -97,3 +103,60 @@ async def test_the_card_says_the_same_numbers_as_the_list(
     }
     listed = (await read(committed)).items + (await read(committed, View.FINISHED)).items
     assert items == {item.id: item for item in listed}
+
+
+@pytest.mark.parametrize(
+    ("end", "code", "reason"),
+    [
+        ("файлов больше 3", "files", "Достигнут предел числа файлов карты"),
+        ("адресов больше 5", "urls", "Достигнут предел числа адресов карты"),
+        ("дольше 1 с", "time", "Вышло время чтения карты"),
+        ("превышен размер", "size", "Карта превышает допустимый размер"),
+    ],
+)
+async def test_card_keeps_sitemap_limit_and_legacy_paths(
+    committed: AsyncEngine, end: str, code: str, reason: str
+) -> None:
+    await insert_committed(*BASE, row(1, "done", t(9)), row(2, "done", t(9)))
+    record = SitemapRecord(end=f"не дочитан: {end}")
+    assert reading_status(record) == code
+    async with AsyncSession(committed) as session:
+        async with session.begin():
+            for number, extra in ((1, {"reading": code}), (2, {})):
+                claim = await claim_step(session, number, StepKind.PAGE, "sitemaps")
+                result = {"paths": ["/first", "/first", "/other"]} | extra
+                assert (await finish_step(session, claim.number, result)).written
+        current = await read_card(session, 1)
+        legacy = await read_card(session, 2)
+    assert current is not None and current.sitemap == SitemapSummary(2, reason, ())
+    assert legacy is not None
+    assert legacy.sitemap == SitemapSummary(2, "Сведения о полноте карты не сохранены", ())
+
+
+@pytest.mark.parametrize(
+    ("outcome", "options", "expected"),
+    [
+        (Outcome.READ, {}, "complete"),
+        (Outcome.READ, {"truncated": True}, "size"),
+        (Outcome.READ, {"signs": (TOO_MANY,)}, "urls"),
+        (Outcome.READ, {"signs": ("XML не разобран: marker",)}, "broken"),
+        (Outcome.NOT_MAP, {}, "broken"),
+        (Outcome.CLOSED, {}, "closed"),
+        (Outcome.NOT_READ, {"reason": "marker"}, "unavailable"),
+        (Outcome.ABSENT, {}, "absent"),
+    ],
+)
+def test_sitemap_reading_uses_safe_codes(
+    outcome: Outcome, options: dict[str, Any], expected: str
+) -> None:
+    file = FileRecord("https://site.example/map", Source.ROBOTS, outcome, **options)
+    assert reading_status(SitemapRecord(files=(file,))) == expected
+
+
+def test_failed_guess_does_not_hide_the_index_error() -> None:
+    files = (
+        FileRecord("a", Source.GUESS, Outcome.NOT_MAP),
+        FileRecord("b", Source.GUESS, Outcome.READ),
+        FileRecord("c", Source.INDEX, Outcome.CLOSED),
+    )
+    assert reading_status(SitemapRecord(files=files)) == "closed"

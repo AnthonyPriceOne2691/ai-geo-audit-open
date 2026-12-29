@@ -14,8 +14,10 @@ import asyncio
 import concurrent.futures
 import contextlib
 import hashlib
+import io
 import signal
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import FrameType
@@ -23,7 +25,9 @@ from typing import Any
 
 import params_sample
 import pytest
+from openpyxl import load_workbook
 from reference_sample import insert_all, row
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from test_audits_create import SHIFT as CREATE_SHIFT
 from test_audits_create import SHOWN, execute, pairs, run
@@ -31,13 +35,14 @@ from test_audits_models import seed
 from test_sets_create import ids_of, raw_set
 from test_sets_models import NAME, connect
 
+from ai_geo_audit.audits.sitemap_summary import MissingPage, SitemapSummary
 from ai_geo_audit.checks.basis import describe
 from ai_geo_audit.checks.summary import summary
 from ai_geo_audit.checks.verdict import WORDS as CHECK_WORDS
 from ai_geo_audit.checks.verdict import Basis, Finding, Status, Tally
 from ai_geo_audit.reference.models import UNIT_WORDS, Importance, Scope, Unit
 from ai_geo_audit.reference.models import WORDS as REFERENCE_WORDS
-from ai_geo_audit.reports import source
+from ai_geo_audit.reports import numbers, source
 from ai_geo_audit.reports.data import Block, CheckRow, Counts, ReportData, Score, Summary
 from ai_geo_audit.reports.hide import hide
 from ai_geo_audit.reports.readback import Verdict, inspect
@@ -212,7 +217,7 @@ def expected_check(code: str) -> CheckRow:
         basis_text=describe(finding, unit=unit, tally=tally),
         value=item["value"],
         threshold=item["threshold"],
-        unit=None if unit is None else UNIT_WORDS[unit],
+        unit="%" if code == "12" else None if unit is None else UNIT_WORDS[unit],
         pages=None if tally is None else Counts(*tally),
         detail=item["detail"],
         recommendation=item["recommendation"],
@@ -246,6 +251,77 @@ async def test_a1014_each_check_row_carries_its_result(
     деталь и рекомендация итога."""
     data, _ = await read(committed, await audit_r(committed))
     assert list(data.checks) == [expected_check(code) for code in CODES]
+
+
+async def test_share_threshold_and_page_measurements_in_xlsx(
+    committed: AsyncEngine, audit_params: params_sample.Sample
+) -> None:
+    """№2392. Доля страниц измеряется в процентах, замеры сохраняют свои единицы."""
+    number = await audit_r(committed)
+    async with AsyncSession(committed) as session:
+        data = await report_data(session, number)
+        body = await asyncio.to_thread(build, data)
+    with io.BytesIO(body) as stream, contextlib.closing(load_workbook(stream)) as book:
+        checks = book["Проверки"]
+        assert checks["A3"].value == "12"
+        assert (checks["I3"].value, checks["J3"].value) == (10, "%")
+        assert "доля — 10\u00a0%" in checks["G3"].value
+        assert (checks["I2"].value, checks["J2"].value) == (2.5, "с")
+        pages = {
+            values[2]: values[4]
+            for values in book["Страницы"].iter_rows(min_row=2, values_only=True)
+            if values[0] == "12"
+        }
+        assert pages["/a%2Fb"] == "3\u00a0с; порог — 2,5\u00a0с"
+        assert pages["/q?x=д"] == "2700\u00a0мс; порог — 2500\u00a0мс"
+
+
+async def test_key_page_has_the_same_readable_path_on_both_sheets(
+    committed: AsyncEngine, audit_params: params_sample.Sample
+) -> None:
+    """№2397. Кириллица раскрывается одинаково, особые байты сохраняются в адресе."""
+    number = await audit_r(committed)
+    encoded = "/%D0%BA%D0%BE%D1%82%20%D0%B0%2F%FF?x=%D0%B4"
+    expected = "/кот%20а%2F%FF?x=д"
+    async with AsyncSession(committed) as session:
+        result_id = await session.scalar(
+            text(
+                "UPDATE check_results SET detail = :path"
+                " WHERE audit_id = :audit AND code = '14' RETURNING id"
+            ),
+            {"path": encoded, "audit": number},
+        )
+        assert result_id is not None
+        saved = await session.scalar(
+            text(
+                "UPDATE check_result_pages SET page = :path"
+                " WHERE result_id = :result AND page = '/' RETURNING page"
+            ),
+            {"path": encoded, "result": result_id},
+        )
+        assert saved == encoded
+        data = await report_data(session, number)
+        body = await asyncio.to_thread(build, data)
+        original = await session.execute(
+            text(
+                "SELECT r.detail, p.page FROM check_results r"
+                " JOIN check_result_pages p ON p.result_id = r.id"
+                " WHERE r.id = :result AND p.status = 'error'"
+            ),
+            {"result": result_id},
+        )
+        assert tuple(original.one()) == (encoded, encoded)
+    with io.BytesIO(body) as stream, contextlib.closing(load_workbook(stream)) as book:
+        checks = book["Проверки"]
+        assert checks["A5"].value == "14"
+        paths = [
+            values[2]
+            for values in book["Страницы"].iter_rows(min_row=2, values_only=True)
+            if values[0] == "14"
+        ]
+        assert paths == [expected]
+        assert checks["G5"].value == f"ошибка на ключевой странице {expected}"
+        assert checks["O5"].value == expected
 
 
 async def test_a1014_the_summary_is_the_summary_of_the_results(
@@ -427,6 +503,75 @@ async def test_a1710_entries_in_site_details_from_the_base_leave_the_file_releas
         data = hide(await report_data(session, number), stoplist)
         body = await asyncio.to_thread(build, data)
     assert (data.hidden.cells, inspect(body, stoplist)) == (6, Verdict(ok=True))
+
+
+async def test_sitemap_paths_are_hidden_and_checked_in_the_book(
+    committed: AsyncEngine, audit_params: params_sample.Sample
+) -> None:
+    number = await audit_r(committed)
+    stoplist = parse("sensitive-example\n")
+    missing = (MissingPage("/sensitive-example", 404), MissingPage("/gone", 410))
+    async with AsyncSession(committed) as session:
+        original = await report_data(session, number)
+        assert original.sitemap is None
+        data = hide(replace(original, sitemap=SitemapSummary(3, None, missing)), stoplist)
+        body = await asyncio.to_thread(build, data)
+    assert data.hidden.cells == 1
+    assert inspect(body, stoplist) == Verdict(ok=True)
+    assert numbers.verify(body, data) == Verdict(ok=True)
+    with io.BytesIO(body) as stream, contextlib.closing(load_workbook(stream)) as book:
+        sheet = book["Сводка"]
+        rows = list(sheet.iter_rows(max_col=2, values_only=True))
+        assert rows[-5:] == [
+            ("Адресов из карты сайта", 3),
+            ("Чтение карты", "Карта прочитана полностью"),
+            ("Ответ сайта", "Страница из карты"),
+            (404, "[скрыто]"),
+            (410, "/gone"),
+        ]
+        assert len(rows) - 4 == 28
+        assert sheet["B28"].value == 3
+        sheet["B28"].value = 4
+        changed = io.BytesIO()
+        book.save(changed)
+    verdict = numbers.verify(changed.getvalue(), data)
+    assert not verdict.ok
+    assert verdict.reason == numbers.DATA + " — лист книги «Сводка», ячейка B28"
+
+
+async def test_sitemap_shows_cyrillic_and_hides_readable_paths(
+    committed: AsyncEngine, audit_params: params_sample.Sample
+) -> None:
+    """Пути карты сохраняют служебные байты, а стоп-лист скрывает читаемое слово."""
+    number = await audit_r(committed)
+    encoded = "/%D0%BA%D0%BE%D1%82%20%D0%B0%2F%FF?x=%D0%B4"
+    forbidden = "/%D0%BA%D0%BE%D1%82%D0%B8%D0%BA"
+    expected = "/кот%20а%2F%FF?x=д"
+    missing = (MissingPage(encoded, 404), MissingPage(forbidden, 410))
+    original = SitemapSummary(2, None, missing)
+    readable = source._shown_sitemap(original)
+    visible = (MissingPage(expected, 404), MissingPage("/котик", 410))
+    assert readable == SitemapSummary(2, None, visible)
+    assert original.missing == (MissingPage(encoded, 404), MissingPage(forbidden, 410))
+    stoplist = parse("котик\n")
+    async with AsyncSession(committed) as session:
+        report = await report_data(session, number)
+        data = hide(replace(report, sitemap=readable), stoplist)
+        body = await asyncio.to_thread(build, data)
+    assert data.hidden.cells == 1
+    assert inspect(body, stoplist) == Verdict(ok=True)
+    assert numbers.verify(body, data) == Verdict(ok=True)
+    with io.BytesIO(body) as stream, contextlib.closing(load_workbook(stream)) as book:
+        sheet = book["Сводка"]
+        rows = list(sheet.iter_rows(max_col=2, values_only=True))
+        assert rows[-5:] == [
+            ("Адресов из карты сайта", 2),
+            ("Чтение карты", "Карта прочитана полностью"),
+            ("Ответ сайта", "Страница из карты"),
+            (404, expected),
+            (410, "[скрыто]"),
+        ]
+        assert sheet["B11"].value == 1
 
 
 def basis_text(code: str, path: str, _: str) -> str:

@@ -174,6 +174,7 @@ const RUNNING: AuditCard = {
   launched_by: { role: 'manager', email: null },
   started_at: dec('10T15:05'),
   reason: null,
+  file_state: 'none',
 };
 
 const FAILED: AuditCard = {
@@ -239,7 +240,19 @@ export const CARDS: Readonly<Record<AuditStatus | 'retry', AuditCard>> = {
     actions: ['resume', 'cancel'],
   },
   review: { ...RUNNING, status: 'review', progress: 99, ready_at: null, actions: [] },
-  done: DONE,
+  done: {
+    ...DONE,
+    file_state: 'ready',
+    results: {
+      edition: 3,
+      score: 73,
+      checked: 3,
+      total: 5,
+      counts: { ok: 1, attention: 1, error: 1, no_data: 1 },
+      statuses: { '1': 'ok', '2.1': 'attention', '3': 'error', '4.12': 'no_data' },
+      page_rows: 7,
+    },
+  },
   cancelled: {
     ...DONE,
     status: 'cancelled',

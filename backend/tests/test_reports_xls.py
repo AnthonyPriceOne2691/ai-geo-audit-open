@@ -14,6 +14,8 @@ import itertools
 import tempfile
 from collections.abc import Iterator
 from dataclasses import replace
+from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -87,7 +89,10 @@ def test_a1001_summary_passport_score_counts_blocks() -> None:
     assert (pairs["Набор проверок"], pairs["Версия набора"]) == ("Базовый", 3)
     assert (pairs["Редакция справочника"], pairs["Режим"]) == (7, "экономный")
     assert (pairs["Язык"], pairs["Страна"]) == ("ru", "KZ")
-    assert (pairs["Файл собран (UTC)"], pairs["Версия файла"]) == ("2026-12-11 10:00:00", 1)
+    built = pairs["Файл собран (МСК)"]
+    assert isinstance(built, Decimal)
+    assert float(built) == pytest.approx(46_367 + 13 / 24, abs=1e-9)
+    assert pairs["Версия файла"] == 1
     assert pairs["Скрыто ячеек"] == 0
     assert (pairs["Оценка сайта"], pairs["Проверено"], pairs["Всего проверок"]) == (58, 4, 6)
     words = sample.WORDS.status
@@ -96,6 +101,53 @@ def test_a1001_summary_passport_score_counts_blocks() -> None:
     assert lines[head + 1 :] == [
         ["Скорость", 47, 3, 3], ["Контент", 100, 1, 1], ["Внешние данные", "—", 0, 2, NO_SCORE],
     ]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("moment", "expected", "serial"),
+    [
+        (
+            datetime(2026, 12, 31, 20, 59, 59, 999999, tzinfo=UTC),
+            datetime(2026, 12, 31, 23, 59, 59),
+            46_388 - 1 / 86_400,
+        ),
+        (datetime(2026, 12, 31, 21, tzinfo=UTC), datetime(2027, 1, 1), 46_388),
+        (
+            datetime(2026, 12, 31, 21, 0, 1, tzinfo=UTC),
+            datetime(2027, 1, 1, 0, 0, 1),
+            46_388 + 1 / 86_400,
+        ),
+    ],
+)
+def test_a1001_moscow_midnight_excel_date(
+    moment: datetime, expected: datetime, serial: float
+) -> None:
+    """A1001: числовая дата B9 меняет сутки в московскую полночь, стиль сохраняет секунды."""
+    data = sample.full()
+    body = build(replace(data, passport=replace(data.passport, built_at=moment)))
+    sheet = sample.sheets(body)["Сводка"]
+    cell = next(item for item in sheet.iter(f"{sample.MAIN}c") if item.get("r") == "B9")
+    assert cell.get("t", "n") == "n"
+    assert cell.get("s") == "3"
+    value = cell.findtext(f"{sample.MAIN}v")
+    assert value is not None
+    assert float(value) == pytest.approx(serial, abs=1e-9)
+    styles = ElementTree.fromstring(sample.parts(body)["xl/styles.xml"])
+    formats = styles.find(f"{sample.MAIN}cellXfs")
+    assert formats is not None
+    assert len(formats) == int(formats.attrib["count"]) == 4
+    assert formats[3].get("numFmtId") == "164"
+    assert formats[3].get("applyNumberFormat") == "1"
+    book = openpyxl.load_workbook(io.BytesIO(body))
+    try:
+        summary = book["Сводка"]
+        assert summary["A9"].value == "Файл собран (МСК)"
+        assert summary["B9"].is_date
+        assert summary["B9"].number_format == "dd.mm.yyyy hh:mm:ss"
+        assert summary["B9"].value == expected
+        assert not summary["B10"].is_date
+    finally:
+        book.close()
 
 
 def test_a1001_hidden_count_is_final_after_pages_stream() -> None:

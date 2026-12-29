@@ -2,7 +2,7 @@
 этапом — одна фиксация (Р4); сбой этапа — причина новой сессией (Р5); потолок задачи — наружу (Р6);
 мягкий срок — от захвата этой задачей (Р7).
 
-Боевой список в Ч3.3 пуст (В5): этапы и их пачки — Части 4–7, тесты дают свой. Этап — имя (оно в
+Штатный путь — обход, разбор страниц, проверки сайта и файл отчёта. Этап — имя (оно в
 `stage` строки аудита), название для показа и функция; функция возвращает «кончен» или
 «остановлен» (флаг остановки внутри этапа). Каждая запись — своя короткая транзакция под `hold`:
 не держит — аудит сняли из «в работе» снаружи, откат, исход «потерян». Звонок по исходу — у задачи
@@ -28,19 +28,25 @@ from typing import Final, NamedTuple
 
 from rq.timeouts import JobTimeoutException
 from sqlalchemy import update
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from ai_geo_audit.audits.closing import LIMIT as ATTEMPT_LIMIT
 from ai_geo_audit.audits.closing import expire_step, finish_step
 from ai_geo_audit.audits.domain import AuditRefusedError
 from ai_geo_audit.audits.hold import hold, hold_answer
-from ai_geo_audit.audits.models import Audit, AuditStatus
+from ai_geo_audit.audits.models import Audit, AuditStatus, StepKind
+from ai_geo_audit.audits.stage_names import TITLES
 from ai_geo_audit.audits.status import change_status
 from ai_geo_audit.audits.steps import LIMIT as TRIES_LIMIT
 from ai_geo_audit.audits.steps import Claim, ClaimState, claim_step, next_attempt
+from ai_geo_audit.checks.registry import RULES
+from ai_geo_audit.checks.stage import run_checks
+from ai_geo_audit.facts.parse_pass import PassEnd, parse_pages
+from ai_geo_audit.facts.supplier import audit_facts
 from ai_geo_audit.reports.stage import run_file
 from ai_geo_audit.reports.state import FILE_STAGE
-from ai_geo_audit.worker import stop
+from ai_geo_audit.worker import crawl, stop
+from ai_geo_audit.worker.timing import ANSWER_MARGIN_SECONDS
 
 log = logging.getLogger("ai_geo_audit.worker")
 
@@ -48,9 +54,6 @@ NO_STAGES: Final = "этапов аудита ещё нет"
 NOT_LISTED: Final = "этап {}: нет в списке этапов"
 SOFT_LATE: Final = "этап {}: мягкий срок вышел"
 STAGE_FAILED: Final = "этап {}: сбой {}"
-#: Запас на запись ответа сверх срока запроса, с: вдвое больше предела ожидания замка действия
-#: (Ч3.5а) — ответ у самого срока не проигрывает закрытию попытки новой задачей.
-ANSWER_MARGIN_SECONDS: Final = 10
 
 
 class Ended(enum.Enum):
@@ -100,9 +103,55 @@ async def _file(work: Work) -> Ended:
 
 
 #: Готовый этап «файл»: в боевом списке он стоит только после проверок сайта (Ч4.5 и Ч5.2б).
-FILE: Final = Stage(FILE_STAGE, "Файл отчёта", _file)
-#: Боевой список этапов — пуст до Частей 4–7 (В5).
-STAGES: tuple[Stage, ...] = ()
+FILE: Final = Stage(FILE_STAGE, TITLES[FILE_STAGE], _file)
+
+
+async def _crawl(work: Work) -> Ended:
+    """Взятие попытки и запись ответа используют транзакции исполнителя."""
+
+    async def reserve(target: str, seconds: int, attempts: int) -> Claim | None:
+        return await take(
+            work,
+            StepKind.PAGE,
+            target,
+            limit_seconds=seconds,
+            max_attempts=attempts,
+        )
+
+    async def save(step: int, result: dict[str, object]) -> bool:
+        return await answer(work, step, result)
+
+    if await crawl.saved_end(work) is not None:
+        return Ended.DONE
+    end = await crawl.run_crawl(work, reserve, save)
+    if end is None or not await crawl.save_end(work, end):
+        return Ended.STOPPED
+    return Ended.DONE
+
+
+async def _parse(work: Work) -> Ended:
+    """Разбор уже записанных копий с остановкой перед пачкой."""
+    sessions = async_sessionmaker(work.engine, expire_on_commit=False)
+    end = await parse_pages(sessions, work.audit, work.job, stop=stop.stop_requested)
+    return Ended.DONE if end is PassEnd.FINISHED else Ended.STOPPED
+
+
+async def _checks(work: Work) -> Ended:
+    """Проверки набора аудита над его сохранёнными фактами."""
+    crawl_end = await crawl.saved_end(work)
+    facts = await audit_facts(work.engine, work.audit, crawl_end=crawl_end)
+    if stop.stop_requested():
+        return Ended.STOPPED
+    end = await run_checks(work, rules=RULES, facts=facts)
+    return Ended(end.value)
+
+
+STAGES: tuple[Stage, ...] = (
+    Stage("crawl", TITLES["crawl"], _crawl),
+    Stage("parse", TITLES["parse"], _parse),
+    Stage("checks", TITLES["checks"], _checks),
+    FILE,
+)
 #: Мягкий срок от захвата этой задачей, с (Р7); число — Ч4.5, до неё срока нет.
 SOFT_DEADLINE_SECONDS: float | None = None
 

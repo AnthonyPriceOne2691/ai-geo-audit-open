@@ -24,16 +24,17 @@ function useFailureText(error: Error | null, scope: string): string | null {
 }
 
 /** Ждём срок `Retry-After` отказа: до него «Повторить запрос» не нажимается (A808). */
-function useWaiting(error: Error | null, failedAt: number): boolean {
+export function useWaiting(error: Error | null, failedAt: number): boolean {
   const seconds = error instanceof ApiError ? error.retryAfter : null;
   const until = seconds === null ? 0 : failedAt + seconds * 1000;
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    const left = until - Date.now();
-    if (left <= 0) return undefined;
-    const timer = setTimeout(() => setNow(Date.now()), left);
+    if (now >= until) return undefined;
+    // Длинный срок ждём частями в пределах допустимой задержки таймера браузера.
+    const left = Math.max(0, until - Date.now());
+    const timer = setTimeout(() => setNow(Date.now()), Math.min(left, 2_147_483_647));
     return () => clearTimeout(timer);
-  }, [until]);
+  }, [now, until]);
   return now < until;
 }
 

@@ -13,14 +13,23 @@ from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
 from typing import Final, NamedTuple
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ai_geo_audit import config
 from ai_geo_audit.audits.closing import Closed, fail_step, finish_step
 from ai_geo_audit.audits.domain import AuditRefusedError
-from ai_geo_audit.audits.models import Audit, AuditSpeed, KeySource, SpeedStrategy, StepFailure
+from ai_geo_audit.audits.models import (
+    Audit,
+    AuditSpeed,
+    AuditStep,
+    KeySource,
+    SpeedStrategy,
+    StepFailure,
+    StepKind,
+    StepStatus,
+)
 from ai_geo_audit.audits.steps import AUDIT_NUMBER, NO_AUDIT, checked_number, is_clean
 from ai_geo_audit.config.startup_checks import PLACEHOLDER
 from ai_geo_audit.logs import register_config_secrets
@@ -29,6 +38,8 @@ from ai_geo_audit.speed.psi_parse import Crux, Kind, Lab, Metric, Outcome, Speed
 
 #: Имя ключа в реестре ключей сервисов.
 KEY_NAME: Final = "pagespeed"
+#: Попытка взята, но запрос не отправлен. Серия ответов остаётся прежней.
+BEFORE_REQUEST: Final = "обрыв до запроса PageSpeed"
 NO_KEY: Final = "ключ PageSpeed Insights не задан: впишите его в настройках или в окружение сервера"
 #: Самый длинный путь в байтах: с приставкой стратегии он ещё помещается в цель шага.
 MAX_PATH_BYTES: Final = 2040
@@ -155,6 +166,57 @@ async def close_speed(
     stored = await write_speed(session, audit_id, path, read, key=key)
     result = {"speed": stored.number, "outcome": stored.outcome.value}
     return await finish_step(session, step_id, result)
+
+
+async def form_stop(session: AsyncSession, audit_id: int, count: int) -> int | None:
+    """Последний шаг серии ошибок формы в порядке завершения попыток.
+
+    Строки без запроса и подтверждённые обрывы до отправки не участвуют. Отказ после
+    запроса с повтором хранится только в шаге и прерывает серию. Номер шага разрешает
+    совпадение времени завершения.
+    """
+    query = (
+        select(AuditStep.id, AuditSpeed.kind)
+        .select_from(AuditStep)
+        .outerjoin(
+            AuditSpeed,
+            (AuditSpeed.id == AuditStep.result["speed"].as_integer())
+            & (AuditSpeed.audit_id == AuditStep.audit_id),
+        )
+        .where(
+            AuditStep.audit_id == audit_id,
+            AuditStep.kind == StepKind.SPEED,
+            AuditStep.finished_at.is_not(None),
+            or_(
+                (AuditStep.status == StepStatus.FAILED) & (AuditStep.error != BEFORE_REQUEST),
+                AuditSpeed.key_source.is_not(None),
+            ),
+        )
+        .order_by(AuditStep.finished_at.desc(), AuditStep.id.desc())
+        .limit(count)
+    )
+    recent = (await session.execute(query)).all()
+    if len(recent) == count and all(row.kind is Kind.FORM for row in recent):
+        return recent[0].id
+    return None
+
+
+async def mark_form_alarm(session: AsyncSession, audit_id: int, step_id: int) -> bool:
+    """Однократно закрепить постановку тревоги за завершившим серию шагом аудита."""
+    mark = (
+        update(AuditStep)
+        .where(
+            AuditStep.id == step_id,
+            AuditStep.audit_id == audit_id,
+            AuditStep.kind == StepKind.SPEED,
+            AuditStep.status == StepStatus.DONE,
+            AuditStep.result["form_alarm"].as_boolean().is_(None),
+        )
+        .values(result=AuditStep.result.op("||")({"form_alarm": True}))
+        .returning(AuditStep.id)
+        .execution_options(synchronize_session=False)
+    )
+    return (await session.execute(mark)).scalar_one_or_none() is not None
 
 
 async def speed_rows(session: AsyncSession, audit_id: object, strategy: str) -> list[SpeedRow]:

@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from functools import partial
 from typing import Final, NamedTuple, cast
 
 from sqlalchemy import insert, select, text
@@ -21,7 +22,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ai_geo_audit import config
-from ai_geo_audit.audits import forecast
+from ai_geo_audit.audits import forecast, request_keys, rules
 from ai_geo_audit.audits.domain import AuditRefusedError, display
 from ai_geo_audit.audits.models import ACTIVE, WORDS, Audit, AuditMode, AuditStatus
 from ai_geo_audit.audits.params import Limits, Params, check_locale, check_params
@@ -62,6 +63,22 @@ REASONS: Final = (
 )
 
 
+class AuditBusyError(AuditRefusedError):
+    """Истёк предел ожидания замка или строки версии."""
+
+
+class AuditUnsetError(AuditRefusedError):
+    """Нет обязательной настройки сервера."""
+
+
+class FormError(AuditRefusedError):
+    """Причины отказа с именами полей формы."""
+
+    def __init__(self, reasons: dict[str, str]) -> None:
+        super().__init__("; ".join(reasons.values()))
+        self.reasons = reasons
+
+
 class AuditWriteError(RuntimeError):
     """Сбой до фиксации: транзакция откатилась, аудит не создан."""
 
@@ -79,6 +96,12 @@ class Created(NamedTuple):
     written: bool
 
 
+class Replayed(Created):
+    """Ключ совпал. Исход без новой записи отличается от занятой активной тройки."""
+
+    __slots__ = ()
+
+
 def _limits() -> Limits:
     """Пределы ввода из настроек в момент вызова, до базы: варианты и умолчание лимита страниц,
     пределы приоритетных страниц и конкурентов. Ключ не задан — отказ «не задан `<ключ>`»: вне боя
@@ -92,7 +115,7 @@ def _limits() -> Limits:
             config.need(audit, "competitors_max"),
         )
     except config.NotSetError as missing:
-        raise AuditRefusedError(str(missing)) from None
+        raise AuditUnsetError(str(missing)) from None
 
 
 def _forecast(params: Params) -> int:
@@ -102,11 +125,15 @@ def _forecast(params: Params) -> int:
     try:
         return forecast.seconds(AuditMode(params.mode), params.page_limit)
     except config.NotSetError as missing:
-        raise AuditRefusedError(str(missing)) from None
+        raise AuditUnsetError(str(missing)) from None
 
 
 async def create_audit(
-    session: AsyncSession, raw: Mapping[str, object], *, set_version_id: object
+    session: AsyncSession,
+    raw: Mapping[str, object],
+    *,
+    set_version_id: object = None,
+    launch: request_keys.Launch | None = None,
 ) -> Created:
     """Аудит «в очереди» по вводу человека и версии набора — порядок спеки. Создан — фиксация;
     «такой же» — исход без записи и откат; отказ — `AuditRefusedError` и откат; сбой —
@@ -114,12 +141,20 @@ async def create_audit(
     транзакции, сессия не в транзакции и замка `AUDIT_START` у неё нет."""
     if session.in_transaction():
         raise AuditRefusedError(NOT_FRESH)
-    params = check_params(raw, _limits())
-    seconds = _forecast(params)
-    if type(set_version_id) is not int:
-        raise AuditRefusedError(NO_SET)
+    if launch is None:
+        # Прямой вызов Ч3.1 проверяет ввод и номер версии до обращения к базе.
+        params = check_params(raw, _limits())
+        seconds = _forecast(params)
+        if type(set_version_id) is not int:
+            raise AuditRefusedError(NO_SET)
+        work = partial(_work, session, params, set_version_id, seconds)
+    else:
+        if set_version_id is not None:
+            raise AuditRefusedError("при запуске по ключу версию выбирает сервис")
+        work = partial(_requested, session, raw, launch)
     try:
-        outcome = await _work(session, params, set_version_id, seconds)
+        await _lock(session)
+        outcome = await work()
     except AuditRefusedError:
         await session.rollback()
         raise
@@ -137,9 +172,60 @@ async def create_audit(
     return outcome
 
 
-async def _work(session: AsyncSession, params: Params, version_id: int, seconds: int) -> Created:
-    """Шаги под замком по порядку спеки: версия и пара читаются раньше поиска такого же."""
-    await _lock(session)
+def _check_crawl(params: Params, limits: Limits, launch: request_keys.Launch) -> None:
+    """Право на параметры обхода определяет то же правило, что и у формы."""
+    if rules.can_crawl(launch.actor.role):
+        return
+    reasons = {}
+    if params.page_limit != limits.page_limit_default:
+        reasons["page_limit"] = "Предел страниц не по умолчанию ставят только Руководитель и Админ"
+    if params.ignore_robots:
+        reasons["ignore_robots"] = "Отключать robots.txt могут только Руководитель и Админ"
+    if reasons:
+        raise FormError(reasons)
+
+
+async def _active_version(session: AsyncSession, set_id: int) -> int:
+    """Выбираем активную версию именно запрошенного набора под замком создания."""
+    query = (
+        select(CheckSetVersion.id)
+        .where(CheckSetVersion.set_id == set_id, CheckSetVersion.status == VersionStatus.ACTIVE)
+        .with_for_update(read=True)
+    )
+    version_id = await session.scalar(query)
+    if version_id is None:
+        name = await session.scalar(select(CheckSet.name).where(CheckSet.id == set_id))
+        if name is None:
+            reason = f"набора № {set_id} нет — перечитайте наборы и выберите набор снова"
+        else:
+            reason = f"набор «{name}» сейчас не действует — выберите другой набор"
+        raise FormError({"set_id": reason})
+    return version_id
+
+
+async def _requested(
+    session: AsyncSession, raw: Mapping[str, object], launch: request_keys.Launch
+) -> Created:
+    """Ключ проверяем после ожидания AUDIT_START, до изменяемых условий нового запуска."""
+    saved = await request_keys.seen(session, launch)
+    if saved is not None:
+        number, status = saved
+        return Replayed(number, status, f"повтор запроса аудита № {number}", written=False)
+    limits = _limits()
+    params = check_params(raw, limits)
+    _check_crawl(params, limits, launch)
+    version_id = await _active_version(session, launch.set_id)
+    return await _work(session, params, version_id, _forecast(params), launch)
+
+
+async def _work(
+    session: AsyncSession,
+    params: Params,
+    version_id: int,
+    seconds: int,
+    launch: request_keys.Launch | None = None,
+) -> Created:
+    """Оба пути используют один замок, проверку версии, поиск тройки и фиксацию."""
     params = await _locale(session, params)
     revision = await _revision(session)
     version = await _version(session, version_id)
@@ -147,7 +233,12 @@ async def _work(session: AsyncSession, params: Params, version_id: int, seconds:
     same = await _same(session, params)
     if same is not None:
         return same
+    if launch is not None:
+        setting = text("SELECT set_config('ai_geo_audit.author', :author, true)")
+        await session.execute(setting, {"author": str(launch.actor.user_id)})
     number, status = await insert_audit(session, params, version_id, revision.id, seconds)
+    if launch is not None:
+        await request_keys.keep(session, launch, number)
     return Created(number, status, CREATED.format(number, WORDS[status]), written=True)
 
 
@@ -248,5 +339,5 @@ def _failure(failure: Exception) -> AuditRefusedError | AuditWriteError:
     """55P03 на замке или на строке версии — отказ «другая запись»; иное — «аудит не создан»."""
     sqlstate = getattr(failure.orig, "sqlstate", None) if isinstance(failure, DBAPIError) else None
     if sqlstate == _LOCK_NOT_AVAILABLE:
-        return AuditRefusedError(BUSY.format(LOCK_WAIT_SECONDS))
+        return AuditBusyError(BUSY.format(LOCK_WAIT_SECONDS))
     return AuditWriteError(WRITE_FAILED.format(type(failure).__name__))

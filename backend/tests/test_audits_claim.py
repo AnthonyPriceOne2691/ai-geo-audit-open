@@ -514,32 +514,41 @@ async def test_claim_failure_at_commit_rolls_back_and_goes_out_as_is(
     assert (still, again) == (False, holds)
 
 
-async def test_claim_whose_audit_left_the_queue_before_the_change_takes_none(
-    committed: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("pauses", [1, 2], ids=["take-second", "stop-after-retry"])
+async def test_claim_retries_once_when_pause_wins_the_status_change(
+    committed: AsyncEngine, monkeypatch: pytest.MonkeyPatch, pauses: int
 ) -> None:
-    """Без номера примера (решение ведущей 2026-12-09: «не записано» у `change_status` — откат,
-    его слова, номера нет, одна попытка на вызов): между выбором ждущего и сменой его ставит на
-    паузу другая фиксация — исход словами `change_status`, колонки захвата не тронуты, второй
-    ждущий ждёт."""
-    await insert_committed(*BASE, audit("e1"), audit("e2", minute=1))
+    """Пауза между выбором и сменой статуса допускает один повтор в том же вызове.
+    Если и второй аудит поставлен на паузу, третий остаётся в очереди.
+    """
+    await insert_committed(*BASE, audit("e1"), audit("e2", minute=1), audit("e3", minute=2))
+    attempts: list[int] = []
 
-    async def paused_first(session: AsyncSession, chosen: Any, to: Any) -> Any:
-        conn = await asyncpg.connect(dbtools._raw(dbtools.own_url()))
-        try:
-            await conn.execute("UPDATE audits SET status = 'paused' WHERE id = $1", chosen.id)
-        finally:
-            await conn.close()
+    async def pause_before_change(session: AsyncSession, chosen: Any, to: Any) -> Any:
+        attempts.append(chosen.id)
+        if len(attempts) <= pauses:
+            conn = await asyncpg.connect(dbtools._raw(dbtools.own_url()))
+            try:
+                await conn.execute("UPDATE audits SET status = 'paused' WHERE id = $1", chosen.id)
+            finally:
+                await conn.close()
         return await change_status(session, chosen, to)
 
-    monkeypatch.setattr("ai_geo_audit.audits.claim.change_status", paused_first)
-    said = await take(committed, job(1))
+    monkeypatch.setattr("ai_geo_audit.audits.claim.change_status", pause_before_change)
+    said = await asyncio.wait_for(take(committed, job(1)), timeout=15)
     found = await state()
-    words = f"статус не сменён: аудит № {found['e1'][0]} сейчас «на паузе» — перечитайте аудит"
-    assert said == Claimed(None, 0, N, words)
-    assert {name: row[1:] for name, row in found.items()} == {
-        "e1": ("paused", None, None, None),
-        "e2": ("queued", None, None, None),
-    }
+    first, second = found["e1"], found["e2"]
+    assert attempts == [first[0], second[0]]
+    assert first[1:] == ("paused", None, None, None)
+    assert found["e3"][1:] == ("queued", None, None, None)
+    if pauses == 1:
+        assert said == taken(second[0], 1, N)
+        assert second[1:4] == ("running", job(1), "a")
+        assert second[4] is not None
+    else:
+        words = f"статус не сменён: аудит № {second[0]} сейчас «на паузе» — перечитайте аудит"
+        assert said == Claimed(None, 0, N, words)
+        assert second[1:] == ("paused", None, None, None)
 
 
 # --- Сверх строк примеров (без номера): выжившие порчи прогона CI закрытого репозитория 2026-12-10

@@ -122,12 +122,16 @@ async def _work(
         .limit(1)
         .execution_options(populate_existing=True)
     )
-    audit = (await session.execute(first)).scalar()
-    if audit is None:
-        return Claimed(None, running, limit, NO_WAITING)
-    changed = await change_status(session, audit, AuditStatus.RUNNING)
-    if not changed.written:
-        return Claimed(None, running, limit, changed.words)
+    # Если пауза опередила захват, один раз перечитываем очередь под тем же замком.
+    for attempt in range(2):
+        audit = (await session.execute(first)).scalar()
+        if audit is None:
+            return Claimed(None, running, limit, NO_WAITING)
+        changed = await change_status(session, audit, AuditStatus.RUNNING)
+        if changed.written:
+            break
+        if attempt == 1 or changed.status is not AuditStatus.PAUSED:
+            return Claimed(None, running, limit, changed.words)
     columns = (
         update(Audit)
         .where(Audit.id == audit.id)

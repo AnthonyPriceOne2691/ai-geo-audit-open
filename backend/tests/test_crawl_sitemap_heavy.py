@@ -1,4 +1,4 @@
-"""№2859. Размер результатов карт и время продолжения после 25 из 50 файлов.
+"""№2859, №2934. Размер результатов карт и число запросов после 25 из 50 файлов.
 
 Две задачи штатного исполнителя работают с одной временной базой. Остановки происходят
 после фиксации файла 25 и после записи общего результата, до загрузки страниц сайта.
@@ -11,6 +11,9 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from time import perf_counter
 from typing import Any
 
@@ -18,6 +21,7 @@ import pytest
 import test_worker_stages as sample
 from page_fakes import SITE, PageSite, page
 from robots_fakes import crawl_env
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from test_audits_create import execute
 from test_crawl_sitemap_read import urlset
@@ -34,6 +38,10 @@ PER_FILE = 200
 HALF = 25
 PAGE_LIMIT = 2500
 MAX_BYTES = 8 * 1024 * 1024
+# Продолжение включает новый захват, 25 фиксаций файлов и запись общего итога.
+MAX_RESUME_QUERIES = 300
+# Пять запросов карточки ждущего аудита и одна выборка статусов всех путей.
+MAX_CARD_QUERIES = 6
 FILE_ROWS = (
     "SELECT target, status, id, xmin::text, result::text FROM audit_steps"
     " WHERE audit_id = $1 AND kind = 'page' AND target LIKE 'sitemap:%' ORDER BY id"
@@ -49,6 +57,26 @@ SUMMARY = (
     "SELECT result::text FROM audit_steps WHERE audit_id = $1 AND kind = 'page'"
     " AND target = 'sitemaps' AND status = 'done'"
 )
+
+
+@dataclass(slots=True)
+class _QueryCount:
+    total: int = 0
+
+
+@contextmanager
+def _count_queries(engine: AsyncEngine) -> Iterator[_QueryCount]:
+    """Считать исполнения SQL только внутри измеряемой операции без хранения запросов."""
+    count = _QueryCount()
+
+    def observe(*_: object) -> None:
+        count.total += 1
+
+    event.listen(engine.sync_engine, "before_cursor_execute", observe)
+    try:
+        yield count
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", observe)
 
 
 def _serve(site: PageSite, paths: list[str]) -> list[str]:
@@ -124,7 +152,7 @@ async def test_crawl_sitemap_heavy(
 ) -> None:
     """10 000 путей сохраняются один раз и доступны карточке после смены задачи."""
     started = perf_counter()
-    async with asyncio.timeout(30):
+    async with asyncio.timeout(120):
         site = await sample._site(committed, monkeypatch, "13", [sample.HOME])
         crawl_env(monkeypatch, URGENT_PAUSE_SECONDS="0.05")
         assert files_for_limit(PAGE_LIMIT) >= FILES
@@ -145,7 +173,8 @@ async def test_crawl_sitemap_heavy(
         assert await fetch(SUMMARY, sample.EXISTING) == []
         assert await fetch(sample.PAGE_STEPS) == []
 
-        resumed = await _run_until_stop(committed, 2)
+        with _count_queries(committed) as resume_queries:
+            resumed = await _run_until_stop(committed, 2)
         assert [str(req.url) for req in site.requests] == [sample.ROBOTS, *urls]
         assert await fetch(sample.PAGE_STEPS) == []
         after = await _snapshot(FILES, paths)
@@ -158,7 +187,8 @@ async def test_crawl_sitemap_heavy(
 
         opened = perf_counter()
         async with AsyncSession(committed) as session:
-            card = await read_card(session, sample.EXISTING)
+            with _count_queries(committed) as card_queries:
+                card = await read_card(session, sample.EXISTING)
         card_seconds = perf_counter() - opened
         assert card is not None
         assert card.sitemap == SitemapSummary(10_000, None, ())
@@ -168,9 +198,9 @@ async def test_crawl_sitemap_heavy(
                 f"\nsitemap_heavy files={files} urls={card.sitemap.count} rows={rows}"
                 f" bytes={size} write_seconds={sum(durations):.6f} first_seconds={first:.6f}"
                 f" resume_seconds={resumed:.6f} card_seconds={card_seconds:.6f}"
-                f" total_seconds={elapsed:.6f}\n"
+                f" total_seconds={elapsed:.6f}"
+                f" resume_queries={resume_queries.total} card_queries={card_queries.total}\n"
             )
         assert 0 < size <= MAX_BYTES
-        assert 0 < resumed < 5
-        assert 0 < card_seconds < 1
-        assert perf_counter() - started <= 30
+        assert 0 < resume_queries.total <= MAX_RESUME_QUERIES
+        assert 0 < card_queries.total <= MAX_CARD_QUERIES

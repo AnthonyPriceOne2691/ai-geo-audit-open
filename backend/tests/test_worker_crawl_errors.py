@@ -33,7 +33,7 @@ from ai_geo_audit.audits.page_store import ELSEWHERE
 from ai_geo_audit.audits.steps import Claim, ClaimState, claim_step
 from ai_geo_audit.crawl import page_fetch, robots_read, sitemap_read
 from ai_geo_audit.crawl.page_fetch import DISALLOWED
-from ai_geo_audit.worker import crawl, stages, stop
+from ai_geo_audit.worker import crawl, crawl_sitemaps, stages, stop
 
 pytestmark = pytest.mark.usefixtures("hang_dump")
 
@@ -101,6 +101,76 @@ async def test_sitemap_step_failure_never_starts_pages(
             save.assert_awaited_once_with(step.number, {"paths": []})
     else:
         save.assert_not_called()
+
+
+async def test_sitemap_history_rejects_missing_first_checkpoint(committed: AsyncEngine) -> None:
+    """В базе есть второй файл без первого. Продолжение с разрывом запрещено."""
+    await insert_committed(*BASE, audit("gap"))
+    work = await claim_work(committed, job(1))
+    async with AsyncSession(committed) as session, session.begin():
+        step = await claim_step(session, work.audit, StepKind.PAGE, "sitemap:2")
+        assert step.state is ClaimState.TAKEN
+        assert (await finish_step(session, step.number, {"requests": 2})).written
+    with pytest.raises(crawl.MissingPageError):
+        await crawl_sitemaps._history(work)
+    async with AsyncSession(committed) as session:
+        query = select(AuditStep.target, AuditStep.result).where(AuditStep.audit_id == work.audit)
+        assert (await session.execute(query)).all() == [("sitemap:2", {"requests": 2})]
+
+
+@pytest.mark.parametrize("case", ["lost", "closed", "conflict", "rejected"])
+async def test_sitemap_checkpoint_refusal_preserves_committed_steps(
+    committed: AsyncEngine, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Отказ не оставляет новую попытку и не перезаписывает уже закрытые результаты."""
+    await insert_committed(*BASE, audit("checkpoint"))
+    work = await claim_work(committed, job(1))
+    async with AsyncSession(committed) as session, session.begin():
+        parent = await claim_step(session, work.audit, StepKind.PAGE, "sitemaps")
+        assert parent.state is ClaimState.TAKEN
+        if case == "closed":
+            assert (await finish_step(session, parent.number, {"paths": []})).written
+        if case == "conflict":
+            child = await claim_step(session, work.audit, StepKind.PAGE, "sitemap:1")
+            assert child.state is ClaimState.TAKEN
+            assert (await finish_step(session, child.number, {"original": 1})).written
+    if case == "lost":
+        queued = await stages._write(work, None, AuditStatus.QUEUED, None)
+        assert queued is stages.Outcome.QUEUED
+        replacement = await claim_work(committed, job(2))
+        assert replacement.audit == work.audit and replacement.job != work.job
+
+    query = (
+        select(AuditStep.id, AuditStep.target, AuditStep.status, AuditStep.result)
+        .where(AuditStep.audit_id == work.audit)
+        .order_by(AuditStep.id)
+    )
+    async with AsyncSession(committed) as session:
+        before = (await session.execute(query)).all()
+    attempted: list[int] = []
+
+    async def reject_close(session: AsyncSession, number: int, result: object) -> Closed:
+        assert result == {"requests": 1}
+        written = await finish_step(session, number, result)
+        assert written.written
+        attempted.append(number)
+        refused = await finish_step(session, number, result)
+        assert not refused.written
+        return refused
+
+    if case == "rejected":
+        monkeypatch.setattr(crawl_sitemaps, "finish_step", reject_close)
+    error = crawl.PageClaimLostError if case in ("lost", "closed") else crawl.MissingPageError
+    with pytest.raises(error):
+        await crawl_sitemaps._checkpoint(work, parent.number, 1, {"requests": 1})
+    assert len(attempted) == int(case == "rejected")
+    async with AsyncSession(committed) as session:
+        assert (await session.execute(query)).all() == before
+        pages = select(AuditPage.id).where(AuditPage.audit_id == work.audit)
+        assert (await session.scalars(pages)).all() == []
+    expected = [{"original": 1}] if case == "conflict" else []
+    assert await crawl_sitemaps._history(work) == expected
+    assert await crawl.saved_end(work) is None
 
 
 async def test_save_end_rejected_write_identifies_audit_and_rolls_back(

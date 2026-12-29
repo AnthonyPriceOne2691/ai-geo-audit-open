@@ -568,6 +568,100 @@ async def test_resume_retains_url_limit_and_rejects_broken_history(
     assert requested(site) == [at("/a.xml"), at("/b.xml")]
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        pytest.param("files_left", -1, id="negative-files"),
+        pytest.param("urls_left", True, id="boolean-url-limit"),
+        pytest.param("end", None, id="missing-end-text"),
+        pytest.param("over", 1, id="invalid-flag"),
+        pytest.param("files", "{}", id="files-not-list"),
+        pytest.param("files", "[]", id="missing-file"),
+        pytest.param("pages", json.dumps([[START, "relative", None]]), id="relative-path"),
+        pytest.param("pages", json.dumps([[START, "/", None]] * 2), id="duplicate-path"),
+        pytest.param("queue", json.dumps([["invalid", Source.INDEX]]), id="invalid-url"),
+        pytest.param("queue", json.dumps([[I_XML, Source.INDEX]] * 2), id="duplicate-queue"),
+        pytest.param("seen", "[]", id="missing-seen"),
+        pytest.param("dropped", [], id="invalid-drops"),
+        pytest.param("seconds_left", -1.0, id="negative-time"),
+        pytest.param("seconds_left", 11.0, id="excess-time"),
+        pytest.param("seconds", True, id="boolean-time"),
+        pytest.param("seconds", float("inf"), id="infinite-time"),
+    ],
+)
+async def test_corrupt_sitemap_checkpoint_stops_before_request(
+    site: RobotsSite, field: str, value: object
+) -> None:
+    """Испорчено одно поле настоящей записи. Второй файл запрашивать нельзя."""
+    history: list[dict[str, object]] = []
+
+    async def keep(number: int, result: dict[str, object]) -> None:
+        assert number == 1
+        history.append(result)
+
+    rules = lines(S_XML, I_XML)
+    serve(site, {"s.xml": urlset(at("/a")), "i.xml": urlset(at("/b"))})
+    stopped = await read(rules, checkpoint=keep, halt=lambda: bool(history), seconds=10.0)
+    assert stopped.interrupted
+    assert stopped.pages == (Page(at("/a"), "/a"),)
+    [saved] = history
+    with pytest.raises(ValueError) as caught:
+        await read(rules, history=[saved | {field: value}])
+    assert type(caught.value).__name__ == "InvalidSitemapStateError"
+    assert requested(site) == [S_XML]
+
+
+async def test_restored_pages_must_fit_memory_budget(
+    site: RobotsSite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Сохранённые страницы учитываются в бюджете памяти до следующего запроса."""
+    history: list[dict[str, object]] = []
+
+    async def capture(number: int, result: dict[str, object]) -> None:
+        history.append(result)
+        assert number == len(history)
+
+    rules = lines(S_XML, GONE)
+    serve(site, {"s.xml": urlset(at("/kept"))})
+    stopped = await read(rules, checkpoint=capture, halt=lambda: bool(history))
+    assert stopped.interrupted and len(stopped.pages) == 1
+    monkeypatch.setattr("ai_geo_audit.crawl.sitemap_state.PAGES_MIB", 0)
+    with pytest.raises(ValueError) as caught:
+        await read(rules, history=history)
+    assert type(caught.value).__name__ == "InvalidSitemapStateError"
+    assert requested(site) == [S_XML]
+
+
+async def test_checkpoint_removes_transport_detail_and_restores_invalid_line(
+    site: RobotsSite,
+) -> None:
+    """Ошибка транспорта очищена, негодная строка остаётся на своём месте без запроса."""
+    marker = "synthetic-transport-detail-2794"
+    serve(site, {"s.xml": httpx.ConnectError(marker), "i.xml": urlset(at("/kept"))})
+    rules = lines(S_XML, "not a url", I_XML)
+    history: list[dict[str, object]] = []
+
+    async def capture(number: int, result: dict[str, object]) -> None:
+        assert number == 1
+        history.append(json.loads(json.dumps(result)))
+
+    stopped = await read(rules, checkpoint=capture, halt=lambda: bool(history))
+    assert stopped.interrupted
+    assert marker in stopped.files[0].reason
+    assert marker not in json.dumps(history)
+    assert requested(site) == [S_XML]
+    resumed = await read(rules, history=history)
+    assert requested(site) == [S_XML, I_XML]
+    assert told(resumed) == [
+        ("s.xml", "не прочитан"),
+        ("not a url", not_read("негодный адрес карты")),
+        ("i.xml", "прочитан"),
+    ]
+    assert resumed.files[0].outcome is Outcome.NOT_READ
+    assert resumed.pages == (Page(at("/kept"), "/kept"),)
+    assert resumed.found and not resumed.complete
+
+
 async def test_a579_halt_after_the_first_file_keeps_what_was_read(site: RobotsSite) -> None:
     """A579: три карты по строкам `Sitemap`, «просят ли кончить» — «да» после первого файла:
     второй не запрошен, «прервано: просили остановиться», отметка «прервано», страницы первого — в

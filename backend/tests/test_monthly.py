@@ -263,6 +263,53 @@ def test_database_failure_keeps_file_and_hides_detail(
     assert marker not in caplog.text
 
 
+def test_database_failure_configures_project_log_in_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Без обработчиков вызывающего команда сама подключает штатный журнал."""
+    marker = "monthly-in-process-marker"
+
+    def broken(_: str) -> AsyncEngine:
+        raise RuntimeError(marker)
+
+    target = tmp_path / "monthly.csv"
+    target.write_bytes(b"previous")
+    root = logging.getLogger()
+    project = logging.getLogger("ai_geo_audit")
+    loggers = (root, project, monthly.log)
+    levels = [(logger, logger.level) for logger in loggers]
+    factory = logging.getLogRecordFactory()
+    stderr = sys.stderr
+    with monkeypatch.context() as patch:
+        patch.setattr(monthly, "build_engine", broken)
+        for logger in loggers:
+            patch.setattr(logger, "handlers", [])
+            patch.setattr(logger, "filters", [])
+            patch.setattr(logger, "propagate", True)
+            patch.setattr(logger, "disabled", False)
+        try:
+            assert not monthly.log.hasHandlers()
+            assert monthly.main(["2027-01", "Аудит", str(target)], now=NOW) == 3
+            assert monthly.log.hasHandlers()
+            assert sys.stderr is stderr
+            output = capsys.readouterr()
+        finally:
+            for logger, level in levels:
+                for handler in logger.handlers[:]:
+                    logger.removeHandler(handler)
+                    handler.close()
+                logger.setLevel(level)
+            logging.setLogRecordFactory(factory)
+    assert target.read_bytes() == b"previous"
+    assert output.err == "Сбой выгрузки (RuntimeError)\n"
+    [line] = output.out.splitlines()
+    record = json.loads(line)
+    assert "ERROR" in record.values()
+    assert "RuntimeError" in record.values()
+    assert marker not in line
+    assert "Traceback" not in line
+
+
 def test_standalone_database_failure_reaches_project_log(tmp_path: Path) -> None:
     """Самостоятельная команда пишет ошибку без обработчиков журнала pytest."""
     target = tmp_path / "monthly.csv"

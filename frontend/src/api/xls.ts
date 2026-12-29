@@ -42,24 +42,42 @@ function fileName(response: Response): string {
   return name;
 }
 
+/** Retry-After задаёт целые секунды или дату HTTP. Неверный или истёкший срок не блокирует повтор. */
+function retryDelay(headers: Headers): number | null {
+  const value = headers.get('retry-after');
+  if (value === null) return null;
+  if (/^\d+$/.test(value)) {
+    const seconds = Number(value);
+    return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : null;
+  }
+  const date = new Date(value);
+  if (date.toUTCString() !== value) return null;
+  const remaining = Math.ceil((date.getTime() - Date.now()) / 1000);
+  return remaining > 0 ? remaining : null;
+}
+
 /** Причину удержания и произвольное тело отказа на экран не передаём. */
 function refusalError(response: Response, token: string | undefined): ApiError {
   const { status } = response;
-  if (status === 401) return new ApiError('proxy-password', words.api.proxyPassword, { status });
+  const details = { status, retryAfter: retryDelay(response.headers) };
+  if (status === 401) return new ApiError('proxy-password', words.api.proxyPassword, details);
   if (status === 403) {
     const refusal = response.headers.get('x-access-refusal');
     notifySession(refusal, token);
     if (refusal === 'signed-out') {
-      return new ApiError('signed-out', words.session.reasons.ended, { status, refusal });
+      return new ApiError('signed-out', words.session.reasons.ended, { ...details, refusal });
     }
     const text = refusal === 'change-password' ? words.login.changePassword : words.xls.forbidden;
-    return new ApiError('refused', text, { status, refusal });
+    return new ApiError('refused', text, { ...details, refusal });
   }
-  if (status === 404) return new ApiError('server', words.xls.missing, { status });
-  if (status === 409) return new ApiError('server', words.xls.conflict, { status });
-  if (status === 429) return new ApiError('server', words.api.tooMany(status), { status });
+  if (status === 404) return new ApiError('server', words.xls.missing, details);
+  if (status === 409) return new ApiError('server', words.xls.conflict, details);
+  if (status === 429) {
+    const text = details.retryAfter === null ? words.api.tooMany(status) : words.xls.limited;
+    return new ApiError('server', text, details);
+  }
   const text = status >= 500 ? words.api.failed(status) : words.api.unexpected(status);
-  return new ApiError('server', text, { status });
+  return new ApiError('server', text, details);
 }
 
 /** Браузер распаковывает тело, поэтому длину сверяем только для ответа без кодирования. */

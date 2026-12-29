@@ -22,7 +22,7 @@ import {
   formatReady,
 } from './format';
 import { CARD_FRESH_MS, cardPollInterval, FINAL } from './poll';
-import { Blank, Failure, type Retry, Stale, useReading } from './states';
+import { Blank, Failure, type Retry, Stale, useReading, useWaiting } from './states';
 import { StatusCell } from './StatusCell';
 
 const TITLE_ID = 'audit-title';
@@ -128,7 +128,8 @@ function saveBook({ name, blob }: XlsFile): void {
 function DownloadBook({ id }: { id: number }) {
   const active = useRef<AbortController | null>(null);
   const [pending, setPending] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ error: Error; at: number } | null>(null);
+  const waiting = useWaiting(failure?.error ?? null, failure?.at ?? 0);
   const errorId = useId();
 
   useLayoutEffect(() => {
@@ -139,17 +140,20 @@ function DownloadBook({ id }: { id: number }) {
   }, []);
 
   async function download(): Promise<void> {
-    if (active.current !== null) return;
+    if (waiting || active.current !== null) return;
     const controller = new AbortController();
     active.current = controller;
     setPending(true);
-    setFailure(null);
     try {
       const file = await fetchXls(id, controller.signal);
-      if (!controller.signal.aborted) saveBook(file);
+      if (!controller.signal.aborted) {
+        saveBook(file);
+        setFailure(null);
+      }
     } catch (error) {
       if (!controller.signal.aborted) {
-        setFailure(error instanceof ApiError ? error.message : said.saveFailed);
+        const reason = error instanceof ApiError ? error : new Error(said.saveFailed);
+        setFailure({ error: reason, at: Date.now() });
       }
     } finally {
       if (active.current === controller) {
@@ -164,7 +168,7 @@ function DownloadBook({ id }: { id: number }) {
       <Button
         type="button"
         loading={pending}
-        disabled={pending}
+        disabled={pending || waiting}
         aria-busy={pending}
         aria-describedby={failure === null ? undefined : errorId}
         onClick={() => void download()}
@@ -173,7 +177,7 @@ function DownloadBook({ id }: { id: number }) {
       </Button>
       {failure !== null && (
         <Text id={errorId} role="alert" fz="sm">
-          {failure}
+          {failure.error.message}
         </Text>
       )}
     </div>

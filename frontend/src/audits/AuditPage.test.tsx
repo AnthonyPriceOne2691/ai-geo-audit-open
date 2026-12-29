@@ -468,24 +468,7 @@ describe('Сводка и книга аудита', () => {
     expect(requests(XLS_PATH)).toHaveLength(1);
   });
 
-  it('409 виден у кнопки, повтор снимает прежнюю ошибку', async () => {
-    const card = await shown(CARDS.done);
-    const button = within(card).getByRole('button', { name: DOWNLOAD });
-    answer('GET', XLS_PATH, json(409, { detail: 'hidden-marker' }));
-    await press(button);
-    const alert = within(card).getByRole('alert');
-    expect(alert).toHaveTextContent('Состояние книги изменилось — обновите карточку аудита');
-    expect(alert).not.toHaveTextContent('hidden-marker');
-    expect(button).toHaveAttribute('aria-describedby', alert.id);
-    expect(button).toBeEnabled();
-    expect(within(card).getByText('Оценка: 73')).toBeVisible();
-    answer('GET', XLS_PATH, later().reply);
-    await press(button);
-    expect(within(card).queryByRole('alert')).toBeNull();
-    expect(button).toBeDisabled();
-    expect(requests(XLS_PATH)).toHaveLength(2);
-  });
-
+  // Повтор скачивания после 409 и 429 проверяется в AuditPage.retry.test.tsx.
   it('смена номера отменяет скачивание прежней карточки', async () => {
     answer('GET', PATH, json(200, CARDS.done));
     const { rerender } = open();

@@ -5,6 +5,9 @@ from __future__ import annotations
 import pytest
 from facts_sample import URL, UTF8, facts
 
+from ai_geo_audit.crawl.page_fetch import Outcome
+from ai_geo_audit.facts.indexable import reasons
+
 META = '<meta name="{}" content="{}">'
 
 
@@ -24,6 +27,33 @@ def test_a1132_directives(page: str, header: str | None, expected: dict[str, obj
     headers = UTF8 + ([("X-Robots-Tag", header)] if header else [])
     robots = facts(page, headers)["robots"]
     assert {key: robots.get(key) for key in expected} == expected
+
+
+@pytest.mark.parametrize(
+    ("header", "noindex", "limit"),
+    [
+        ("noindex, max-snippet:0", True, 0),
+        ("max-snippet:0, noindex", True, 0),
+        ("googlebot: noindex", True, None),
+        ("otherbot: noindex", False, None),
+        ("GoogleBot: noindex, max-snippet:0", True, 0),
+        ("otherbot: noindex, max-snippet:0", False, None),
+        ("unavailable_after: 25 Jun 2030 15:00:00 GMT, noindex", True, None),
+        ("noindex, unavailable_after: 25 Jun 2030 15:00:00 GMT", True, None),
+    ],
+)
+def test_a1132_header_bot_prefix_before_first_comma(
+    header: str, noindex: bool, limit: int | None
+) -> None:
+    """№2411. Двоеточие следующей директивы не меняет область действия заголовка."""
+    page = facts("", [*UTF8, ("X-Robots-Tag", header)])
+    robots = page["robots"]
+    assert robots["raw"] == [["X-Robots-Tag", header]]
+    assert robots["noindex"] is noindex
+    assert robots["nofollow"] is False
+    assert robots["nosnippet"] is (limit == 0)
+    assert robots.get("max_snippet") == limit
+    assert reasons("/", Outcome.READ, page) == (["noindex"] if noindex else [])
 
 
 def test_a1132_other_bot_in_raw() -> None:
@@ -56,6 +86,25 @@ def test_a1133_canonicals(page: str, expected: list[tuple[str | None, bool]]) ->
     """A1133 и сверх: основа, порядок, `in_head` — голова кончается на теле, тексте, `<div>`."""
     found = [(c.get("path"), c["in_head"]) for c in facts(page)["canonicals"]]
     assert found == expected
+
+
+def test_a1133_body_canonical_is_kept_without_excluding_page() -> None:
+    """№2725. Адрес вне головы остаётся в фактах и не исключает страницу из проверок."""
+    page = facts('<body><link rel="canonical" href="/other"></body>')
+    assert reasons("/p", Outcome.READ, page) == []
+    assert [(c["path"], c["in_head"]) for c in page["canonicals"]] == [("/other", False)]
+
+
+def test_a1133_link_header_after_body_canonical() -> None:
+    """№2725. После ссылки из тела учитывается canonical из HTTP Link."""
+    body = '<body><link rel="canonical" href="/body"></body>'
+    headers = [*UTF8, ("Link", '<https://site.example/header>; rel="canonical"')]
+    page = facts(body, headers)
+    assert [(c["path"], c["in_head"]) for c in page["canonicals"]] == [
+        ("/body", False),
+        ("/header", True),
+    ]
+    assert reasons("/p", Outcome.READ, page) == ["canonical на другую страницу: /header"]
 
 
 def test_canonical_ampersand_stays_text() -> None:

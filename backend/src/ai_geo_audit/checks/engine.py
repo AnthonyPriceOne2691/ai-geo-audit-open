@@ -24,7 +24,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from ai_geo_audit.checks.basis import describe
 from ai_geo_audit.checks.rows import CheckRow
-from ai_geo_audit.checks.rules import Level, PageSet, Rule
+from ai_geo_audit.checks.rules import Level, PageSet, Rule, unit_errors
 from ai_geo_audit.checks.site import site_verdict, tally
 from ai_geo_audit.checks.verdict import (
     WORDS,
@@ -78,7 +78,7 @@ def evaluate(
     rule = rules.get(row.code)
     if rule is None:
         return Verdict(row.code, _unjudged(row, rule) or _no_data(Basis.SETUP, NO_RULE))
-    reason = _unjudged(row, rule) or _missing(row, rule)
+    reason = _unjudged(row, rule) or _threshold_error(row, rule)
     if reason is not None:
         return Verdict(row.code, reason)
     judge = _Judge(rule, {name: row.thresholds[name].value for name in rule.thresholds})
@@ -151,11 +151,13 @@ def _rest(found: Finding, pages: tuple[PageVerdict, ...]) -> Finding:
     )
 
 
-def _missing(row: CheckRow, rule: Rule) -> Finding | None:
-    """Первый порог, который читает правило, а строка не даёт (A739)."""
+def _threshold_error(row: CheckRow, rule: Rule) -> Finding | None:
+    """Сначала отсутствие порога (A739), затем неверная единица до вызова правила (№2480)."""
     for name in rule.thresholds:
         if name not in row.thresholds:
             return _no_data(Basis.SETUP, NO_THRESHOLD.format(name))
+    for detail in unit_errors(row, rule.thresholds):
+        return _no_data(Basis.SETUP, detail)
     return None
 
 

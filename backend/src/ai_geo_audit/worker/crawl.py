@@ -126,7 +126,7 @@ class _Walk:
         return False
 
     async def sitemaps(self, record: RobotsRecord, save: Save) -> bool:
-        """Перед первой выдачей добавить карту и учесть паузу после её чтения."""
+        """Восстановить файлы карты до первой выдачи и учесть паузу после чтения."""
         seconds = math.ceil(config.crawl.sitemap_seconds)
         claim = await _reserve(self.reserve, "sitemaps", seconds, PAGE_ATTEMPTS)
         if claim is None:

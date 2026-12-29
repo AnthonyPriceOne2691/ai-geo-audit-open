@@ -5,12 +5,16 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
+from functools import partial
 
 import httpx
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ai_geo_audit.audits.closing import finish_step
 from ai_geo_audit.audits.hold import hold
-from ai_geo_audit.audits.steps import Claim, ClaimState
+from ai_geo_audit.audits.models import AuditStep, StepKind, StepStatus
+from ai_geo_audit.audits.steps import Claim, ClaimState, claim_step
 from ai_geo_audit.checks.stage import Work
 from ai_geo_audit.crawl.frontier import Frontier
 from ai_geo_audit.crawl.page_fetch import PageWaitStoppedError
@@ -32,6 +36,53 @@ async def require_page_claim(work: Work, _request: httpx.Request) -> None:
     async with AsyncSession(work.engine) as session:
         if not (await hold(session, work.audit, work.job)).holds:
             raise PageClaimLostError
+
+
+async def _history(work: Work) -> list[dict[str, object]]:
+    """Только закрытые результаты этого аудита, в порядке фиксации файлов."""
+    query = (
+        select(AuditStep.target, AuditStep.status, AuditStep.result)
+        .where(
+            AuditStep.audit_id == work.audit,
+            AuditStep.kind == StepKind.PAGE,
+            AuditStep.target.startswith("sitemap:"),
+        )
+        .order_by(AuditStep.id)
+    )
+    history: list[dict[str, object]] = []
+    async with AsyncSession(work.engine) as session:
+        for target, status, result in (await session.execute(query)).all():
+            if (
+                target != f"sitemap:{len(history) + 1}"
+                or status is not StepStatus.DONE
+                or not isinstance(result, dict)
+            ):
+                raise MissingPageError
+            history.append(result)
+    return history
+
+
+async def _checkpoint(
+    work: Work, parent: int, number: int, result: dict[str, object]
+) -> None:
+    """Зафиксировать один файл под действующим захватом и открытой попыткой чтения."""
+    running = select(AuditStep.id).where(
+        AuditStep.id == parent,
+        AuditStep.audit_id == work.audit,
+        AuditStep.kind == StepKind.PAGE,
+        AuditStep.target == "sitemaps",
+        AuditStep.status == StepStatus.RUNNING,
+    )
+    async with AsyncSession(work.engine) as session, session.begin():
+        if not (await hold(session, work.audit, work.job)).holds:
+            raise PageClaimLostError
+        if await session.scalar(running.with_for_update()) is None:
+            raise PageClaimLostError
+        step = await claim_step(session, work.audit, StepKind.PAGE, f"sitemap:{number}")
+        if step.state is not ClaimState.TAKEN:
+            raise MissingPageError
+        if not (await finish_step(session, step.number, result)).written:
+            raise MissingPageError
 
 
 async def load_sitemaps(
@@ -67,6 +118,8 @@ async def load_sitemaps(
                     files=files_for_limit(frontier.limit),
                     halt=stop.stop_requested,
                     before_request=check_request,
+                    history=await _history(work),
+                    checkpoint=partial(_checkpoint, work, claim.number),
                 )
                 if maps.interrupted:
                     raise PageWaitStoppedError

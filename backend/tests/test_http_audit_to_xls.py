@@ -213,6 +213,8 @@ async def _assert_stages(number: int, identifier: str) -> None:
     assert steps == [
         (number, "page", "robots.txt", 1, "done"),
         (number, "page", "sitemaps", 1, "done"),
+        (number, "page", "sitemap:1", 1, "done"),
+        (number, "page", "sitemap:2", 1, "done"),
         (number, "page", "/", 1, "done"),
         (number, "page", "/a", 1, "done"),
         (number, "page", "crawl_end", 1, "done"),

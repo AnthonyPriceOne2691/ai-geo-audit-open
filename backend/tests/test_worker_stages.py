@@ -537,6 +537,69 @@ async def test_sitemap_fills_limit_without_home_links(
     assert await fetch("SELECT path FROM audit_pages ORDER BY path") == [("/",), ("/a",), ("/b",)]
 
 
+async def test_sitemap_resume_after_second_file_uses_committed_queue(
+    committed: AsyncEngine, existing_site: PageSite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Другой захват восстанавливает индекс и первую карту без повторных запросов."""
+    site = existing_site
+    await execute("UPDATE audits SET page_limit = 3 WHERE id = $1", EXISTING)
+    first, second = f"{SITE}/map1.xml", f"{SITE}/map2.xml"
+    third = f"{SITE}/b"
+    namespace = "http://www.sitemaps.org/schemas/sitemap/0.9"
+    index = (
+        f'<sitemapindex xmlns="{namespace}">'
+        f"<sitemap><loc>{first}</loc></sitemap>"
+        f"<sitemap><loc>{second}</loc></sitemap></sitemapindex>"
+    )
+    xml = ("Content-Type", "application/xml")
+    site.serve(MAP, page(index.encode(), xml))
+    for address, paths in ((first, [NEXT]), (second, [NEXT, third])):
+        entries = "".join(f"<url><loc>{url}</loc></url>" for url in paths)
+        body = f'<urlset xmlns="{namespace}">{entries}</urlset>'
+        site.serve(address, page(body.encode(), xml))
+    site.serve(HOME, page(b"<html><title>Home</title><body>Overview</body></html>"))
+    site.serve(third, page(b"<html><title>Third</title><body>More</body></html>"))
+    send = site.handle_async_request
+
+    async def interrupt(request: httpx.Request) -> httpx.Response:
+        response = await send(request)
+        if str(request.url) == first:
+            stop._requested.set()
+        return response
+
+    with monkeypatch.context() as patch:
+        patch.setattr(site, "handle_async_request", interrupt)
+        assert await _claimed_run(committed) is Outcome.QUEUED
+    assert [str(req.url) for req in site.requests] == [ROBOTS, MAP, first]
+    assert await fetch(PAGE_STEPS) == []
+    assert await fetch(CRAWL_END) == []
+    query = (
+        "SELECT target, status, result->>'requests', result->>'files_left',"
+        " result->>'queue', result->>'pages', xmin::text FROM audit_steps"
+        " WHERE audit_id = $1 AND kind = 'page' AND target LIKE 'sitemap:%' ORDER BY id"
+    )
+    before = await fetch(query, EXISTING)
+    assert [row[:3] for row in before] == [("sitemap:1", "done", "1"), ("sitemap:2", "done", "2")]
+    assert int(before[0][3]) == int(before[1][3]) + 1
+    assert second in before[1][4] and first not in before[1][4]
+    assert NEXT in before[1][5]
+    stop._requested.clear()
+    assert await _claimed_run(committed, task=2) is Outcome.DONE
+    assert [str(req.url) for req in site.requests] == [ROBOTS, MAP, first, second, HOME, NEXT, third]
+    after = await fetch(query, EXISTING)
+    assert after[:2] == before
+    assert len(after) == 3
+    assert after[2][:3] == ("sitemap:3", "done", "3")
+    assert after[2][4] == "[]"
+    assert await fetch(PAGE_STEPS) == [
+        (EXISTING, "/", 1, "done"),
+        (EXISTING, "/a", 1, "done"),
+        (EXISTING, "/b", 1, "done"),
+    ]
+    assert await fetch(CRAWL_END) == [(EXISTING, 1, "done", "лимит 3")]
+    assert await fetch(AUDIT_ROW) == [(EXISTING, "done", job(2), "file", None)]
+
+
 @pytest.mark.parametrize("action", ["stop", "redirect-stop", "pause"])
 async def test_sitemap_interruption_prevents_next_request(
     committed: AsyncEngine, existing_site: PageSite, monkeypatch: pytest.MonkeyPatch, action: str
@@ -829,6 +892,8 @@ async def test_worker_resumes_file_after_checks(
     assert attempts == [
         (EXISTING, "page", "robots.txt", 1, "done"),
         (EXISTING, "page", "sitemaps", 1, "done"),
+        (EXISTING, "page", "sitemap:1", 1, "done"),
+        (EXISTING, "page", "sitemap:2", 1, "done"),
         (EXISTING, "page", "/", 1, "done"),
         (EXISTING, "page", "/a", 1, "done"),
         (EXISTING, "page", "crawl_end", 1, "done"),

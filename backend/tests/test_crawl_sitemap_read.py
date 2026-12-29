@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import gzip
+import json
 import time
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping
@@ -472,6 +473,99 @@ async def test_files_argument_wins_over_the_setting(
     crawl_env(monkeypatch, SITEMAP_MAX_FILES="2")
     record = await read(lines(*maps(site, 5)), files=3)
     assert (len(requested(site)), record.end) == (3, "не дочитан: файлов больше 3")
+
+
+async def test_resume_after_second_file_preserves_order_and_limits(site: RobotsSite) -> None:
+    """Индекс и первая карта уже записаны. Продолжение читает только остаток очереди."""
+    urls = maps(site, 4)
+    routes = {
+        "i.xml": index(*urls),
+        "s1.xml": urlset(at("/first"), at("/shared")),
+        "s2.xml": urlset(at("/shared"), at("/second")),
+        "s3.xml": urlset(at("/third")),
+    }
+    serve(site, routes)
+    rules = lines(I_XML)
+    uninterrupted = await read(rules, files=4, seconds=10.0)
+    expected = [I_XML, *urls[:3]]
+    assert requested(site) == expected
+    assert uninterrupted.end == "не дочитан: файлов больше 4"
+    site.requests.clear()
+    serve(site, routes)
+    history: list[dict[str, Any]] = []
+
+    async def save(number: int, result: dict[str, object]) -> None:
+        assert number == len(history) + 1
+        history.append(json.loads(json.dumps(result)))
+
+    stopped = await read(
+        rules,
+        files=4,
+        seconds=10.0,
+        halt=lambda: len(site.requests) == 2,
+        checkpoint=save,
+    )
+    assert (stopped.interrupted, stopped.end) == (True, HALTED)
+    assert requested(site) == expected[:2]
+    assert len(history) == 2
+    first, second = history
+    assert (first["files_left"], second["files_left"]) == (3, 2)
+    assert second["urls_left"] == config.crawl.sitemap_max_urls - 2
+    assert 0 < second["seconds_left"] <= first["seconds_left"] <= 10.0
+    assert json.loads(second["queue"]) == [[url, Source.INDEX] for url in urls[1:3]]
+    resumed = await read(rules, files=9, seconds=20.0, history=tuple(history), checkpoint=save)
+    assert requested(site) == expected
+    assert resumed == uninterrupted
+    assert [page.path for page in resumed.pages] == ["/first", "/shared", "/second", "/third"]
+    assert resumed.dropped == {REPEAT: 1}
+    assert len(history) == 4
+    assert history[-1]["files_left"] == 0
+    assert history[-1]["seconds_left"] <= second["seconds_left"]
+
+
+async def test_resume_keeps_guesses_and_expired_budget(site: RobotsSite) -> None:
+    """После 404 у первого типичного адреса остаток времени не обновляется."""
+    history: list[dict[str, object]] = []
+
+    async def save(number: int, result: dict[str, object]) -> None:
+        assert number == 1
+        history.append(result)
+
+    stopped = await read(halt=lambda: bool(site.requests), checkpoint=save, seconds=5.0)
+    assert stopped.interrupted
+    assert requested(site) == GUESSED[:1]
+    assert history[0]["guesses"] == 1
+    expired = await read(history=[history[0] | {"seconds_left": 0.0}], seconds=10.0)
+    assert expired.end == "не дочитан: дольше 5 с"
+    assert requested(site) == GUESSED[:1]
+    resumed = await read(history=history)
+    assert requested(site) == GUESSED
+    assert told(resumed) == NOT_FOUND
+
+
+async def test_resume_retains_url_limit_and_rejects_broken_history(
+    site: RobotsSite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Смена настройки не добавляет адресов, разрыв последовательности исключает запрос."""
+    crawl_env(monkeypatch, SITEMAP_MAX_URLS="1100")
+    serve(site, {f"{n}.xml": urlset(*(at(f"/{n}/{i}") for i in range(600))) for n in "abc"})
+    rules = lines(*(at(f"/{n}.xml") for n in "abc"))
+    history: list[dict[str, object]] = []
+
+    async def save(number: int, result: dict[str, object]) -> None:
+        assert number == 1
+        history.append(result)
+
+    stopped = await read(rules, checkpoint=save, halt=lambda: bool(site.requests))
+    assert stopped.interrupted and len(stopped.pages) == 600
+    assert history[0]["urls_left"] == 500
+    crawl_env(monkeypatch, SITEMAP_MAX_URLS="2000")
+    with pytest.raises(ValueError):
+        await read(rules, history=[history[0] | {"requests": 2}])
+    assert requested(site) == [at("/a.xml")]
+    resumed = await read(rules, history=history)
+    assert (len(resumed.pages), resumed.end) == (1100, "не дочитан: адресов больше 1100")
+    assert requested(site) == [at("/a.xml"), at("/b.xml")]
 
 
 async def test_a579_halt_after_the_first_file_keeps_what_was_read(site: RobotsSite) -> None:

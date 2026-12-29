@@ -16,7 +16,6 @@ from __future__ import annotations
 import asyncio
 import enum
 import ssl
-from collections import Counter, deque
 from collections.abc import Awaitable, Callable
 from typing import Final, cast
 
@@ -52,6 +51,7 @@ from ai_geo_audit.crawl.sitemap_record import (
     Source,
     page_cost,
 )
+from ai_geo_audit.crawl.sitemap_state import Checkpoint, History, ReadingState
 from ai_geo_audit.net.transport import guarded_client
 from ai_geo_audit.net.url_parts import clean_url, join_url, split_url
 
@@ -100,6 +100,8 @@ async def read_sitemaps(
     pause: float,
     files: int | None = None,
     before_request: Callable[[httpx.Request], Awaitable[None]] | None = None,
+    history: History = (),
+    checkpoint: Checkpoint | None = None,
 ) -> SitemapRecord:
     """Карты сайта начала аудита `start` — запись, без исключения. `robots` — запись Ч4.2:
     строки `Sitemap` и `allows` типичных адресов; `own` — путь своей страницы или причина отказа
@@ -113,6 +115,8 @@ async def read_sitemaps(
     cap = config.crawl.sitemap_max_files if files is None else files
     async with guarded_client(headers=bot_headers()) as client:
         reading = _Reading(client, own, halt, pause, total, cap)
+        reading.restore(history)
+        reading.checkpoint = checkpoint
         if before_request is not None:
             client.event_hooks["request"].append(before_request)
         await reading.run(start, robots, lines)
@@ -126,7 +130,7 @@ async def read_sitemaps(
     )
 
 
-class _Reading:
+class _Reading(ReadingState):
     """Одно чтение одним клиентом: срок от начала, очередь файлов (адрес после `clean_url` — один
     раз), файлы по порядку, свои страницы и их пути, отсев, счёт запросов, причина конца; шаги
     запроса — для границы адреса перенаправления."""
@@ -142,38 +146,30 @@ class _Reading:
     ) -> None:
         self.client, self.own, self.halt = client, own, halt
         client.event_hooks["request"].append(self._bounded)
-        self.pause, self.seconds, self.max_files = pause, seconds, max_files
-        self.deadline = asyncio.get_running_loop().time() + seconds
-        self.queue: deque[FileRecord | tuple[str, Source]] = deque()
-        self.seen: set[str] = set()
-        self.files: list[FileRecord] = []
-        self.pages: list[Page] = []
-        self.paths: set[str] = set()
-        self.held = 0
-        self.dropped: Counter[str] = Counter()
-        self.requests = 0
-        self.enqueued = 0
-        self.over = False
+        super().__init__(seconds, max_files)
+        self.pause = pause
         self.steps = 0
-        self.found = False
-        self.end = ""
-        self.interrupted = False
 
     async def run(self, start: str, robots: RobotsRecord, lines: tuple[str, ...]) -> None:
         """Строки `Sitemap` по порядку, негодная — файлом без запроса на своём месте; ни одна не
         дала карты — типичные адреса, по одному, до первой карты."""
+        if not self.requests:
+            self._lines(lines)
+        await self._drain()
+        for path in GUESSES[self.guesses :]:
+            if self.found or self.end:
+                return
+            self.guesses += 1
+            self._guess(join_url(start, path) or path, robots)
+            await self._drain()
+
+    def _lines(self, lines: tuple[str, ...]) -> None:
         for line in lines:
             url = web_url(line)
             if url is None:
                 self.queue.append(FileRecord(cut(line), Source.ROBOTS, Outcome.NOT_READ, BAD_LINE))
             else:
                 self._enqueue(url, Source.ROBOTS)
-        await self._drain()
-        for path in GUESSES:
-            if self.found or self.end:
-                return
-            self._guess(join_url(start, path) or path, robots)
-            await self._drain()
 
     def _guess(self, url: str, robots: RobotsRecord) -> None:
         """Типичный адрес: уже запрошенный — мимо; не разрешённый robots.txt — файл без запроса."""
@@ -220,6 +216,7 @@ class _Reading:
             self.files.append(got)
         else:
             self._answered(url, source, got)
+        await self.persist()
 
     def _ended(self) -> bool:
         """Проверки перед запросом (`_stop`): причина конца — в `end`, отметка «прервано» — у
@@ -237,10 +234,6 @@ class _Reading:
             return self._late()
         cap = self.max_files
         return f"не дочитан: файлов больше {cap}" if self.requests >= cap else ""
-
-    def _left(self) -> float:
-        """Остаток срока чтения, секунд."""
-        return self.deadline - asyncio.get_running_loop().time()
 
     def _late(self) -> str:
         """Причина конца по сроку; дробь — с запятой, как у `fetch_within`."""
@@ -331,7 +324,7 @@ class _Reading:
         путь от `own` — своя, причина — в отсев по значению члена; путь уже взят — «повтор»; своя
         сверх `CRAWL_SITEMAP_MAX_URLS` или сверх бюджета страниц `PAGES_MIB` (К7) кончает
         чтение."""
-        cap = config.crawl.sitemap_max_urls
+        cap = self.max_urls
         for entry in entries:
             if long_address(entry.url):
                 self.dropped[LONG] += 1

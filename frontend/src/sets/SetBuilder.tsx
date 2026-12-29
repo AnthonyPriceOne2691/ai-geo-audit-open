@@ -359,6 +359,11 @@ function OwnBuilder({ id, catalog, go }: { id: number; catalog: Catalog; go: Go 
   if (sign === null) return <SetCardView id={id} catalog={catalog} canEdit go={go} />;
   return (
     <>
+      {refreshing && reading.loading && reading.stale === null ? (
+        <Text role="status" mt="sm">
+          {SAY.asking}
+        </Text>
+      ) : null}
       <Stale {...reading} onRetry={refreshing ? refreshDraft : reading.onRetry} />
       <CardBuilder
         key={`${sign.join(':')}:${revision}`}

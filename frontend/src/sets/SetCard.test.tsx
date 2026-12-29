@@ -565,9 +565,14 @@ describe('№2886: отметки после конфликта состава',
       answer('GET', path, first.reply);
       await user.click(button('Обновить'));
       await waitFor(() => expect(requests(path)).toHaveLength(before + 1));
+      const asking = 'Спрашиваем наборы…';
+      const status = await screen.findByText(asking);
+      expect(status).toHaveAttribute('role', 'status');
+      expect(status).toBeVisible();
       retained();
       first.release();
       expect(await screen.findByText(/^Не обновилось/)).toBeVisible();
+      expect(screen.queryByText(asking)).toBeNull();
       retained();
       expect(button('Повторить запрос')).toBeEnabled();
       const second = held(json(200, fresh));
@@ -579,6 +584,7 @@ describe('№2886: отметки после конфликта состава',
       await waitFor(() => expect(tick(/^94/)).toBeChecked());
       expect(tick(/^92/)).not.toBeChecked();
       expect(tick(/^91/)).not.toBeChecked();
+      expect(screen.queryByText(asking)).toBeNull();
       expect(screen.queryByText(/^Не обновилось/)).toBeNull();
       expect(screen.queryByRole('alert')).toBeNull();
       expect(save()).toBeEnabled();

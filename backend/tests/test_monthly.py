@@ -172,7 +172,7 @@ async def test_export_is_one_read_only_snapshot(committed: AsyncEngine) -> None:
         options = conn.get_execution_options()
         cursor.execute("SHOW transaction_read_only")
         readonly = cursor.fetchone()[0]
-        seen.append((options.get("isolation_level"), readonly, statement.split()[0]))
+        seen.append((options.get("isolation_level"), readonly, statement.split(maxsplit=1)[0]))
 
     event.listen(committed.sync_engine, "before_cursor_execute", observe)
     try:
@@ -198,7 +198,11 @@ async def test_command_csv_empty_month_and_repeat(
     empty = ["2026-11", 'Аудит, "тест"', str(target)]
     assert await asyncio.to_thread(monthly.main, empty, now=NOW) == 0
     assert target.read_bytes() == '"Аудит, ""тест""",2026-11,0\n'.encode()
-    assert list(tmp_path.iterdir()) == [target]
+
+    def directory_files() -> list[Path]:
+        return list(tmp_path.iterdir())
+
+    assert await asyncio.to_thread(directory_files) == [target]
 
 
 @pytest.mark.parametrize(

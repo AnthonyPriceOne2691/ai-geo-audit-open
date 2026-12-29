@@ -579,13 +579,24 @@ async def test_sitemap_resume_after_second_file_uses_committed_queue(
         " WHERE audit_id = $1 AND kind = 'page' AND target LIKE 'sitemap:%' ORDER BY id"
     )
     before = await fetch(query, EXISTING)
-    assert [row[:3] for row in before] == [("sitemap:1", "done", "1"), ("sitemap:2", "done", "2")]
+    assert [row[:3] for row in before] == [
+        ("sitemap:1", "done", "1"),
+        ("sitemap:2", "done", "2"),
+    ]
     assert int(before[0][3]) == int(before[1][3]) + 1
     assert second in before[1][4] and first not in before[1][4]
     assert NEXT in before[1][5]
     stop._requested.clear()
     assert await _claimed_run(committed, task=2) is Outcome.DONE
-    assert [str(req.url) for req in site.requests] == [ROBOTS, MAP, first, second, HOME, NEXT, third]
+    assert [str(req.url) for req in site.requests] == [
+        ROBOTS,
+        MAP,
+        first,
+        second,
+        HOME,
+        NEXT,
+        third,
+    ]
     after = await fetch(query, EXISTING)
     assert after[:2] == before
     assert len(after) == 3

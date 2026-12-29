@@ -62,9 +62,7 @@ async def _history(work: Work) -> list[dict[str, object]]:
     return history
 
 
-async def _checkpoint(
-    work: Work, parent: int, number: int, result: dict[str, object]
-) -> None:
+async def _checkpoint(work: Work, parent: int, number: int, result: dict[str, object]) -> None:
     """Зафиксировать один файл под действующим захватом и открытой попыткой чтения."""
     running = select(AuditStep.id).where(
         AuditStep.id == parent,

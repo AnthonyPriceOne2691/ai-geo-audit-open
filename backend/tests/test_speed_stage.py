@@ -712,3 +712,187 @@ async def test_a_key_the_header_would_not_take_is_refused_before_the_claim(
         await bench.run()
     assert (await steps(10), bench.asked()) == ([], [])
     assert "speed label" not in str(refusal.value) + caplog.text
+
+
+async def test_restart_after_second_bad_form_stops_before_another_request(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Обрыв после фиксации второго ответа. Два запуска завершают остаток с одной тревогой."""
+    original = stage._close
+
+    async def crash_after_commit(*args: Any, **kwargs: Any) -> None:
+        await original(*args, **kwargs)
+        if len(bench.google.requests) == 2:
+            raise RuntimeError("обрыв после второго ответа")
+
+    bench.google.serve(FORM, FORM, ok())
+    await started()
+    with monkeypatch.context() as patch:
+        patch.setattr(stage, "_close", crash_after_commit)
+        with pytest.raises(RuntimeError, match="обрыв после второго ответа"):
+            await bench.run()
+    before = await rows(10)
+    assert [(row[0], row[3], row[5]) for row in before] == [
+        ("/a", "form", "env"),
+        ("/b", "form", "env"),
+    ]
+    assert (stops(caplog), bench.alarms()) == ([], [])
+    assert await bench.run() == DONE
+    assert await bench.run() == DONE
+    assert bench.asked() == ["mobile:/a", "mobile:/b"]
+    assert await rows(10) == before + unasked("form", FORM_WORDS, "/c")
+    assert await steps(10) == [(f"mobile:/{name}", 1, "done", "") for name in "abc"]
+    assert stops(caplog) == [("ERROR", 10, "form", FORM_WORDS, 1)]
+    assert len(bench.alarms()) == 1
+    assert "поправить разбор ответа PageSpeed" in bench.alarms()[0]
+
+
+async def test_one_bad_form_survives_restart_and_unasked_rows(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Строка без запроса между двумя неверными ответами не сбрасывает серию."""
+    await started()
+    bench.google.serve(FORM, FORM, ok())
+    assert await bench.run(listed("/a")) == DONE
+    with monkeypatch.context() as patch:
+        psi_set(patch, key=SecretStr(""))
+        assert await bench.run(listed("/b")) == DONE
+    assert await bench.run(listed("/c", "/d")) == DONE
+    assert bench.asked() == ["mobile:/a", "mobile:/c"]
+    found = await rows(10)
+    assert found[1:2] == unasked("key_missing", NO_KEY, "/b")
+    assert found[3:] == unasked("form", FORM_WORDS, "/d")
+    assert len(bench.alarms()) == 1
+
+
+async def test_retry_without_a_speed_row_breaks_the_form_sequence(bench: Bench) -> None:
+    """Минутная квота разрывает серию, хотя у первой попытки нет строки замера."""
+    await started()
+    bench.google.serve(FORM, MINUTE, FORM, ok(), ok())
+    assert await bench.run(listed("/a", "/b", "/c", "/d")) == DONE
+    assert bench.asked() == [f"mobile:/{name}" for name in "abcdb"]
+    assert bench.pauses == [(60, 4)]
+    assert bench.alarms() == []
+    assert (await rows(10))[-2:] == measured("/d", "/b")
+
+
+async def test_deadline_crossed_while_taking_the_attempt(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Захват занял 301 с при пределе 300 с. Взятая попытка закрывается без отправки."""
+    psi_set(monkeypatch, stage_seconds_urgent=300)
+    original = stage._taken
+
+    async def slow_claim(*args: Any, **kwargs: Any) -> Any:
+        claim = await original(*args, **kwargs)
+        bench.now += 301
+        return claim
+
+    monkeypatch.setattr(stage, "_taken", slow_claim)
+    await started(mode="urgent")
+    assert await bench.run() == DONE
+    assert (bench.asked(), bench.pauses, bench.alarms()) == ([], [], [])
+    expected = unasked("deadline", "этап скорости дольше 300 с", "/a", "/b", "/c")
+    assert await rows(10) == expected
+    assert await steps(10) == [(f"mobile:/{name}", 1, "done", "") for name in "abc"]
+    assert await bench.run() == DONE
+    assert (bench.asked(), await rows(10)) == ([], expected)
+
+
+async def test_deadline_does_not_overwrite_an_attempt_closed_by_another_session(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Конкурирующее закрытие до проверки срока откатывает строку замера без запроса."""
+    psi_set(monkeypatch, stage_seconds_urgent=300)
+    original = stage._taken
+
+    async def closed_claim(*args: Any, **kwargs: Any) -> Any:
+        claim = await original(*args, **kwargs)
+        async with bench.session() as session, session.begin():
+            await fail_step(session, claim.number, "попытка закрыта", failure="retry")
+        bench.now += 301
+        return claim
+
+    monkeypatch.setattr(stage, "_taken", closed_claim)
+    await started(mode="urgent")
+    end = await bench.run()
+    assert end.state == "released"
+    assert (bench.asked(), await rows(10)) == ([], [])
+    assert await steps(10) == [("mobile:/a", 1, "failed", "попытка закрыта")]
+
+
+async def test_clock_failure_before_request_keeps_the_bad_form_sequence(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Обрыв часов после захвата второй страницы сохраняет серию фактических ответов."""
+    await started()
+    bench.google.serve(FORM, FORM, ok())
+    original = stage._taken
+
+    def broken_clock() -> float:
+        raise RuntimeError("обрыв часов перед отправкой")
+
+    async def break_after_claim(*args: Any, **kwargs: Any) -> Any:
+        claim = await original(*args, **kwargs)
+        if len(bench.google.requests) == 1:
+            patch.setattr(stage, "_clock", broken_clock)
+        return claim
+
+    with monkeypatch.context() as patch:
+        patch.setattr(stage, "_taken", break_after_claim)
+        with pytest.raises(RuntimeError, match="обрыв часов перед отправкой"):
+            await bench.run()
+    assert bench.asked() == ["mobile:/a"]
+    assert await steps(10) == [
+        ("mobile:/a", 1, "done", ""),
+        ("mobile:/b", 1, "failed", "обрыв до запроса PageSpeed"),
+    ]
+    assert (stops(caplog), bench.alarms()) == ([], [])
+    assert await bench.run() == DONE
+    found = await rows(10)
+    assert [(row[0], row[3], row[5]) for row in found[:2]] == [
+        ("/a", "form", "env"),
+        ("/b", "form", "env"),
+    ]
+    assert found[2:] == unasked("form", FORM_WORDS, "/c")
+    finished = await steps(10)
+    assert finished == [
+        ("mobile:/a", 1, "done", ""),
+        ("mobile:/b", 1, "failed", "обрыв до запроса PageSpeed"),
+        ("mobile:/b", 2, "done", ""),
+        ("mobile:/c", 1, "done", ""),
+    ]
+    assert await bench.run() == DONE
+    assert (await rows(10), await steps(10)) == (found, finished)
+    assert bench.asked() == ["mobile:/a", "mobile:/b"]
+    assert stops(caplog) == [("ERROR", 10, "form", FORM_WORDS, 1)]
+    assert len(bench.alarms()) == 1
+    assert "поправить разбор ответа PageSpeed" in bench.alarms()[0]
+
+
+@pytest.mark.parametrize("elapsed", [300, 301], ids=["at-limit", "past-limit"])
+async def test_deadline_precedes_worker_stop_and_prevents_requests_after_restart(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch, elapsed: int
+) -> None:
+    """Во время первого ответа истёк срок и поступила команда остановки воркера.
+    Первый ответ сохраняется, остаток закрывается по сроку до перезапуска.
+    """
+    psi_set(monkeypatch, stage_seconds_urgent=300)
+
+    async def stop_at_deadline(number: int) -> None:
+        if number == 1:
+            bench.now += elapsed
+            bench.stopping = True
+
+    bench.google.meanwhile = stop_at_deadline
+    await started(mode="urgent")
+    assert await bench.run() == DONE
+    expected = measured("/a") + unasked("deadline", "этап скорости дольше 300 с", "/b", "/c")
+    finished = [(f"mobile:/{name}", 1, "done", "") for name in "abc"]
+    assert bench.stopping is True
+    assert (await rows(10), await steps(10)) == (expected, finished)
+    assert (bench.asked(), bench.pauses, bench.alarms()) == (["mobile:/a"], [], [])
+    bench.stopping = False
+    assert await bench.run() == DONE
+    assert (await rows(10), await steps(10)) == (expected, finished)
+    assert (bench.asked(), bench.pauses, bench.alarms()) == (["mobile:/a"], [], [])

@@ -37,9 +37,41 @@ def test_a1149_reasons() -> None:
     ]
 
 
+def test_a1149_canonical_outside_head() -> None:
+    """№2725. Внутренний и внешний canonical вне головы не исключают страницу."""
+    internal = facts('<body><link rel="canonical" href="/other"></body>')
+    external = facts('<body><link rel="canonical" href="https://other.example/"></body>')
+    after_head = facts('</head><link rel="canonical" href="/other">')
+    assert reasons("/p", Outcome.READ, internal) == []
+    assert reasons("/p", Outcome.READ, external) == []
+    assert reasons("/p", Outcome.READ, after_head) == []
+
+
+def test_a1149_first_head_canonical_decides() -> None:
+    """Первый canonical в голове определяет результат при нескольких ссылках."""
+    body = '<body><link rel="canonical" href="/body"></body>'
+    own = facts('<head><link rel="canonical" href="/p"></head>' + body)
+    other = facts(
+        '<head><link rel="canonical" href="/first"><link rel="canonical" href="/p"></head>' + body
+    )
+    foreign = facts('<head><link rel="canonical" href="https://other.example/"></head>' + body)
+    assert reasons("/p", Outcome.READ, own) == []
+    assert reasons("/p", Outcome.READ, other) == ["canonical на другую страницу: /first"]
+    assert reasons("/p", Outcome.READ, foreign) == ["canonical не на страницу сайта"]
+
+
+def test_a1149_noindex_with_body_canonical() -> None:
+    """Директива noindex сохраняет силу при canonical вне головы."""
+    parsed = facts(
+        '<head><meta name="robots" content="noindex"></head>'
+        '<body><link rel="canonical" href="/other"></body>'
+    )
+    assert reasons("/p", Outcome.READ, parsed) == ["noindex"]
+
+
 def test_reasons_in_order_and_every_outcome_has_words() -> None:
     """Сверх примеров: `noindex` и canonical на другую страницу — обе причины по порядку; первый
-    canonical решает, второй — нет; без canonical и без фактов прочитанная — индексируемая; у
+    canonical в голове решает, второй — нет; без canonical и без фактов страница индексируема; у
     каждого исхода, кроме «прочитана», — свои слова."""
     both = page('<meta name="robots" content="noindex"><link rel="canonical" href="/b">')
     two = page('<link rel="canonical" href="/x"><link rel="canonical" href="/b">')

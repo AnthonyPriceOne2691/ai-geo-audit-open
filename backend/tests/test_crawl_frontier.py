@@ -19,6 +19,7 @@ import json
 from collections.abc import Iterator
 from typing import Any
 
+import httpx
 import pytest
 from frontier_site import (
     CLOSED,
@@ -42,6 +43,7 @@ from hang_guard import no_hang, watch_of
 
 from ai_geo_audit.crawl.frontier import Frontier, FrontierState, Item
 from ai_geo_audit.crawl.links import PageLinks, page_links
+from ai_geo_audit.crawl.page_fetch import Outcome, fetch_page
 
 #: «Не страницы» In scope п. 2 — списком спеки, а не модуля (L317).
 NOT_PAGES = [
@@ -274,6 +276,94 @@ def test_a586_small_shop_asks_allows_once_per_closed_path() -> None:
         **{f"{SITE}/f/{k}": 1 for k in range(1, 13)},
         **{f"{SITE}/p{k}": 2 for k in (1, 2, 3)},
     }
+
+
+ACTION = "действие на сайте"
+ACTION_PATHS = (
+    "/shop?add-to-cart=17",
+    "/cart?item=2&ReMoVe_ItEm=1",
+    "/product?ADD_TO_WISHLIST=",
+    "/post?ReplyToCom",
+    "/account/LoGoUt",
+    "/log-out/",
+    "/user/SIGNOUT?next=/",
+    "/WP-Login.PHP?action=login",
+    "/shop?%61dd-to-cart=1",
+    "/account/%6Cogout",
+)
+SAFE_PATHS = (
+    "/blog/how-to-logout",
+    "/cart",
+    "/?utm_source=logout",
+    "/logout/help",
+    "/shop?not-add-to-cart=1",
+    "/shop?name=remove_item",
+    "/shop?replytocom_extra=1",
+    "/wp-login.php.html",
+)
+
+
+@pytest.mark.parametrize("path", ACTION_PATHS)
+def test_a586_action_links_and_sitemap_do_not_use_the_limit(path: str) -> None:
+    """Действия из карты и меню отсеиваются до постановки в очередь."""
+    robots = Robots()
+    queue = Frontier(START, 2, own, robots)
+    queue.add_sitemap([SITE + path])
+    assert queue.snapshot().waiting == (("/", 2, (0,), 0),)
+    assert queue.counters == {ACTION: 1}
+    home = f"<nav>{a(path)}</nav>{a('/ok')}"
+    assert crawl(queue, {"/": home}) == items(("/", 2, 0), ("/ok", 4, 1))
+    assert queue.counters == {ACTION: 2}
+    assert queue.end == "лимит 2"
+    assert robots.asked == {START: 2, f"{SITE}/ok": 2}
+
+
+def test_a587_action_filter_keeps_safe_paths_and_counts_after_restore() -> None:
+    """Снимок сохраняет отсев и порядок обычных страниц без расхода мест на действия."""
+    queue = Frontier(START, 1 + len(SAFE_PATHS), own, Robots())
+    home = "".join(map(a, (*ACTION_PATHS, *SAFE_PATHS)))
+    assert crawl(queue, {"/": home}, stop=1) == items(("/", 2, 0))
+    saved = queue.snapshot()
+    assert saved.counters == ((ACTION, len(ACTION_PATHS)),)
+    assert tuple(row[0] for row in saved.waiting) == SAFE_PATHS
+    assert saved.seq == 1 + len(SAFE_PATHS)
+    restored = Frontier.restore(through_json(saved), own, Robots())
+    assert restored.snapshot() == saved
+    assert crawl(restored, {}) == items(*((path, 4, 1) for path in SAFE_PATHS))
+    assert restored.counters == {ACTION: len(ACTION_PATHS)}
+    assert restored.end == f"лимит {1 + len(SAFE_PATHS)}"
+
+
+@pytest.mark.parametrize("path", ["/logout", "/shop?add-to-cart=1"])
+def test_a586_explicit_priority_keeps_action_path_and_obeys_robots(path: str) -> None:
+    """Выбранная человеком страница сохраняет приоритет и проверку robots.txt."""
+    queue = Frontier(START, 2, own, Robots(), [path])
+    assert crawl(queue, {}) == items((path, 1, None), ("/", 2, 0))
+    assert queue.counters == {}
+    closed = Frontier(START, 2, own, Robots(paths=[path]), [path])
+    assert crawl(closed, {}) == items(("/", 2, 0))
+    assert closed.counters == {CLOSED: 1}
+
+
+@pytest.mark.parametrize("path", ACTION_PATHS)
+async def test_a586_redirect_stops_before_requesting_action(path: str) -> None:
+    """После разрешённого перехода цель-действие остаётся без запроса."""
+    requested: list[str] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        if request.url.path == "/":
+            return httpx.Response(302, headers={"Location": "/cart"})
+        if str(request.url) == f"{SITE}/cart":
+            return httpx.Response(307, headers={"Location": path})
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        result = await fetch_page(client, START, own=own, allows=Robots(), seconds=5)
+    assert requested == [START, f"{SITE}/cart"]
+    assert (result.outcome, result.reason) == (Outcome.REDIRECT, ACTION)
+    assert (result.final_path, result.status, result.retry) == ("/cart", 307, False)
+    assert [(hop.path, hop.status) for hop in result.chain] == [("/", 302), ("/cart", 307)]
 
 
 def test_a586_limit_0_is_refused() -> None:

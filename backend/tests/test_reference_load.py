@@ -415,6 +415,53 @@ def test_a309_a_row_missing_from_the_file_is_refused_like_check(cli: Cli) -> Non
     assert revisions() == before
 
 
+@pytest.mark.parametrize(
+    "codes",
+    [("92",), ("94", "92")],
+    ids=["six-to-five", "six-to-four"],
+)
+def test_a312_only_missing_rows_are_refused(cli: Cli, codes: tuple[str, ...]) -> None:
+    """№2480. Убраны только указанные строки. Причины идут по местам в редакции.
+    Обратный порядок строк отличает порядок редакции от сортировки кодов."""
+    rows = list(reversed(SAMPLE))
+    full = dump(document(rows))
+    data = dump(document([row for row in rows if row["code"] not in codes]))
+    assert cli("load", full, *signed(full, 0)) == (0, WROTE.format(1, 6, 1), "")
+    before = state(1, when=1)
+    assert before[1] == [expected(rows)]
+    message = (
+        "строки {} нет в файле: строки справочника не удаляются — верните её в файл;"
+        " снять проверку с аудитов — убрать её из наборов"
+    )
+    refused = (1, "", "".join(message.format(code) + NL for code in codes))
+    assert cli("check", data) == refused
+    assert state(1, when=1) == before
+    assert cli("load", data, *signed(data, 1)) == refused
+    assert state(1, when=1) == before
+    assert cli("load", full, *signed(full, 0)) == (0, "уже загружено: редакция 1" + NL, "")
+    assert state(1, when=1) == before
+
+
+def test_a312_missing_rows_keep_refusal_priority(cli: Cli) -> None:
+    """№2480. Сначала знак файла и редакции, затем защита правки, затем пропавшая строка."""
+    revisions(*EDIT_OVER_1)
+    before = state(1, 2, when=2)
+    data = dump(document([row for row in EDITED if row["code"] != "92"]))
+    changed = "файл изменился после проверки — повторите check"
+    assert cli("load", data, *signed(F, 2)) == (1, "", changed + NL)
+    assert cli("load", data, *signed(F, 1)) == (1, "", changed + NL + CHANGED.format(1, 2) + NL)
+    assert cli("load", data, *signed(data, 1)) == (1, "", CHANGED.format(1, 2) + NL)
+    assert cli("load", data, *signed(data, 2)) == (1, "", EDITS + NL)
+    gone = (
+        "строки 92 нет в файле: строки справочника не удаляются — верните её в файл;"
+        " снять проверку с аудитов — убрать её из наборов"
+    )
+    refused = (1, "", gone + NL)
+    assert cli("check", data) == refused
+    assert cli("load", data, *signed(data, 2), "--replace-edits") == refused
+    assert state(1, 2, when=2) == before
+
+
 def test_a313_a_failure_before_commit_leaves_the_reference_untouched(
     cli: Cli, monkeypatch: MP
 ) -> None:

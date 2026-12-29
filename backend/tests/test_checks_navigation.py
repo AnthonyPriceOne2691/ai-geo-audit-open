@@ -91,6 +91,29 @@ def test_a1479_cut_facts_are_not_an_error(facts: dict[str, Any], expected: Findi
     assert judged("28", facts) == expected
 
 
+def test_a1479_self_link_is_a_dead_end() -> None:
+    """№2725. Выход со страницы должен вести на другой внутренний путь."""
+    facts = {"depth": 1, "final_path": "/a", "links": {"internal": ["/a"]}}
+    assert judged("28", facts) == error(DEAD_END)
+    assert judged("28", linked(depth=1, final_path="/a")) == ok("глубина 1, ссылок меню: 1")
+    without_path = {"depth": 1, "links": {"internal": ["/a"]}}
+    assert judged("28", without_path) == ok("глубина 1, ссылок меню: 0")
+
+
+def test_a1479_self_link_and_cut_facts() -> None:
+    """Обрезка может скрыть другой путь. Доказанные причины ошибки сохраняются."""
+    facts = {"depth": 1, "final_path": "/a", "links": {"internal": ["/a"]}}
+    assert judged("28", facts | {"cut": ["ссылки"]}) == CUT
+    assert judged("28", facts | {"truncated": True}) == CUT
+    assert judged("28", facts | {"cut": ["хосты"]}) == error(DEAD_END)
+    deep = facts | {"depth": 2}
+    assert judged("28", deep) == error(f"{DEAD_END}; {NO_CRUMBS}")
+    assert judged("28", deep | {"cut": ["links"]}) == error(NO_CRUMBS)
+    assert judged("28", deep | {"cut": ["JSON-LD"]}) == error(DEAD_END)
+    mixed = linked(depth=1, final_path="/a", cut=["ссылки"])
+    assert judged("28", mixed) == ok("глубина 1, ссылок меню: 1")
+
+
 #: Исходы обхода, при которых страницу не прочли: запись о ней есть, фактов разбора нет.
 UNREAD = ["redirect", "error", "failed", "not_html"]
 NOT_READ = Finding(Status.NO_DATA, Basis.NOT_COLLECTED)

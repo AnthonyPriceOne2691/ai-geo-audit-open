@@ -43,6 +43,8 @@ ROBOTS_NAMES: Final = ("robots", "googlebot")
 #: Вид текста: 0 — title, 1–6 — уровень заголовка.
 TITLE: Final = 0
 LEVELS: Final = {f"h{level}": level for level in range(1, 7)}
+#: Обе границы вложенного блока разделяют слова открытого заголовка (№2468).
+HEADING_BLOCKS: Final = frozenset({"p", "div", "li"})
 #: Пробельные знаки `str.split` — в пробел.
 SPACES: Final = dict.fromkeys(
     [
@@ -147,6 +149,8 @@ class _Collector(HTMLParser):
         found, inert, depth = self.elements.enter(tag, attrs)
         if inert:
             return
+        if tag == "br" or tag in HEADING_BLOCKS:
+            self._heading_space()
         if "itemprop" in found or "itemscope" in found:
             self._microdata(found, depth)
         if tag not in HEAD_TAGS:
@@ -167,6 +171,8 @@ class _Collector(HTMLParser):
             return
         if self.text is not None and self.text.depth >= depth:
             self._end_text()
+        elif tag in HEADING_BLOCKS:
+            self._heading_space()
         if self.script is not None and self.script.depth >= depth:
             self._end_script()
         while self.scopes and self.scopes[-1].depth >= depth:
@@ -280,6 +286,13 @@ class _Collector(HTMLParser):
         self.script = _Script(
             len(self.elements.stack) - 1, ld, inline=not ld and "src" not in found
         )
+
+    def _heading_space(self) -> None:
+        """Разделитель видимых строк только в буфере h1–h6. Края убирает `squeezed`."""
+        if self.text is None or self.text.kind == TITLE:
+            return
+        if not any(map(self.elements.inside, HIDDEN)):
+            self.text.text.write(" ")
 
     def _start_text(self, kind: int) -> None:
         self._end_text()

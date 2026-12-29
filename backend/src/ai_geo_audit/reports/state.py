@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
 
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ai_geo_audit.audits.domain import AuditRefusedError
@@ -59,6 +59,42 @@ def decide(status: AuditStatus, stage: str | None, last: Last | None) -> FileSta
     return FileState(State.WITHHELD, last.reason, last.version, last.name)
 
 
+def _latest_xls(number: int) -> Select[ReportFile]:
+    """Последняя версия XLS независимо от исхода. Удержание закрывает и прежние версии."""
+    return (
+        select(ReportFile)
+        .where(
+            ReportFile.audit_id == number,
+            ReportFile.kind == FileKind.XLS,
+            ReportFile.language == LANGUAGE,
+        )
+        .order_by(ReportFile.version.desc())
+        .limit(1)
+    )
+
+
+async def read_xls(session: AsyncSession, audit_id: object) -> tuple[str, bytes] | None:
+    """Имя и байты доступной книги одним чтением вместе со статусом аудита.
+
+    Проверка исхода снаружи подзапроса исключает возврат к прежней готовой версии.
+    """
+    number = checked_number(audit_id, AUDIT_NUMBER)
+    latest = (
+        _latest_xls(number)
+        .with_only_columns(ReportFile.audit_id, ReportFile.state, ReportFile.name, ReportFile.body)
+        .subquery()
+    )
+    query = (
+        select(latest.c.name, latest.c.body)
+        .join_from(latest, Audit, Audit.id == latest.c.audit_id)
+        .where(Audit.status == AuditStatus.DONE, latest.c.state == Outcome.READY)
+    )
+    found = (await session.execute(query)).one_or_none()
+    if found is None or found.body is None:
+        return None
+    return found.name, found.body
+
+
 async def file_state(session: AsyncSession, audit_id: object) -> FileState:
     """Состояние файла аудита в сессии вызывающего: статус и этап аудита, последняя версия файла
     вида XLS на языке файла. Нет аудита — отказ словами `NO_AUDIT`; записи нет."""
@@ -67,16 +103,8 @@ async def file_state(session: AsyncSession, audit_id: object) -> FileState:
     audit = (await session.execute(found)).one_or_none()
     if audit is None:
         raise AuditRefusedError(NO_AUDIT.format(number))
-    versions = select(ReportFile.version, ReportFile.state, ReportFile.reason, ReportFile.name)
-    last = (
-        await session.execute(
-            versions.where(
-                ReportFile.audit_id == number,
-                ReportFile.kind == FileKind.XLS,
-                ReportFile.language == LANGUAGE,
-            )
-            .order_by(ReportFile.version.desc())
-            .limit(1)
-        )
-    ).one_or_none()
+    versions = _latest_xls(number).with_only_columns(
+        ReportFile.version, ReportFile.state, ReportFile.reason, ReportFile.name
+    )
+    last = (await session.execute(versions)).one_or_none()
     return decide(audit.status, audit.stage, None if last is None else Last(*last))

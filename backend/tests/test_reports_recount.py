@@ -20,18 +20,22 @@ from typing import Any
 import params_sample
 import pytest
 import test_checks_score
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
-from test_audits_create import execute
+from test_audits_create import created, execute, run
+from test_checks_summary import NEW_RULE, OLD_RULE, save_rule, score_history, summed
 from test_reports_source import (
     BY_CODE,
     CODES,
     RESULT,
+    RESULTS,
     SPEED,
     audit_r,
     insert_results,
     result,
 )
+from test_sets_create import ids_of
+from test_sets_models import NAME
 
 from ai_geo_audit.checks import summary as checks_summary
 from ai_geo_audit.checks.rows import check_rows
@@ -45,6 +49,7 @@ from ai_geo_audit.reports.recount import recount
 from ai_geo_audit.reports.source import report_data
 from ai_geo_audit.reports.xls import build
 from ai_geo_audit.settings import values
+from ai_geo_audit.storage import locks
 
 BASE = "числа файла не сошлись с базой — лист книги «{}», ячейка {}"
 #: Счёт выводов страниц по строкам `PAGES` образца: у итогов со счётом страниц.
@@ -183,14 +188,14 @@ def statements(engine: AsyncEngine) -> Iterator[list[str]]:
 async def test_the_recount_reads_results_and_pages_in_one_query(
     committed: AsyncEngine, audit_params: params_sample.Sample
 ) -> None:
-    """Пересчёт — запросы строк редакции (`check_rows`) и правила оценки (`values.current`), как у
-    сводки, и ровно один запрос сверх них: итоги с их выводами страниц. Сводку и колонки счёта
-    страниц он не читает."""
+    """Пересчёт читает строки редакции и правило на момент создания аудита, как сводка.
+    Ровно один запрос сверх них получает итоги с выводами страниц. Сводку и колонки счёта
+    страниц пересчёт не читает."""
     number = await audit_r(committed)
     with statements(committed) as known:
         async with AsyncSession(committed) as session:
             await check_rows(session, number)
-            await values.current(session, "score_rule")
+            await values.score_rule_for_audit(session, number)
     with statements(committed) as seen:
         await recounted(committed, number)
     extra = Counter(seen) - Counter(known)
@@ -232,3 +237,134 @@ async def test_the_recount_scores_the_row_statuses_by_the_edition_importance(
     assert (speed[:2], levels["11"] != levels["12"]) == (["11", "12"], True)
     assert (value(CODES, swapped), value(speed, swapped)) != expected
     assert found.summary.counts == Counts(ok=2, attention=1, error=2, no_data=8)
+
+
+async def test_a759_book_keeps_historical_scores(committed: AsyncEngine) -> None:
+    """№2455, A759, A1024. Сверка готовой книги с независимым пересчётом после двух смен.
+
+    Умолчание — 15,5 из 28. Первая версия — 16,2 из 28. Вторая — 18,125 из 34.
+    Проверяются также оценки блоков скорости и содержания и фактические выводы страниц.
+    """
+    initial, old, new = await score_history(committed)
+    expected = [
+        (initial, 55, 64, 17),
+        (old, 58, 64, 24),
+        (new, 53, 53, 26),
+    ]
+    for number, site, speed, content in expected:
+        data, found, reason = await judged(committed, number)
+        assert reason is None
+        assert found == Recount(data.summary, PAGES)
+        assert found.summary.score.value == site
+        assert (found.summary.score.checked, found.summary.score.total) == (5, 13)
+        assert [block.score.value for block in found.summary.blocks] == [speed, content, None, 100]
+
+
+async def test_a759_late_rule_write_in_an_earlier_transaction(committed: AsyncEngine) -> None:
+    """№2455. Транзакция правки открыта раньше аудита, само правило записано позже.
+
+    До правки карточка даёт 58. После фиксации прежний аудит сохраняет 58,
+    следующий получает 53. Для обоих проверяются книга и независимый пересчёт.
+    """
+    await save_rule(committed, OLD_RULE, 1)
+    async with AsyncSession(committed) as writer:
+        await writer.execute(text("SELECT 1"))
+        old = await audit_r(committed)
+        before = await summed(committed, old)
+        assert before.site == Score(58, 5, 13)
+        stored = await values.put_setting(writer, "score_rule", NEW_RULE, expected=1)
+        assert stored.version == 2
+        await writer.commit()
+
+    assert await summed(committed, old) == before
+    version_id = (await ids_of(NAME))[1][0]
+    said, _, _ = await run(committed, version_id, country="PL")
+    assert said == created(2)
+    await insert_results(2, RESULTS)
+    for number, expected in [(old, 58), (2, 53)]:
+        card = await summed(committed, number)
+        data, found, reason = await judged(committed, number)
+        assert card.site == Score(expected, 5, 13)
+        assert data.summary.score.value == expected
+        assert found.summary.score.value == expected
+        assert (reason, found) == (None, Recount(data.summary, PAGES))
+
+
+async def test_a759_creation_waiting_for_a_rule_change(committed: AsyncEngine) -> None:
+    """№2455. Создание началось до смены правила и ждёт AUDIT_START.
+
+    Правило меняется после подтверждённой блокировки. Вставка аудита выполняется
+    после фиксации правки. Прежняя оценка остаётся 58, новая равна 53.
+    """
+    await save_rule(committed, OLD_RULE, 1)
+    old = await audit_r(committed)
+    assert (await summed(committed, old)).site == Score(58, 5, 13)
+    version_id = (await ids_of(NAME))[1][0]
+    waiting = text(
+        "SELECT EXISTS (SELECT 1 FROM pg_locks"
+        " WHERE locktype = 'advisory' AND NOT granted"
+        " AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+        " AND classid = 0 AND objid = :key AND objsubid = 1"
+        " AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))"
+    )
+    async with asyncio.TaskGroup() as group:
+        async with AsyncSession(committed) as writer:
+            await writer.execute(
+                text("SELECT pg_advisory_xact_lock(:key)"), {"key": locks.AUDIT_START}
+            )
+            pending = group.create_task(run(committed, version_id, country="PL"))
+            async with asyncio.timeout(5):
+                while not await writer.scalar(waiting, {"key": locks.AUDIT_START}):
+                    done, _ = await asyncio.wait({pending}, timeout=0.01)
+                    assert not done, "создание завершилось до подтверждения блокировки"
+            assert not pending.done()
+            stored = await values.put_setting(writer, "score_rule", NEW_RULE, expected=1)
+            assert stored.version == 2
+            await writer.commit()
+    assert pending.result() == (created(2), False, 0)
+    await insert_results(2, RESULTS)
+    async with AsyncSession(committed) as session:
+        previous = await values.score_rule_for_audit(session, old)
+        latest = await values.score_rule_for_audit(session, 2)
+    assert previous == values.Versioned(OLD_RULE, 1)
+    assert latest == values.Versioned(NEW_RULE, 2)
+    for number, expected in [(old, 58), (2, 53)]:
+        card = await summed(committed, number)
+        data, found, reason = await judged(committed, number)
+        assert card.site == Score(expected, 5, 13)
+        assert data.summary.score.value == expected
+        assert found.summary.score.value == expected
+        assert (reason, found) == (None, Recount(data.summary, PAGES))
+
+
+async def test_a759_late_first_rule_keeps_the_default(committed: AsyncEngine) -> None:
+    """№2455. Первую версию записали после аудита из ранее открытой транзакции.
+
+    Прежний аудит сохраняет умолчание 55, следующий получает 58 по первой версии.
+    """
+    async with AsyncSession(committed) as writer:
+        await writer.execute(text("SELECT 1"))
+        initial = await audit_r(committed)
+        before = await summed(committed, initial)
+        assert before.site == Score(55, 5, 13)
+        stored = await values.put_setting(writer, "score_rule", OLD_RULE, expected=0)
+        assert stored.version == 1
+        await writer.commit()
+
+    assert await summed(committed, initial) == before
+    version_id = (await ids_of(NAME))[1][0]
+    said, _, _ = await run(committed, version_id, country="PL")
+    assert said == created(2)
+    await insert_results(2, RESULTS)
+    async with AsyncSession(committed) as session:
+        default = await values.score_rule_for_audit(session, initial)
+        first = await values.score_rule_for_audit(session, 2)
+    assert (default.version, first.version) == (0, 1)
+    assert first.value == OLD_RULE
+    for number, expected in [(initial, 55), (2, 58)]:
+        card = await summed(committed, number)
+        data, found, reason = await judged(committed, number)
+        assert card.site == Score(expected, 5, 13)
+        assert data.summary.score.value == expected
+        assert found.summary.score.value == expected
+        assert (reason, found) == (None, Recount(data.summary, PAGES))

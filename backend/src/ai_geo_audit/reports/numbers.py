@@ -1,9 +1,9 @@
 """Сверка чисел собранной книги (Ч5.6б): книга читается обратно и сверяется с данными и базой.
 
 Сверяются оценка сайта, «проверено» и «всего», счёт по статусам и блоки «Сводки»; код, статус и
-счёт страниц каждой строки «Проверок»; число строк «Страниц» по проверке и статусу. С данными отчёта
-— всё это, с пересчётом по строкам базы мимо сводки (`Recount`) — всё, кроме кодов и слов статусов
-«Проверок». Ожидаемое считается здесь
+счёт страниц каждой строки «Проверок», число и порядок строк «Страниц». Код, путь и статус
+каждой страницы сверяются с потоком данных. Независимый пересчёт по базе (`Recount`) проверяет
+числа сводки, счёт страниц и количество строк по коду и статусу. Ожидаемое считается здесь
 из полей данных, а не строками листов писателя: ошибка раскладки в сверке не повторится. Элемент
 формулы в любой ячейке — «не выпущен» прежде чисел. Листы читаются своим разбором архива, как у
 проверки собранного; «Страницы» — потоком, без памяти о строках. Причина — первая найденная, место
@@ -24,7 +24,14 @@ from decimal import Decimal, InvalidOperation
 from typing import IO, Final
 
 from ai_geo_audit.reports import sheets
-from ai_geo_audit.reports.data import Counts, ReportData, Score, Summary
+from ai_geo_audit.reports.data import (
+    PAGE_DIGEST_SIZE,
+    Counts,
+    ReportData,
+    Score,
+    Summary,
+    page_digest,
+)
 from ai_geo_audit.reports.readback import (
     UNREADABLE,
     UNREADABLE_ERRORS,
@@ -43,6 +50,7 @@ _CELL: Final = _MAIN + "c"
 _FORMULA: Final = _MAIN + "f"
 _TEXTS: Final = frozenset((_MAIN + "v", _MAIN + "t"))
 _REF: Final = re.compile("([A-Z]+)([0-9]+)")
+_XSTRING: Final = re.compile("_x([0-9A-Fa-f]{4})_")
 _CHUNK: Final = 1 << 16
 #: Статусы строк «Страниц»: выводы без замечаний туда не пишутся.
 _PAGE_ROWS: Final = ("error", "attention", "no_data")
@@ -66,8 +74,10 @@ def verify(
     recount: Recount | None = None,
     before_read: Callable[[], None] | None = None,
 ) -> Verdict:
-    """«Годен» или «не выпущен» с первой причиной; поток страниц данных не читается, `before_read` —
-    как у `inspect`."""
+    """Сверить книгу с контрольными значениями сборки или свежим потоком страниц.
+
+    После сборки повторное обращение к источнику страниц не требуется.
+    """
     try:
         with opened(body, before_read) as book:
             reason = _first_off(book, data, recount)
@@ -90,18 +100,19 @@ def _first_off(book: zipfile.ZipFile, data: ReportData, recount: Recount | None)
     expects = [_expect(DATA, data, data.summary, _pages(data), words=True)]
     if recount is not None:
         expects.append(_expect(BASE, data, recount.summary, recount.pages, words=False))
-    read, tally, formula = _read_all(book, expects)
+    order = data.page_order.expected(data.pages, data.words)
+    read, tally, formula = _read_all(book, expects, order)
     if formula is not None:
         return FORMULA + formula
     return _cell_off(expects, read) or _rows_off(expects, tally)
 
 
 def _read_all(
-    book: zipfile.ZipFile, expects: list[_Expect]
+    book: zipfile.ZipFile, expects: list[_Expect], order: Iterator[bytes]
 ) -> tuple[dict[str, dict[str, Cell]], _Tally, str | None]:
     """Все листы в порядке книги: ячейки по имени листа, счёт строк «Страниц», первая формула."""
     read: dict[str, dict[str, Cell]] = {}
-    tally, formula = _Tally(expects), None
+    tally, formula = _Tally(expects, order), None
     for part, name in listed(book).items():
         if _is_pages(name):
             with book.open(part) as stream:
@@ -218,8 +229,9 @@ def _read(
 class _Tally:
     """Строки «Страниц» потоком: счёт по коду и статусу против каждого источника ожидаемого."""
 
-    def __init__(self, expects: list[_Expect]) -> None:
+    def __init__(self, expects: list[_Expect], order: Iterator[bytes]) -> None:
         self._expects = expects
+        self._order = order
         self._seen = [Counter[tuple[str, str]]() for _ in expects]
         self._codes = [Counter[str]() for _ in expects]
         self._limits = [_by_code(expect.rows) for expect in expects]
@@ -229,26 +241,26 @@ class _Tally:
     def sheet(
         self, name: str, cells: Iterator[tuple[str, Cell, bool]], formula: str | None
     ) -> str | None:
-        row, code, status = 0, None, None
+        row = 0
+        fields: dict[str, Cell] = {}
         for ref, value, has_formula in cells:
             column, number = _split(ref)
             if formula is None and has_formula:
                 formula = place(name, ref)
             if number != row:
-                self._row(name, row, code, status)
-                row, code, status = number, None, None
-            if column == "A":
-                code = value
-            elif column == "D":
-                status = value
-        self._row(name, row, code, status)
+                self._row(name, row, fields)
+                row = number
+                fields.clear()
+            if column in ("A", "C", "D"):
+                fields[column] = value
+        self._row(name, row, fields)
         self._last = (name, max(row, 1))
         return formula
 
-    def _row(self, name: str, number: int, code: Cell, status: Cell) -> None:
+    def _row(self, name: str, number: int, fields: Mapping[str, Cell]) -> None:
         if number < 2:
             return
-        key = (str(code), str(status))
+        key = (str(fields.get("A")), str(fields.get("D")))
         for i, expect in enumerate(self._expects):
             self._seen[i][key] += 1
             self._codes[i][key[0]] += 1
@@ -258,11 +270,28 @@ class _Tally:
                 self._off[i] = place(name, f"A{number}")
             elif self._seen[i][key] > expect.rows[key]:
                 self._off[i] = place(name, f"D{number}")
+        if self._off[0] is None:
+            self._off[0] = self._page_off(name, number, fields)
+
+    def _page_off(self, name: str, number: int, fields: Mapping[str, Cell]) -> str | None:
+        """Один общий поток для всех продолжений листа, без повторного чтения шапок."""
+        expected = next(self._order, None)
+        if expected is None:
+            return place(name, f"A{number}")
+        for index, column in enumerate(("A", "C", "D")):
+            value = fields.get(column)
+            start = index * PAGE_DIGEST_SIZE
+            wanted = expected[start : start + PAGE_DIGEST_SIZE]
+            if not isinstance(value, str) or page_digest(value) != wanted:
+                return place(name, f"{column}{number}")
+        return None
 
     def finish(self) -> list[str | None]:
         """Первое место расхождения строк по каждому источнику; недостача — строка за последней."""
         name, row = self._last
         short = place(name, f"A{row + 1}")
+        if self._off[0] is None and next(self._order, None) is not None:
+            self._off[0] = short
         return [
             off if off is not None or seen == expect.rows else short
             for off, seen, expect in zip(self._off, self._seen, self._expects, strict=True)
@@ -330,7 +359,10 @@ class _Open:
 
 
 def _value(kind: str, text: str) -> Cell:
-    """Значение ячейки: текст — как есть; число — `Decimal`; пустое число — нет значения."""
+    """Текст XLSX раскрывается один раз после сборки всех фрагментов ячейки."""
+    if kind in ("inlineStr", "str"):
+        # Подстановка не обрабатывает свой результат: `_x005F_x0041_` остаётся `_x0041_`.
+        return _XSTRING.sub(lambda code: chr(int(code[1], 16)), text)
     if kind != "n":
         return text
     if not text:

@@ -5,9 +5,11 @@
 // не читает: «Запустил» — из ответа.
 import { Button, Card, Container, Group, List, Stack, Text, Title } from '@mantine/core';
 import { useQuery } from '@tanstack/react-query';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 
 import { type AuditCard, fetchAuditCard } from '../api/audits';
 import { ApiError } from '../api/client';
+import { fetchXls, type XlsFile } from '../api/xls';
 import { words } from '../words';
 
 import classes from './card.module.css';
@@ -25,7 +27,7 @@ import { StatusCell } from './StatusCell';
 
 const TITLE_ID = 'audit-title';
 /** Длинное в карточке переносится по любому знаку (A829). */
-const { wrap } = classes as Readonly<Record<'wrap', string>>;
+const { wrap, summary, book } = classes as Readonly<Record<'wrap' | 'summary' | 'book', string>>;
 const BLANK_LINES = 6;
 
 const { card: said, columns } = words.audits;
@@ -106,7 +108,98 @@ function Params({ card }: { card: AuditCard }) {
   );
 }
 
-/** Карточка из ответа: ход и причина сбоя, время и длительность, параметры. */
+/** Имя и содержимое уже проверены клиентом. URL живёт до передачи файла браузеру. */
+function saveBook({ name, blob }: XlsFile): void {
+  const link = document.createElement('a');
+  const url = URL.createObjectURL(blob);
+  try {
+    link.href = url;
+    link.download = name;
+    link.hidden = true;
+    document.body.append(link);
+    link.click();
+  } finally {
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
+}
+
+/** Один запрос на кнопку. Ссылка на контроллер ставится до первой отрисовки ожидания. */
+function DownloadBook({ id }: { id: number }) {
+  const active = useRef<AbortController | null>(null);
+  const [pending, setPending] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const errorId = useId();
+
+  useLayoutEffect(() => {
+    return () => {
+      active.current?.abort();
+      active.current = null;
+    };
+  }, []);
+
+  async function download(): Promise<void> {
+    if (active.current !== null) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setPending(true);
+    setFailure(null);
+    try {
+      const file = await fetchXls(id, controller.signal);
+      if (!controller.signal.aborted) saveBook(file);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setFailure(error instanceof ApiError ? error.message : said.saveFailed);
+      }
+    } finally {
+      if (active.current === controller) {
+        active.current = null;
+        setPending(false);
+      }
+    }
+  }
+
+  return (
+    <div className={book}>
+      <Button
+        type="button"
+        loading={pending}
+        disabled={pending}
+        aria-busy={pending}
+        aria-describedby={failure === null ? undefined : errorId}
+        onClick={() => void download()}
+      >
+        {said.download}
+      </Button>
+      {failure !== null && (
+        <Text id={errorId} role="alert" fz="sm">
+          {failure}
+        </Text>
+      )}
+    </div>
+  );
+}
+
+/** Оценка и число проверенных приходят со сводкой независимо от доступности книги. */
+function Summary({ card }: { card: AuditCard }) {
+  const { results, file_state: state } = card;
+  const score = results?.score ?? null;
+  return (
+    <div className={summary}>
+      <div>
+        <Text fw={600}>{score === null ? said.noScore : said.score(score)}</Text>
+        {results !== undefined && <Line>{said.checked(results.checked, results.total)}</Line>}
+      </div>
+      {state === 'ready' ? (
+        <DownloadBook key={card.id} id={card.id} />
+      ) : (
+        <Line>{said.book[state]}</Line>
+      )}
+    </div>
+  );
+}
+
+/** Карточка из ответа: ход, сводка, книга, время и параметры. */
 function Details({ card }: { card: AuditCard }) {
   return (
     <Stack mt="md" gap="md">
@@ -114,6 +207,7 @@ function Details({ card }: { card: AuditCard }) {
         <StatusCell item={card} />
         {card.reason !== null && <Line>{card.reason}</Line>}
       </div>
+      <Summary card={card} />
       <Moments card={card} now={new Date()} />
       <Params card={card} />
     </Stack>

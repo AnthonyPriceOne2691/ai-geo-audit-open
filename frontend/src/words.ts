@@ -138,6 +138,16 @@ export const words = {
     open: 'Открыть',
     card: {
       back: 'К аудитам',
+      score: (score: number) => `Оценка: ${score}`,
+      noScore: 'Оценки нет',
+      checked: (checked: number, total: number) => `Проверено ${checked} из ${total}`,
+      book: {
+        none: 'Книги нет',
+        building: 'Книга собирается',
+        withheld: 'Книга недоступна для скачивания',
+      },
+      download: 'Скачать книгу',
+      saveFailed: 'Не удалось сохранить книгу — повторите скачивание',
       title: (id: number) => `Аудит № ${id}`,
       titleOf: (id: number, domain: string) => `Аудит № ${id} · ${domain}`,
       pair: (label: string, value: string) => `${label}: ${value}`,

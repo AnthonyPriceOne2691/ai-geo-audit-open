@@ -295,6 +295,12 @@ class _Reading(ReadingState):
         или на хосте индекса, ещё не виденный; адрес за границей после кодирования — отсев `LONG`;
         иной — отсев «карта чужого сайта», без запроса."""
         host = _host(index)
+        # Конечные адреса индексов уже прочитаны, но не занимают отдельных мест в seen.
+        read_indexes = {
+            clean_url(file.final_url)
+            for file in self.files
+            if file.kind is Kind.INDEX and file.outcome is Outcome.READ and file.final_url
+        }
         families = Families(len(entries))
         for at, entry in enumerate(entries):
             url = clean_url(entry.url)
@@ -302,7 +308,7 @@ class _Reading(ReadingState):
                 self.dropped[LONG] += 1
             elif url is None or not self._ours(url, host):
                 self.dropped[FOREIGN_MAP] += 1
-            elif url not in self.seen:
+            elif url not in self.seen and url not in read_indexes:
                 families.add(at, url)
         self._take_index(entries, families)
 

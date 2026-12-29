@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import json
 from collections import defaultdict
 from collections.abc import Iterator
 
@@ -198,6 +199,52 @@ async def test_redirected_index_reads_gzip_only_on_final_host(site: RobotsSite) 
     assert [page.path for page in record.pages] == ["/fresh", "/lost"]
     assert record.dropped == {FOREIGN_MAP: 1, "foreign": 1}
     assert record.complete and not record.interrupted and not record.end
+
+
+@pytest.mark.parametrize("host", ["site.example", "cdn.example"])
+async def test_redirected_index_self_reference_preserves_last_file_and_resume(
+    site: RobotsSite, host: str
+) -> None:
+    """№2837. Самоссылка после перенаправления не вытесняет карту при лимите два файла."""
+    final = "https://cdn.example/index.xml"
+    child = f"https://{host}/pages.xml.gz"
+    packed = gzip.compress(urlset(at("/fresh"), at("/lost")), mtime=0)
+    routes = {
+        "i.xml": moved(final),
+        "cdn.example/index.xml": index(final, child),
+        f"{host}/pages.xml.gz": packed,
+    }
+    rules = lines(I_XML)
+    serve(site, routes)
+    uninterrupted = await read(rules, files=2)
+    assert requested(site) == [I_XML, final, child]
+    assert [file.url for file in uninterrupted.files] == [I_XML, child]
+    assert uninterrupted.files[0].final_url == final
+    assert [page.path for page in uninterrupted.pages] == ["/fresh", "/lost"]
+    assert uninterrupted.complete and not uninterrupted.end
+    assert uninterrupted.dropped == {}
+
+    site.requests.clear()
+    serve(site, routes)
+    history: list[dict[str, object]] = []
+
+    async def save(number: int, result: dict[str, object]) -> None:
+        assert number == len(history) + 1
+        history.append(json.loads(json.dumps(result)))
+
+    stopped = await read(rules, files=2, halt=lambda: bool(history), checkpoint=save)
+    assert stopped.interrupted
+    assert requested(site) == [I_XML, final]
+    [first] = history
+    assert (first["requests"], first["files_left"], first["over"]) == (1, 1, False)
+    assert first["queue"] == json.dumps([[child, Source.INDEX]])
+    assert first["seen"] == json.dumps(sorted([I_XML, child]))
+    resumed = await read(rules, files=2, history=tuple(history), checkpoint=save)
+    assert requested(site) == [I_XML, final, child]
+    assert resumed == uninterrupted
+    assert len(history) == 2
+    assert (history[1]["requests"], history[1]["files_left"]) == (2, 0)
+    assert history[1]["queue"] == "[]"
 
 
 async def test_parse_drops_reach_the_record(site: RobotsSite) -> None:

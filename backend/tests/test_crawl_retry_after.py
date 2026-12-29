@@ -91,6 +91,8 @@ async def read(clock: Clock, *, seconds: float = 30.0) -> PageFetch:
     [
         ("4", 4.0),
         ("Thu, 01 Jan 1970 00:00:15 GMT", 5.0),
+        pytest.param("Thu Jan  1 00:00:15 1970", 5.0, id="asctime-utc"),
+        pytest.param("Thu, 01 Jan 1970 00:00:15", 1.5, id="missing-timezone"),
         ("Thu, 01 Jan 1970 00:00:09 GMT", 1.5),
         ("Thu, 01 Jan 1970 00:01:00 GMT", 7.0),
         ("0", 1.5),

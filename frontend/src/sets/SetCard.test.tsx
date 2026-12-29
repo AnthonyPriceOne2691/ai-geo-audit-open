@@ -517,15 +517,132 @@ describe('A1690: сбой фиксации, нет права и конец се
   });
 });
 
-describe('A1691: двойное нажатие шага — один запрос', () => {
-  /** Ответ, что ждёт знака теста: запрос в пути, пока тест не отпустит. */
-  function held(then: Reply): { reply: Reply; release: () => void } {
-    let release = (): void => undefined;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
+/** Ответ, что ждёт знака теста: запрос в пути, пока тест не отпустит. */
+function held(then: Reply): { reply: Reply; release: () => void } {
+  let release = (): void => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { reply: (seen) => gate.then(() => then(seen)), release };
+}
+
+describe('№2886: отметки после конфликта состава', () => {
+  const offline: Reply = () => Promise.reject(new TypeError('Сеть недоступна'));
+  const failures: [string, Reply][] = [
+    ['500', json(500, { detail: 'Сбой чтения' })],
+    ['обрыв сети', offline],
+  ];
+  const fresh: SetCard = {
+    ...ALPHA,
+    versions: [ACTIVE_1, { ...DRAFT_2, saves: 4, codes: ['94'] }],
+  };
+
+  for (const [kind, failure] of failures) {
+    it(`409 и ${kind} сохраняют выбор до успешного повтора`, async () => {
+      const user = await openCard(ALPHA);
+      await user.click(button('Изменить состав'));
+      const tick = (name: RegExp): HTMLElement => screen.getByRole('checkbox', { name });
+      const save = (): HTMLElement => button('Сохранить черновик');
+      expect(tick(/^92/)).not.toBeChecked();
+      expect(tick(/^91/)).toBeChecked();
+      await user.click(tick(/^92/));
+      await user.click(tick(/^91/));
+      answer('POST', DRAFT, json(409, CONFLICT));
+      await user.click(save());
+      expect(await screen.findByRole('alert')).toHaveTextContent(CONFLICT.detail);
+      expect(bodyOf(DRAFT)).toMatchObject({ expected: [12, 3] });
+      const retained = (): void => {
+        expect(tick(/^92/)).toBeChecked();
+        expect(tick(/^91/)).not.toBeChecked();
+        expect(tick(/^94/)).not.toBeChecked();
+        expect(save()).toBeDisabled();
+        expect(requests(DRAFT)).toHaveLength(1);
+      };
+      retained();
+      const path = setPath(ALPHA.id);
+      const before = requests(path).length;
+      const first = held(failure);
+      answer('GET', path, first.reply);
+      await user.click(button('Обновить'));
+      await waitFor(() => expect(requests(path)).toHaveLength(before + 1));
+      const asking = 'Спрашиваем наборы…';
+      const status = await screen.findByText(asking);
+      expect(status).toHaveAttribute('role', 'status');
+      expect(status).toBeVisible();
+      retained();
+      first.release();
+      expect(await screen.findByText(/^Не обновилось/)).toBeVisible();
+      expect(screen.queryByText(asking)).toBeNull();
+      retained();
+      expect(button('Повторить запрос')).toBeEnabled();
+      const second = held(json(200, fresh));
+      answer('GET', path, second.reply);
+      await user.click(button('Повторить запрос'));
+      await waitFor(() => expect(requests(path)).toHaveLength(before + 2));
+      retained();
+      second.release();
+      await waitFor(() => expect(tick(/^94/)).toBeChecked());
+      expect(tick(/^92/)).not.toBeChecked();
+      expect(tick(/^91/)).not.toBeChecked();
+      expect(screen.queryByText(asking)).toBeNull();
+      expect(screen.queryByText(/^Не обновилось/)).toBeNull();
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(save()).toBeEnabled();
+      expect(requests(path)).toHaveLength(before + 2);
+      expect(requests(DRAFT)).toHaveLength(1);
+      answer('POST', DRAFT, json(200, outcome(2, 'сохранён черновик')));
+      await user.click(save());
+      await outcomeLine('Сохранён черновик');
+      expect(requests(DRAFT)).toHaveLength(2);
+      expect(bodyOf(DRAFT, 1)).toMatchObject({ expected: [12, 4], codes: ['94'] });
     });
-    return { reply: (seen) => gate.then(() => then(seen)), release };
   }
+});
+
+describe('№2886: поздний ответ по другому набору', () => {
+  for (const [status, response, message] of [
+    [200, versionless(2, 'описание сохранено'), 'Набор «альфа» — Описание сохранено'],
+    [
+      404,
+      { detail: 'Такого набора нет', kind: 'not-found', retry: false },
+      'Набор «альфа» — Набора уже нет',
+    ],
+  ] as const) {
+    it(`Ответ ${status} по «альфа» сохраняет экран и ввод «Бета»`, async () => {
+      const user = await openCard(ALPHA);
+      const gate = held(json(status, response));
+      answer('POST', DESCRIPTION, gate.reply);
+      answer('GET', setPath(BETA.id), json(200, BETA));
+      await user.click(button('Изменить описание'));
+      const first = screen.getByRole('textbox', { name: 'Описание' });
+      await user.clear(first);
+      await user.type(first, 'Правка А');
+      await user.click(button('Сохранить описание'));
+      await waitFor(() => expect(requests(DESCRIPTION)).toHaveLength(1));
+      expect(bodyOf(DESCRIPTION)).toEqual({ description: 'Правка А' });
+
+      await user.click(button('К списку наборов'));
+      await user.click(await screen.findByRole('button', { name: BETA.name }));
+      const beta = await cardOf(BETA.name);
+      await user.click(button('Изменить описание'));
+      const field = within(beta).getByRole('textbox', { name: 'Описание' });
+      await user.type(field, 'Правка Б');
+      expect(field).toHaveValue('Правка Б');
+
+      gate.release();
+      await outcomeLine(message);
+      expect(screen.getByRole('region', { name: BETA.name })).toBe(beta);
+      expect(within(beta).getByRole('textbox', { name: 'Описание' })).toBe(field);
+      expect(field).toHaveValue('Правка Б');
+      expect(field).toBeEnabled();
+      expect(screen.queryByRole('region', { name: ALPHA.name })).toBeNull();
+      expect(requests(DESCRIPTION)).toHaveLength(1);
+      expect(requests().filter((request) => request.method === 'POST')).toHaveLength(1);
+    });
+  }
+});
+
+describe('A1691: двойное нажатие шага — один запрос', () => {
 
   const CASES: [string, SetCard, string, string, string][] = [
     ['Опубликовать', ALPHA, PUBLISH, YES, ''],

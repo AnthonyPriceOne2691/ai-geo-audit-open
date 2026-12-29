@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import gzip
+import json
 import time
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping
@@ -40,10 +41,12 @@ from ai_geo_audit.crawl.sitemap_read import (
     FOREIGN_MAP,
     HALTED,
     REPEAT,
+    ReadingContext,
     files_for_limit,
     read_sitemaps,
 )
 from ai_geo_audit.crawl.sitemap_record import FileRecord, Outcome, Page, SitemapRecord, Source
+from ai_geo_audit.crawl.sitemap_state import Checkpoint, History, InvalidSitemapStateError
 
 NS = "http://www.sitemaps.org/schemas/sitemap/0.9"
 #: Ответы Сайта по имени файла на `site.example` или по «хост/путь»; байты — 200 с этим телом.
@@ -100,10 +103,19 @@ def own(url: str) -> str | PageRefusal:
     return page_path(url, "site.example")
 
 
-async def read(robots_txt: RobotsRecord | None = None, **options: Any) -> SitemapRecord:
+async def read(
+    robots_txt: RobotsRecord | None = None,
+    *,
+    history: History = (),
+    checkpoint: Checkpoint | None = None,
+    **options: Any,
+) -> SitemapRecord:
     """Чтение от `https://site.example/`: robots.txt «прочитан» без строк и запретов, пауза 0,
     если не сказано иное."""
-    return await read_sitemaps(START, robots_txt or lines(), own, **{"pause": 0.0, **options})
+    context = ReadingContext(history=history, checkpoint=checkpoint)
+    return await read_sitemaps(
+        START, robots_txt or lines(), own, context=context, **{"pause": 0.0, **options}
+    )
 
 
 def not_read(cause: str) -> str:
@@ -472,6 +484,325 @@ async def test_files_argument_wins_over_the_setting(
     crawl_env(monkeypatch, SITEMAP_MAX_FILES="2")
     record = await read(lines(*maps(site, 5)), files=3)
     assert (len(requested(site)), record.end) == (3, "не дочитан: файлов больше 3")
+
+
+async def test_redirected_same_host_index_skips_self_and_resumes(site: RobotsSite) -> None:
+    """№2837. При лимите два файла самоссылка индекса оставляет место для m.xml."""
+    child = at("/m.xml")
+    routes: Routes = {
+        "s.xml": moved(I_XML),
+        "i.xml": index(I_XML, child),
+        "m.xml": urlset(at("/first"), at("/second")),
+    }
+    rules = lines(S_XML)
+    expected = [S_XML, I_XML, child]
+    serve(site, routes)
+    uninterrupted = await read(rules, files=2)
+    assert requested(site) == expected
+    assert uninterrupted.files == (
+        FileRecord(S_XML, Source.ROBOTS, Outcome.READ, "", 200, I_XML, Kind.INDEX, 2),
+        FileRecord(child, Source.INDEX, Outcome.READ, "", 200, child, Kind.MAP, 2),
+    )
+    assert uninterrupted.pages == (
+        Page(at("/first"), "/first"),
+        Page(at("/second"), "/second"),
+    )
+    assert uninterrupted.complete and not uninterrupted.interrupted
+    assert (uninterrupted.end, uninterrupted.dropped) == ("", {})
+
+    site.requests.clear()
+    serve(site, routes)
+    history: list[dict[str, Any]] = []
+
+    async def save(number: int, result: dict[str, object]) -> None:
+        assert number == len(history) + 1
+        history.append(json.loads(json.dumps(result)))
+
+    stopped = await read(rules, files=2, halt=lambda: bool(history), checkpoint=save)
+    assert (stopped.interrupted, stopped.end) == (True, HALTED)
+    assert requested(site) == [S_XML, I_XML]
+    assert stopped.files == uninterrupted.files[:1]
+    assert stopped.pages == ()
+    [first] = history
+    assert (first["requests"], first["files_left"], first["over"]) == (1, 1, False)
+    assert json.loads(first["queue"]) == [[child, Source.INDEX]]
+    assert json.loads(first["seen"]) == sorted([S_XML, child])
+    assert json.loads(first["pages"]) == []
+
+    resumed = await read(rules, files=2, history=tuple(history), checkpoint=save)
+    assert requested(site) == expected
+    assert resumed == uninterrupted
+    assert len(history) == 2
+    second = history[1]
+    assert (second["requests"], second["files_left"], second["over"]) == (2, 0, False)
+    assert json.loads(second["queue"]) == []
+    assert second["urls_left"] == config.crawl.sitemap_max_urls - 2
+
+
+async def test_resume_after_second_file_preserves_order_and_limits(site: RobotsSite) -> None:
+    """Индекс и первая карта уже записаны. Продолжение читает только остаток очереди."""
+    urls = maps(site, 4)
+    routes = {
+        "i.xml": index(*urls),
+        "s1.xml": urlset(at("/first"), at("/shared")),
+        "s2.xml": urlset(at("/shared"), at("/second")),
+        "s3.xml": urlset(at("/third")),
+    }
+    serve(site, routes)
+    rules = lines(I_XML)
+    uninterrupted = await read(rules, files=4, seconds=10.0)
+    expected = [I_XML, *urls[:3]]
+    assert requested(site) == expected
+    assert uninterrupted.end == "не дочитан: файлов больше 4"
+    site.requests.clear()
+    serve(site, routes)
+    history: list[dict[str, Any]] = []
+
+    async def save(number: int, result: dict[str, object]) -> None:
+        assert number == len(history) + 1
+        history.append(json.loads(json.dumps(result)))
+
+    stopped = await read(
+        rules,
+        files=4,
+        seconds=10.0,
+        halt=lambda: len(site.requests) == 2,
+        checkpoint=save,
+    )
+    assert (stopped.interrupted, stopped.end) == (True, HALTED)
+    assert requested(site) == expected[:2]
+    assert len(history) == 2
+    first, second = history
+    assert (first["files_left"], second["files_left"]) == (3, 2)
+    assert second["urls_left"] == config.crawl.sitemap_max_urls - 2
+    assert 0 < second["seconds_left"] <= first["seconds_left"] <= 10.0
+    assert json.loads(second["queue"]) == [[url, Source.INDEX] for url in urls[1:3]]
+    resumed = await read(rules, files=9, seconds=20.0, history=tuple(history), checkpoint=save)
+    assert requested(site) == expected
+    assert resumed == uninterrupted
+    assert [page.path for page in resumed.pages] == ["/first", "/shared", "/second", "/third"]
+    assert resumed.dropped == {REPEAT: 1}
+    assert len(history) == 4
+    assert history[-1]["files_left"] == 0
+    assert history[-1]["seconds_left"] <= second["seconds_left"]
+
+
+async def test_resume_keeps_guesses_and_expired_budget(site: RobotsSite) -> None:
+    """После 404 у первого типичного адреса остаток времени не обновляется."""
+    history: list[dict[str, object]] = []
+
+    async def save(number: int, result: dict[str, object]) -> None:
+        assert number == 1
+        history.append(result)
+
+    stopped = await read(halt=lambda: bool(site.requests), checkpoint=save, seconds=5.0)
+    assert stopped.interrupted
+    assert requested(site) == GUESSED[:1]
+    assert history[0]["guesses"] == 1
+    expired = await read(history=[history[0] | {"seconds_left": 0.0}], seconds=10.0)
+    assert expired.end == "не дочитан: дольше 5 с"
+    assert requested(site) == GUESSED[:1]
+    resumed = await read(history=history)
+    assert requested(site) == GUESSED
+    assert told(resumed) == NOT_FOUND
+
+
+async def test_resume_retains_url_limit_and_rejects_broken_history(
+    site: RobotsSite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Смена настройки не добавляет адресов, разрыв последовательности исключает запрос."""
+    crawl_env(monkeypatch, SITEMAP_MAX_URLS="1100")
+    serve(site, {f"{n}.xml": urlset(*(at(f"/{n}/{i}") for i in range(600))) for n in "abc"})
+    rules = lines(*(at(f"/{n}.xml") for n in "abc"))
+    history: list[dict[str, object]] = []
+
+    async def save(number: int, result: dict[str, object]) -> None:
+        assert number == 1
+        history.append(result)
+
+    stopped = await read(rules, checkpoint=save, halt=lambda: bool(site.requests))
+    assert stopped.interrupted and len(stopped.pages) == 600
+    assert history[0]["urls_left"] == 500
+    crawl_env(monkeypatch, SITEMAP_MAX_URLS="2000")
+    with pytest.raises(ValueError):
+        await read(rules, history=[history[0] | {"requests": 2}])
+    assert requested(site) == [at("/a.xml")]
+    resumed = await read(rules, history=history)
+    assert (len(resumed.pages), resumed.end) == (1100, "не дочитан: адресов больше 1100")
+    assert requested(site) == [at("/a.xml"), at("/b.xml")]
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        pytest.param("files_left", -1, id="negative-files"),
+        pytest.param("urls_left", True, id="boolean-url-limit"),
+        pytest.param("end", None, id="missing-end-text"),
+        pytest.param("over", 1, id="invalid-flag"),
+        pytest.param("files", "{}", id="files-not-list"),
+        pytest.param("files", "[]", id="missing-file"),
+        pytest.param("files", "[null]", id="null-file"),
+        pytest.param("files", "[{}]", id="incomplete-file"),
+        pytest.param("pages", json.dumps(["a/b"]), id="string-page"),
+        pytest.param("pages", json.dumps([[START, "/"]]), id="short-page"),
+        pytest.param("pages", json.dumps([[START, "/", 1]]), id="numeric-lastmod"),
+        pytest.param("queue", json.dumps([[I_XML]]), id="short-queue-item"),
+        pytest.param("queue", json.dumps([[S_XML, Source.ROBOTS]]), id="replay-request"),
+        pytest.param("seen", json.dumps([S_XML, I_XML, I_XML]), id="duplicate-seen"),
+        pytest.param("seen", json.dumps([GONE, I_XML]), id="replaced-request"),
+        pytest.param("pages", json.dumps([[START, "relative", None]]), id="relative-path"),
+        pytest.param("pages", json.dumps([[START, "/", None]] * 2), id="duplicate-path"),
+        pytest.param("queue", json.dumps([["invalid", Source.INDEX]]), id="invalid-url"),
+        pytest.param("queue", json.dumps([[I_XML, Source.INDEX]] * 2), id="duplicate-queue"),
+        pytest.param("seen", "[]", id="missing-seen"),
+        pytest.param("dropped", [], id="invalid-drops"),
+        pytest.param("seconds_left", -1.0, id="negative-time"),
+        pytest.param("seconds_left", 11.0, id="excess-time"),
+        pytest.param("seconds", True, id="boolean-time"),
+        pytest.param("seconds", float("inf"), id="infinite-time"),
+    ],
+)
+async def test_corrupt_sitemap_checkpoint_stops_before_request(
+    site: RobotsSite, field: str, value: object
+) -> None:
+    """Испорчено одно поле настоящей записи. Второй файл запрашивать нельзя."""
+    history: list[dict[str, object]] = []
+
+    async def keep(number: int, result: dict[str, object]) -> None:
+        assert number == 1
+        history.append(result)
+
+    rules = lines(S_XML, I_XML)
+    serve(site, {"s.xml": urlset(at("/a")), "i.xml": urlset(at("/b"))})
+    stopped = await read(rules, checkpoint=keep, halt=lambda: bool(history), seconds=10.0)
+    assert stopped.interrupted
+    assert stopped.pages == (Page(at("/a"), "/a"),)
+    [saved] = history
+    with pytest.raises(ValueError) as caught:
+        await read(rules, history=[saved | {field: value}])
+    assert type(caught.value).__name__ == "InvalidSitemapStateError"
+    assert requested(site) == [S_XML]
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("url", None),
+        ("source", 1),
+        ("outcome", []),
+        ("reason", False),
+        ("status", True),
+        ("final_url", 1),
+        ("kind", {}),
+        ("entries", -1),
+        ("with_lastmod", False),
+        ("signs", "ошибка"),
+        ("signs", [None]),
+        ("truncated", 0),
+        ("cause", []),
+        ("unknown", None),
+    ],
+)
+async def test_invalid_file_fields_prevent_resume(
+    site: RobotsSite, field: str, value: object
+) -> None:
+    """№2910. Повреждение поля файла отклоняется до второго запроса."""
+    history: list[dict[str, object]] = []
+
+    async def keep(number: int, result: dict[str, object]) -> None:
+        assert number == 1
+        history.append(result)
+
+    rules = lines(S_XML, I_XML)
+    serve(site, {"s.xml": urlset(at("/a")), "i.xml": urlset(at("/b"))})
+    stopped = await read(rules, checkpoint=keep, halt=lambda: bool(history))
+    assert stopped.interrupted
+    [saved] = history
+    raw = saved["files"]
+    assert isinstance(raw, str)
+    [file] = json.loads(raw)
+    file[field] = value
+    damaged = saved | {"files": json.dumps([file])}
+    with pytest.raises(InvalidSitemapStateError):
+        await read(rules, history=[damaged])
+    assert requested(site) == [S_XML]
+
+
+async def test_repeated_request_in_two_checkpoints_prevents_resume(site: RobotsSite) -> None:
+    """№2910. Две фиксации одного адреса исключают запрос следующей карты."""
+    urls = maps(site, 3)
+    rules = lines(*urls)
+    history: list[dict[str, object]] = []
+
+    async def keep(number: int, result: dict[str, object]) -> None:
+        assert number == len(history) + 1
+        history.append(result)
+
+    stopped = await read(rules, checkpoint=keep, halt=lambda: len(history) == 2)
+    assert stopped.interrupted
+    assert requested(site) == urls[:2]
+    first, second = history
+    raw = second["files"]
+    assert isinstance(raw, str)
+    [file] = json.loads(raw)
+    assert file["url"] == urls[1]
+    file["url"] = urls[0]
+    damaged = second | {"files": json.dumps([file])}
+    with pytest.raises(InvalidSitemapStateError):
+        await read(rules, history=(first, damaged), checkpoint=keep)
+    assert requested(site) == urls[:2]
+    assert len(history) == 2
+
+
+async def test_restored_pages_must_fit_memory_budget(
+    site: RobotsSite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Сохранённые страницы учитываются в бюджете памяти до следующего запроса."""
+    history: list[dict[str, object]] = []
+
+    async def capture(number: int, result: dict[str, object]) -> None:
+        history.append(result)
+        assert number == len(history)
+
+    rules = lines(S_XML, GONE)
+    serve(site, {"s.xml": urlset(at("/kept"))})
+    stopped = await read(rules, checkpoint=capture, halt=lambda: bool(history))
+    assert stopped.interrupted and len(stopped.pages) == 1
+    monkeypatch.setattr("ai_geo_audit.crawl.sitemap_state.PAGES_MIB", 0)
+    with pytest.raises(ValueError) as caught:
+        await read(rules, history=history)
+    assert type(caught.value).__name__ == "InvalidSitemapStateError"
+    assert requested(site) == [S_XML]
+
+
+async def test_checkpoint_removes_transport_detail_and_restores_invalid_line(
+    site: RobotsSite,
+) -> None:
+    """Ошибка транспорта очищена, негодная строка остаётся на своём месте без запроса."""
+    marker = "synthetic-transport-detail-2794"
+    serve(site, {"s.xml": httpx.ConnectError(marker), "i.xml": urlset(at("/kept"))})
+    rules = lines(S_XML, "not a url", I_XML)
+    history: list[dict[str, object]] = []
+
+    async def capture(number: int, result: dict[str, object]) -> None:
+        assert number == 1
+        history.append(json.loads(json.dumps(result)))
+
+    stopped = await read(rules, checkpoint=capture, halt=lambda: bool(history))
+    assert stopped.interrupted
+    assert marker in stopped.files[0].reason
+    assert marker not in json.dumps(history)
+    assert requested(site) == [S_XML]
+    resumed = await read(rules, history=history)
+    assert requested(site) == [S_XML, I_XML]
+    assert told(resumed) == [
+        ("s.xml", "не прочитан"),
+        ("not a url", not_read("негодный адрес карты")),
+        ("i.xml", "прочитан"),
+    ]
+    assert resumed.files[0].outcome is Outcome.NOT_READ
+    assert resumed.pages == (Page(at("/kept"), "/kept"),)
+    assert resumed.found and not resumed.complete
 
 
 async def test_a579_halt_after_the_first_file_keeps_what_was_read(site: RobotsSite) -> None:

@@ -46,9 +46,17 @@ function Here({
  *  настройки». */
 export function SetsPage({ canEdit }: { canEdit: boolean }) {
   const [place, setPlace] = useState<Place>({ view: { at: 'list' }, line: null, visit: 0 });
-  const go: Go = useCallback(
-    (view, line = null) => setPlace((was) => ({ view, line, visit: was.visit + 1 })),
-    [],
+  const visit = place.visit;
+  const go = useCallback<Go>(
+    (view, line = null, lateLine) => {
+      setPlace((was) => {
+        if (was.visit !== visit) {
+          return lateLine === undefined ? was : { ...was, line: lateLine };
+        }
+        return { view, line, visit: was.visit + 1 };
+      });
+    },
+    [visit],
   );
   const catalog = useQuery({
     queryKey: [...SETS_KEY, 'catalog'],

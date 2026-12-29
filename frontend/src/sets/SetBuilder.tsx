@@ -307,23 +307,28 @@ function CardBuilder({
   sign,
   catalog,
   go,
+  refreshDraft,
+  refreshing,
 }: {
   card: SetCard;
   sign: Sign;
   catalog: Catalog;
   go: Go;
+  refreshDraft: () => void;
+  refreshing: boolean;
 }) {
   const start = startOf(card);
   const draft = useDraft(start);
-  const steps = useSteps(go, { at: 'build', id: card.id });
+  const steps = useSteps(go, { at: 'build', id: card.id }, refreshDraft);
+  const conflict = steps.refused?.failure.kind === 'conflict';
   const body = draftBody(sign, draft.chosen, draft.models);
   return (
     <Form
       catalog={catalog}
       draft={draft}
       strangers={partsOf([...start.chosen], catalog).strangers}
-      steps={steps}
-      ready={codesProblem(draft.chosen) === null}
+      steps={refreshing && conflict ? { ...steps, refused: null } : steps}
+      ready={!conflict && codesProblem(draft.chosen) === null}
       save={() => steps.step(() => saveDraft(card.id, body), placeOf)}
       back={() => go({ at: 'card', id: card.id })}
     >
@@ -337,13 +342,38 @@ function CardBuilder({
 function OwnBuilder({ id, catalog, go }: { id: number; catalog: Catalog; go: Go }) {
   const card = useSet(id);
   const reading = useReading(card);
+  const [refreshing, setRefreshing] = useState(false);
+  const [revision, setRevision] = useState(0);
+  // После 409 оставляем форму на месте. При сбое повтором управляет Stale.
+  const refreshDraft = (): void => {
+    if (reading.waiting) return;
+    setRefreshing(true);
+    void card.refetch({ cancelRefetch: false }).then((result) => {
+      if (!result.isSuccess) return;
+      setRevision((value) => value + 1);
+      setRefreshing(false);
+    });
+  };
   if (card.data === undefined) return <Asking asking={SAY.asking} retry={SAY.retry} {...reading} />;
   const sign = saveSign(card.data);
   if (sign === null) return <SetCardView id={id} catalog={catalog} canEdit go={go} />;
   return (
     <>
-      <Stale {...reading} />
-      <CardBuilder key={sign.join(':')} card={card.data} sign={sign} catalog={catalog} go={go} />
+      {refreshing && reading.loading && reading.stale === null ? (
+        <Text role="status" mt="sm">
+          {SAY.asking}
+        </Text>
+      ) : null}
+      <Stale {...reading} onRetry={refreshing ? refreshDraft : reading.onRetry} />
+      <CardBuilder
+        key={`${sign.join(':')}:${revision}`}
+        card={card.data}
+        sign={sign}
+        catalog={catalog}
+        go={go}
+        refreshDraft={refreshDraft}
+        refreshing={refreshing}
+      />
     </>
   );
 }

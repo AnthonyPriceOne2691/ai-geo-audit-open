@@ -6,13 +6,15 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Final, NamedTuple
 
 from ai_geo_audit.reports.data import Counts, ReportData, Score
 
-Value = str | int | Decimal | None
+Value = str | int | Decimal | datetime | None
 
+MOSCOW: Final = timezone(timedelta(hours=3))
 SUMMARY: Final = "Сводка"
 CHECKS: Final = "Проверки"
 PAGES: Final = "Страницы"
@@ -20,7 +22,7 @@ NO_SCORE: Final = "—"
 NO_SCORE_WORDS: Final = "Оценки нет: все итоги — «Нет данных»"
 PASSPORT: Final = (
     "Сайт", "Номер аудита", "Набор проверок", "Версия набора", "Редакция справочника", "Режим",
-    "Язык", "Страна", "Файл собран (UTC)", "Версия файла", "Скрыто ячеек",
+    "Язык", "Страна", "Файл собран (МСК)", "Версия файла", "Скрыто ячеек",
 )  # fmt: skip
 BLOCK_HEAD: Final = ("Блок", "Оценка", "Проверено", "Всего", "Примечание")
 CHECK_HEAD: Final = (
@@ -69,7 +71,8 @@ def _count(counts: Counts, status: str) -> int:
 def summary(data: ReportData) -> Iterator[Line]:
     """«Сводка»: паспорт, оценка сайта, счёт по статусам, таблица блоков."""
     passport, total, words = data.passport, data.summary, data.words.status
-    built = passport.built_at.strftime("%Y-%m-%d %H:%M:%S")
+    # Excel хранит местное время без часового пояса, с точностью паспорта до секунды.
+    built = passport.built_at.astimezone(MOSCOW).replace(tzinfo=None, microsecond=0)
     values: tuple[Value, ...] = (
         passport.site, passport.audit_id, passport.check_set, passport.set_version,
         passport.edition, passport.mode, passport.language, passport.country, built,
@@ -91,6 +94,15 @@ def summary(data: ReportData) -> Iterator[Line]:
         score = block.score
         note = () if score.value is not None else (NO_SCORE_WORDS,)
         yield Line((block.name, *_score(score), score.checked, score.total, *note))
+    sitemap = data.sitemap
+    if sitemap is not None:
+        yield Line()
+        yield Line(("Адресов из карты сайта", sitemap.count))
+        yield Line(("Чтение карты", sitemap.reason or "Карта прочитана полностью"))
+        if sitemap.missing:
+            yield Line(("Ответ сайта", "Страница из карты"), head=True)
+            for page in sitemap.missing:
+                yield Line((page.status, page.path))
 
 
 def checks(data: ReportData) -> Iterator[Line]:

@@ -1,4 +1,4 @@
-"""Имя файла отчёта (Ч5.6б): `<домен>_<ГГГГ-ММ-ДД>_v<N>.xlsx`, не длиннее 255 байт.
+"""Имя файла отчёта (Ч5.6б): `<домен>_<ГГГГ-ММ-ДД>_a<аудит>_v<N>.xlsx`, до 255 байт.
 
 Домен — канонический, как в аудите: ASCII, кириллица — в виде `xn--`. Не влезает — домен
 обрезается по границе метки, за ним ставятся `-` и первые 8 знаков hex его sha256: имена разных
@@ -27,16 +27,20 @@ DIGEST: Final = 8
 _DOMAIN: Final = re.compile(r"[a-z0-9.-]{3,253}")
 
 
-def file_name(domain: str, day: date, version: int) -> str:
-    """Имя версии файла: домен, день завершения аудита по UTC, номер версии."""
+def file_name(domain: str, day: date, version: int, *, audit_id: int) -> str:
+    """Имя файла содержит домен, день проверки по UTC, номер аудита и версию файла."""
     if not _DOMAIN.fullmatch(domain):
         raise ValueError("домен файла — канонический, как в аудите")
     if version < 1:
         raise ValueError(f"версия файла — от 1, дана {version}")
-    tail = f"_{day.isoformat()}_v{version}.xlsx"
+    if type(audit_id) is not int or not 1 <= audit_id < 2**63:
+        raise ValueError("номер аудита — положительное целое в пределах bigint")
+    tail = f"_{day.isoformat()}_a{audit_id}_v{version}.xlsx"
     if len(domain) + len(tail) <= LIMIT:
         return domain + tail
     room = LIMIT - len(tail) - 1 - DIGEST
+    if room < 1:
+        raise ValueError("версия файла не помещается в имя")
     cut = domain
     while len(cut) > room and "." in cut:
         cut = cut.rpartition(".")[0]

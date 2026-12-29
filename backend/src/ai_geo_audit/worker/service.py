@@ -10,6 +10,7 @@ import os
 import signal
 from pathlib import Path
 from types import FrameType
+from typing import Any
 
 from redis import Redis
 from redis.exceptions import RedisError
@@ -19,7 +20,7 @@ from rq.job import Job
 from ai_geo_audit.queue.contract import QUEUE_NAME, SERIALIZER, AuditQueue
 from ai_geo_audit.queue.ring import ring
 from ai_geo_audit.worker import stop
-from ai_geo_audit.worker.jobs import AuditJob
+from ai_geo_audit.worker.jobs import AuditJob, JobRefusedError
 
 log = logging.getLogger("ai_geo_audit.worker")
 
@@ -68,6 +69,16 @@ class AuditWorker(Worker):
             return
         super().request_force_stop(signum, frame)
 
+    def handle_exception(self, job: Job, *exc_info: Any) -> None:
+        """При отказе до выполнения rq может добавить имя функции в сообщение об ошибке.
+
+        Причину отказа задаёт AuditJob. Состояние и результат сохраняет handle_job_failure.
+        """
+        if len(exc_info) >= 2 and isinstance(exc_info[1], JobRefusedError):
+            log.error("отказ воркера: %s", exc_info[1])
+            return
+        super().handle_exception(job, *exc_info)
+
     def execute_job(self, job: Job, queue: Queue) -> None:
         """Задаче вовсе без срока — срок договора до форка и монитора: монитор rq считает от
         `job.timeout`, а процесс задачи берёт умолчание класса очереди (т2[П]1, A508 (3))."""
@@ -89,6 +100,8 @@ def build(connection: Redis) -> AuditWorker:
         connection=connection,
         queue_class=AuditQueue,
         job_class=AuditJob,
+        # Описание rq содержит имя из очереди ещё до проверки в AuditJob.perform.
+        log_job_description=False,
         serializer=SERIALIZER,
         worker_ttl=WORKER_TTL_SECONDS,
         job_monitoring_interval=JOB_MONITORING_INTERVAL_SECONDS,

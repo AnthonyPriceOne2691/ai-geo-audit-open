@@ -21,10 +21,11 @@ from ai_geo_audit.audits.card import read_card
 from ai_geo_audit.audits.closing import finish_step
 from ai_geo_audit.audits.models import StepKind
 from ai_geo_audit.audits.ordering import View
-from ai_geo_audit.audits.sitemap_summary import SitemapSummary, reading_status
+from ai_geo_audit.audits.sitemap_summary import SitemapSummary
 from ai_geo_audit.audits.steps import claim_step
 from ai_geo_audit.crawl.sitemap_parse import TOO_MANY
 from ai_geo_audit.crawl.sitemap_record import FileRecord, Outcome, SitemapRecord, Source
+from ai_geo_audit.crawl.sitemap_status import reading_status
 
 
 async def test_read_card_takes_one_snapshot_and_says_the_reason(
@@ -178,6 +179,45 @@ def test_sitemap_reading_uses_safe_codes(
 ) -> None:
     file = FileRecord("https://site.example/map", Source.ROBOTS, outcome, **options)
     assert reading_status(SitemapRecord(files=(file,))) == expected
+
+
+def test_sitemap_limit_precedes_file_errors_in_request_order() -> None:
+    """№2910. Общий предел важнее ошибок файлов, сами ошибки учитываются по порядку."""
+    closed = FileRecord("a", Source.ROBOTS, Outcome.CLOSED)
+    failed = FileRecord("b", Source.INDEX, Outcome.NOT_READ)
+    files = (closed, failed)
+    assert reading_status(SitemapRecord(files=files, end="не дочитан: дольше 1 с")) == "time"
+    assert reading_status(SitemapRecord(files=files)) == "closed"
+    assert reading_status(SitemapRecord(files=(failed, closed))) == "unavailable"
+
+
+@pytest.mark.parametrize(
+    ("truncated", "signs", "expected"),
+    [
+        (True, (TOO_MANY, "XML не разобран"), "size"),
+        (True, (TOO_MANY, "сжатый файл (gzip) оборван"), "broken"),
+        (False, ("XML не разобран", TOO_MANY), "urls"),
+        (False, ("после сжатых данных — не gzip",), "broken"),
+        (False, ("сжатый файл (gzip) не распаковывается",), "broken"),
+    ],
+)
+def test_sitemap_body_signs_precede_guess_fallback(
+    truncated: bool, signs: tuple[str, ...], expected: str
+) -> None:
+    """№2910. Найденная карта не скрывает признаки потери данных у типичного адреса."""
+    first = FileRecord("a", Source.GUESS, Outcome.NOT_MAP, signs=signs, truncated=truncated)
+    second = FileRecord("b", Source.GUESS, Outcome.READ)
+    assert reading_status(SitemapRecord(files=(first, second))) == expected
+
+
+def test_sitemap_guess_failure_precedes_found_map() -> None:
+    failed = FileRecord("a", Source.GUESS, Outcome.NOT_READ)
+    closed = FileRecord("b", Source.GUESS, Outcome.CLOSED)
+    found = FileRecord("c", Source.GUESS, Outcome.READ)
+    assert reading_status(SitemapRecord(files=(failed, found))) == "unavailable"
+    assert reading_status(SitemapRecord(files=(closed, found))) == "complete"
+    assert reading_status(SitemapRecord(files=(closed,))) == "closed"
+    assert reading_status(SitemapRecord()) == "absent"
 
 
 def test_failed_guess_does_not_hide_the_index_error() -> None:

@@ -45,12 +45,12 @@ from test_crawl_sitemap_read import (
 )
 
 from ai_geo_audit import config
-from ai_geo_audit.audits.sitemap_summary import reading_status
 from ai_geo_audit.crawl.frontier import Frontier
 from ai_geo_audit.crawl.robots_read import ChainDeadlineError, bot_headers
 from ai_geo_audit.crawl.sitemap_inflate import inflate
 from ai_geo_audit.crawl.sitemap_read import FOREIGN_MAP, REPEAT
 from ai_geo_audit.crawl.sitemap_record import FileRecord, Outcome, Source
+from ai_geo_audit.crawl.sitemap_status import reading_status
 
 TIME_OUT = not_read("время чтения карт вышло")
 BAD_LINE = not_read("негодный адрес карты")

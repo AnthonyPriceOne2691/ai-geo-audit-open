@@ -14,8 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.selectable import ScalarSelect
 
 from ai_geo_audit.audits.models import AuditPage, AuditStep, StepKind, StepStatus
-from ai_geo_audit.crawl.sitemap_parse import TOO_MANY
-from ai_geo_audit.crawl.sitemap_record import Outcome, SitemapRecord, Source
 
 _REASONS: Final = {
     "complete": None,
@@ -29,7 +27,6 @@ _REASONS: Final = {
     "unavailable": "Не удалось получить файл карты",
 }
 _UNKNOWN: Final = "Сведения о полноте карты не сохранены"
-_BROKEN_SIGNS: Final = ("XML не разобран", "сжатый файл", "после сжатых")
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,35 +40,6 @@ class SitemapSummary:
     count: int
     reason: str | None
     missing: tuple[MissingPage, ...]
-
-
-def reading_status(record: SitemapRecord) -> str:
-    """Итог после последнего файла учитывает также остановку перед следующим запросом."""
-    if record.complete:
-        return "complete"
-    if record.end:
-        limits = {"файлов": "files", "адресов": "urls", "дольше": "time"}
-        for word, code in limits.items():
-            if record.end.startswith(f"не дочитан: {word} "):
-                return code
-        return "size"
-    for file in record.files:
-        if file.truncated:
-            # У оборванного gzip тоже выставлен флаг неполного тела.
-            return "broken" if "сжатый файл (gzip) оборван" in file.signs else "size"
-        if any(sign.startswith(TOO_MANY) for sign in file.signs):
-            return "urls"
-        if any(sign.startswith(_BROKEN_SIGNS) for sign in file.signs):
-            return "broken"
-        if file.outcome is Outcome.NOT_READ:
-            return "unavailable"
-        if file.source is Source.GUESS and record.found:
-            continue
-        if file.outcome is Outcome.CLOSED:
-            return "closed"
-        if file.outcome is Outcome.NOT_MAP:
-            return "broken"
-    return "absent"
 
 
 def saved_sitemap(number: int) -> ScalarSelect[dict[str, object] | None]:

@@ -14,13 +14,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ai_geo_audit.audits.closing import finish_step
 from ai_geo_audit.audits.hold import hold
 from ai_geo_audit.audits.models import AuditStep, StepKind, StepStatus
-from ai_geo_audit.audits.sitemap_summary import reading_status
 from ai_geo_audit.audits.steps import Claim, ClaimState, claim_step
 from ai_geo_audit.checks.stage import Work
 from ai_geo_audit.crawl.frontier import Frontier
 from ai_geo_audit.crawl.page_fetch import PageWaitStoppedError
 from ai_geo_audit.crawl.robots_read import RobotsRecord
 from ai_geo_audit.crawl.sitemap_read import files_for_limit, read_sitemaps
+from ai_geo_audit.crawl.sitemap_status import reading_status
 from ai_geo_audit.worker import stop
 
 

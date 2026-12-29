@@ -18,9 +18,12 @@ from reference_sample import insert_all
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from test_audits_claim import take
 from test_audits_create import SHIFT as CREATE_SHIFT
-from test_audits_create import builtin, execute, pairs, run
+from test_audits_create import builtin, created, execute, pairs, run
 from test_checks_record import FOUR, JOB_A, SHIFT, audit_a, fetch, judged, write
 from test_checks_stage import AreaSupplier, Work
+from test_reports_source import CONTENT, RESULTS, SPEED, audit_r, insert_results
+from test_sets_create import ids_of
+from test_sets_models import NAME
 
 from ai_geo_audit.audits.domain import AuditRefusedError
 from ai_geo_audit.checks.score import Score, score
@@ -28,6 +31,7 @@ from ai_geo_audit.checks.stage import Ending, run_checks
 from ai_geo_audit.checks.summary import Summary, summary
 from ai_geo_audit.checks.verdict import Status
 from ai_geo_audit.reference.models import Importance
+from ai_geo_audit.settings import values
 
 #: Общие блоки: первые шесть строк Ф5 — `zeta`, прочие — `alpha`: имена не по алфавиту мест.
 SHARED: list[dict[str, Any]] = [
@@ -143,3 +147,71 @@ async def test_rules_and_model_error_is_counted_but_not_scored(committed: AsyncE
     assert found.counts == dict.fromkeys(Status, 0) | {Status.OK: 1, Status.ERROR: 1}
     assert (found.site, found.site.words) == (Score(100, 1, 12), "проверено 1 из 12")
     assert found.blocks[BY_CODE["96"]["block"]] == Score(None, 0, 1)
+
+
+# №2455, A759. В образце R оценены пять строк из тринадцати.
+# 11 и 19 — «ОК», 12 и 14 — «Ошибка», 13 — «Внимание» низкой важности.
+OLD_RULE = {"weights": params_sample.ONE.score_weights, "middle_share": "0.550"}
+NEW_RULE = {
+    "weights": params_sample.TWO.score_weights,
+    "middle_share": params_sample.TWO.score_middle_share,
+}
+
+
+async def save_rule(engine: AsyncEngine, rule: dict[str, object], version: int) -> None:
+    """Записать новую версию штатным способом в отдельной транзакции."""
+    async with AsyncSession(engine) as session:
+        stored = await values.put_setting(session, "score_rule", rule, expected=version - 1)
+        assert stored.version == version
+        await session.commit()
+
+
+async def score_history(engine: AsyncEngine) -> tuple[int, int, int]:
+    """Три аудита одной редакции с одинаковыми итогами при версиях правила 0, 1 и 2."""
+    initial = await audit_r(engine)
+    version_id = (await ids_of(NAME))[1][0]
+    await save_rule(engine, OLD_RULE, 1)
+    old, _, _ = await run(engine, version_id, country="PL")
+    assert old == created(2)
+    await insert_results(2, RESULTS)
+    await save_rule(engine, NEW_RULE, 2)
+    new, _, _ = await run(engine, version_id, language="en")
+    assert new == created(3)
+    await insert_results(3, RESULTS)
+    return initial, 2, 3
+
+
+async def test_a759_score_history(committed: AsyncEngine) -> None:
+    """№2455. После обеих смен карточка каждого аудита сохраняет своё правило.
+
+    Умолчание даёт (9 + 5 + 4 × 0,375) / 28 = 55,36 %.
+    Первая версия даёт (9 + 5 + 4 × 0,550) / 28 = 57,86 %.
+    Вторая версия даёт (8 + 7 + 5 × 0,625) / 34 = 53,31 %.
+    """
+    initial, old, new = await score_history(committed)
+    default = await summed(committed, initial)
+    previous = await summed(committed, old)
+    latest = await summed(committed, new)
+    assert default.site == Score(55, 5, 13)
+    assert previous.site == Score(58, 5, 13)
+    assert latest.site == Score(53, 5, 13)
+    assert default.counts == previous.counts == latest.counts
+    # Скорость — 9/14 и 8/15. Контент — 1,5/9, 2,2/9 и 3,125/12.
+    assert default.blocks[CONTENT] == Score(17, 2, 2)
+    assert previous.blocks[SPEED] == Score(64, 2, 2)
+    assert previous.blocks[CONTENT] == Score(24, 2, 2)
+    assert latest.blocks[SPEED] == Score(53, 2, 2)
+    assert latest.blocks[CONTENT] == Score(26, 2, 2)
+
+
+async def test_a759_rule_at_creation_is_validated(committed: AsyncEngine) -> None:
+    """Версия точно на границе входит в расчёт. Более поздняя правка не скрывает сбой A235."""
+    number = await audit_r(committed)
+    await execute(
+        "INSERT INTO setting_versions (name, version, value, created_at)"
+        " SELECT 'score_rule', 1, '{}'::jsonb, created_at FROM audits WHERE id = $1",
+        number,
+    )
+    await save_rule(committed, NEW_RULE, 2)
+    with pytest.raises(values.SettingInvalid, match="Правило оценки"):
+        await summed(committed, number)

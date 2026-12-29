@@ -9,15 +9,17 @@ from __future__ import annotations
 
 import io
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 
 import openpyxl
 import pytest
 import reports_sample as sample
 
-from ai_geo_audit.reports.data import Counts, Score
+from ai_geo_audit.reports.data import Counts, PageRow, ReportData, Score
+from ai_geo_audit.reports.hide import hide
 from ai_geo_audit.reports.numbers import Recount, verify
+from ai_geo_audit.reports.stoplist import parse
 from ai_geo_audit.reports.xls import build
 
 SUMMARY = "xl/worksheets/sheet1.xml"
@@ -45,6 +47,173 @@ def test_a1007_book_from_build_is_good() -> None:
     body = build(sample.full())
     assert verify(body, sample.full()).ok
     assert verify(body, sample.full(), recount=_recount()).ok
+
+
+def _page_data(count: int) -> ReportData:
+    """Одна проверка с одинаковым статусом всех страниц и разными адресами."""
+    data = sample.full()
+    row = next(data.pages)
+    counts = Counts(ok=0, attention=0, error=count, no_data=0)
+    checks = tuple(
+        replace(check, pages=counts if check.code == row.code else None) for check in data.checks
+    )
+    pages = (
+        replace(row, path=f"/page-{number:05d}", status="error") for number in range(1, count + 1)
+    )
+    return replace(data, checks=checks, pages=pages)
+
+
+@pytest.mark.parametrize("fresh", [False, True], ids=["after-build", "fresh-source"])
+def test_third_page_replaced_by_second_with_same_counts(fresh: bool) -> None:
+    """К2. Пять строк с одним статусом, у третьей страницы адрес второй."""
+    data = _page_data(5)
+    body = build(data)
+    assert verify(body, data).ok
+    altered = sample.rewritten(body, PAGES, _status("C4", "/page-00002"))
+    before = sample.table(body)["Страницы"][1:]
+    after = sample.table(altered)["Страницы"][1:]
+    assert len(before) == len(after) == 5
+    assert [(r[0], r[3]) for r in after] == [(r[0], r[3]) for r in before]
+    assert before[2][2] == "/page-00003"
+    assert after[2] == after[1]
+    expected = _page_data(5) if fresh else data
+    verdict = verify(altered, expected)
+    assert (verdict.ok, verdict.reason) == (False, DATA + _at("Страницы", "C4"))
+    assert verify(body, expected).ok
+
+
+def test_page_swap_preserves_counts_but_changes_order() -> None:
+    data = _page_data(5)
+    body = build(data)
+    swapped = sample.rewritten(body, PAGES, _status("C3", "/page-00003"))
+    swapped = sample.rewritten(swapped, PAGES, _status("C4", "/page-00002"))
+    verdict = verify(swapped, data)
+    assert (verdict.ok, verdict.reason) == (False, DATA + _at("Страницы", "C3"))
+
+
+def test_page_order_continues_across_sheets() -> None:
+    """Две страницы на листе. Третья — сразу после шапки второго листа."""
+    data = _page_data(5)
+    body = build(data, row_limit=3)
+    assert verify(body, data).ok
+    part = "xl/worksheets/sheet4.xml"
+    altered = sample.rewritten(body, part, _status("C2", "/page-00002"))
+    verdict = verify(altered, data)
+    assert (verdict.ok, verdict.reason) == (False, DATA + _at("Страницы 2", "C2"))
+
+
+@pytest.mark.parametrize("count", [0, 5, 5000])
+def test_page_order_uses_source_once_and_allows_rechecking(count: int) -> None:
+    data = _page_data(count)
+    consumed = 0
+
+    def once() -> Iterator[PageRow]:
+        nonlocal consumed
+        for row in data.pages:
+            consumed += 1
+            yield row
+
+    source = replace(data, pages=once())
+    body = build(source)
+    assert consumed == count
+    assert verify(body, source).ok
+    assert verify(body, source).ok
+    assert consumed == count
+    assert verify(body, _page_data(count)).ok
+
+
+def test_rebuilding_from_exhausted_page_source_is_refused() -> None:
+    """Повторная сборка из исчерпанного источника запрещена."""
+    data = _page_data(5)
+    body = build(data)
+    with pytest.raises(RuntimeError, match="поток страниц уже читался"):
+        build(data)
+    assert verify(body, data).ok
+
+
+def test_missing_last_page_is_refused_at_first_missing_row() -> None:
+    """Пятая страница отсутствует в книге, исходные ожидания сохранены."""
+    data = _page_data(5)
+    body = build(data)
+    altered = sample.rewritten(body, PAGES, _dropped(6))
+    assert len(sample.table(altered)["Страницы"][1:]) == 4
+    verdict = verify(altered, data)
+    assert (verdict.ok, verdict.reason) == (False, DATA + _at("Страницы", "A6"))
+    assert verify(body, data).ok
+
+
+def test_page_order_uses_hidden_and_literal_paths() -> None:
+    data = _page_data(5)
+    paths = ("/есть zzканарейка тут", "/_x0041_", "/кот%20а%2F%FF", "/a&b", "/last")
+    rows = (replace(row, path=path) for row, path in zip(data.pages, paths, strict=True))
+    protected = hide(replace(data, pages=rows), parse(sample.STOPLIST))
+    body = build(protected)
+    assert protected.hidden.cells == 1
+    assert verify(body, protected).ok
+    altered = sample.rewritten(body, PAGES, _status("C3", "/A"))
+    verdict = verify(altered, protected)
+    assert (verdict.ok, verdict.reason) == (False, DATA + _at("Страницы", "C3"))
+    assert protected.hidden.cells == 1
+
+
+def _named_block(name: str) -> ReportData:
+    """Одинаковое название первого блока в сводке и строках проверок."""
+    data = sample.full()
+    first, *rest = data.summary.blocks
+    blocks = (replace(first, name=name), *rest)
+    checks = tuple(
+        replace(row, block=name) if row.block == first.name else row for row in data.checks
+    )
+    return replace(data, summary=replace(data.summary, blocks=blocks), checks=checks)
+
+
+@pytest.mark.parametrize(
+    ("name", "written"),
+    [
+        ("_x0041_", "_x005F_x0041_"),
+        ("Блок _x00e9_", "Блок _x005F_x00e9_"),
+        ("_x0041__x0042_", "_x005F_x0041__x005F_x0042_"),
+        ("_x0041_x0042_", "_x005F_x0041_x005F_x0042_"),
+        ("_x005F_", "_x005F_x005F_"),
+        ("_x005F_x0041_", "_x005F_x005F_x005F_x0041_"),
+        ("_x00Af_ и _x00aF_", "_x005F_x00Af_ и _x005F_x00aF_"),
+    ],
+)
+def test_literal_character_codes_in_block_name_are_read_once(name: str, written: str) -> None:
+    """К6. Буквальная запись кода остаётся текстом после одного раскрытия XLSX."""
+    data = _named_block(name)
+    body = build(data)
+    assert f">{written}</t>".encode() in sample.parts(body)[SUMMARY]
+    assert data.summary.blocks[0].name == name
+    assert verify(body, data).ok
+    recount = replace(_recount(), summary=data.summary)
+    verdict = verify(body, data, recount=recount)
+    assert (verdict.ok, verdict.reason) == (True, None)
+
+
+@pytest.mark.parametrize("changed", ["Другой блок", "A", "_x0041_", "_x005F_x0042_"])
+def test_changed_literal_block_name_is_rejected_at_summary_cell(changed: str) -> None:
+    """К9. Снятие защиты подчёркивания меняет видимый текст так же, как замена имени."""
+    data = _named_block("_x0041_")
+    body = build(data)
+    recount = replace(_recount(), summary=data.summary)
+    assert verify(body, data, recount=recount).ok
+    altered = sample.rewritten(body, SUMMARY, _status("A23", changed))
+    assert altered != body
+    verdict = verify(altered, data, recount=recount)
+    assert (verdict.ok, verdict.reason) == (False, DATA + _at("Сводка", "A23"))
+
+
+def test_literal_block_name_is_checked_against_independent_recount() -> None:
+    """Книга совпадает с данными, другое название в пересчёте указывает на базу."""
+    data = _named_block("_x0041_")
+    body = build(data)
+    recount = _recount()
+    first, *rest = recount.summary.blocks
+    blocks = (replace(first, name="A"), *rest)
+    different = replace(recount, summary=replace(recount.summary, blocks=blocks))
+    verdict = verify(body, data, recount=different)
+    assert (verdict.ok, verdict.reason) == (False, BASE + _at("Сводка", "A23"))
 
 
 def test_a1007_openpyxl_reads_same_numbers_as_data() -> None:

@@ -427,13 +427,14 @@ OPEN_IN_DEVELOPMENT = [
     "/api/openapi.json",
     "/api/redoc",
 ]
-#: Пути схемы `create_app()` (A51, правило списков): форма создания Ч3.11, список и карточка аудитов
-#: Ч3.9, прогноз формы Ч3.7, маршруты входа Ч1.9, здоровье, 14 маршрутов Ч2.3 на 13 путях и семь
-#: маршрутов Ч1.12б: настройки и ключи.
+#: Пути схемы `create_app()` (A51, правило списков). Форма создания Ч3.11, список, создание,
+#: карточка аудита и книга отчёта, прогноз формы Ч3.7, маршруты входа Ч1.9, здоровье,
+#: 14 маршрутов Ч2.3 на 13 путях и семь маршрутов Ч1.12б для настроек и ключей.
 SCHEMA_PATHS = [
     "/api/audit-form",
     "/api/audits",
     "/api/audits/{id}",
+    "/api/audits/{id}/xls",
     "/api/auth/login",
     "/api/auth/logout",
     "/api/auth/me",
@@ -489,8 +490,8 @@ async def test_a51_schema_and_consoles_are_open_in_development(
     monkeypatch: pytest.MonkeyPatch, app_module: ModuleType, env: str
 ) -> None:
     """A51: `APP_ENV=dev` и `test`, `create_app()`; без пропуска схема — 200 `application/json`, в
-    `paths` ровно `SCHEMA_PATHS`: список аудитов, вход, здоровье, прогноз формы и пути справочника и
-    наборов Ч2.3, схема входа одна — `apiKey` заголовка `X-Access-Token`; консоли — 200 `text/html`,
+    `paths` ровно `SCHEMA_PATHS`. Проверяются список, создание, карточка аудита и выдача книги
+    XLSX. Схема входа одна — `apiKey` заголовка `X-Access-Token`. Консоли — 200 `text/html`,
     обе ссылаются на `/api/openapi.json`, слова `oauth2RedirectUrl` нет. Оба пути oauth2-redirect —
     403 `signed-out` без пропуска и 404 `not-found` с ним; `swagger_ui_oauth2_redirect_url` — `None`
     (проба 10). У приложения тестов с закрытой пробой — одна схема входа, `apiKey` заголовка
@@ -509,6 +510,16 @@ async def test_a51_schema_and_consoles_are_open_in_development(
     body = schema.json()
     assert (schema.status_code, schema.headers["content-type"]) == (200, "application/json")
     assert sorted(body["paths"]) == SCHEMA_PATHS
+    paths = body["paths"]
+    assert sorted(paths["/api/audits"]) == ["get", "post"]
+    assert sorted(paths["/api/audits/{id}"]) == ["get"]
+    assert sorted(paths["/api/audits/{id}/xls"]) == ["get"]
+    assert "200" in paths["/api/audits"]["get"]["responses"]
+    assert "201" in paths["/api/audits"]["post"]["responses"]
+    assert "200" in paths["/api/audits/{id}"]["get"]["responses"]
+    book = paths["/api/audits/{id}/xls"]["get"]["responses"]["200"]
+    xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    assert book["content"][xlsx]["schema"] == {"type": "string", "format": "binary"}
     own = list(body["components"]["securitySchemes"].values())
     assert own == [{"type": "apiKey", "in": "header", "name": "X-Access-Token"}]
     for page in consoles:

@@ -214,8 +214,9 @@ async def test_a956_item_fields_before_their_deliveries(
         row(2, "paused"),
         journal=False,
     )
-    first = (await api.get("/api/audits")).json()["items"]
-    monkeypatch.setitem(stage_names.TITLES, "crawl", "Обход сайта")
+    with monkeypatch.context() as missing:
+        missing.delitem(stage_names.TITLES, "crawl")
+        first = (await api.get("/api/audits")).json()["items"]
     second = (await api.get("/api/audits")).json()["items"]
     assert first[0] == {
         "id": 1,

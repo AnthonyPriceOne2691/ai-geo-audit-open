@@ -1,5 +1,9 @@
 """Маршруты аудитов (Ч3.9а, Ч3.9б): `GET /api/audits` — список вида `current` или `finished`,
-`GET /api/audits/{id}` — карточка; оба под `working_user`.
+`GET /api/audits/{id}` — карточка, `GET /api/audits/{id}/xls` — книга отчёта.
+`POST /api/audits` — создание с обязательным ключом повтора и ответом 201.
+Все маршруты защищены `working_user`. Повтор читает актуальную карточку исходного аудита.
+После фиксации создания звонит очередь. Повтор для ждущего аудита восстанавливает звонок,
+если Redis не принял его при создании.
 
 Схема параметров — класс на уровне модуля (L43) с `extra="forbid"`: незнакомый параметр — 422
 `extra_forbidden`. Края чисел — до базы: номера — от 1 до 2^63−1, `limit` — от 1 до 100, смещение
@@ -15,26 +19,48 @@
 
 from __future__ import annotations
 
+import asyncio
+import re
 from datetime import UTC, datetime
-from typing import Annotated, Final, Literal, Self
+from typing import Annotated, Final, Literal, Self, TypedDict
+from uuid import UUID
 
-from fastapi import APIRouter, Path, Query, Security
+from fastapi import APIRouter, Header, Path, Query, Response, Security
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, PlainSerializer, model_validator
 from pydantic_core import PydanticCustomError
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from ai_geo_audit import config
 from ai_geo_audit.api import access
 from ai_geo_audit.api.contract import Refusal, RequestModel
-from ai_geo_audit.audits.card import Card, read_card
-from ai_geo_audit.audits.domain import display
+from ai_geo_audit.audits import create, request_keys
+from ai_geo_audit.audits.card import Card, card_snapshot
+from ai_geo_audit.audits.domain import AuditRefusedError, display
 from ai_geo_audit.audits.listing import Item, Listing, ListRequest, read_list
-from ai_geo_audit.audits.models import AuditMode, AuditStatus, LogsAiBots
+from ai_geo_audit.audits.models import WORDS, AuditMode, AuditStatus, LogsAiBots
 from ai_geo_audit.audits.ordering import STATUSES, View
 from ai_geo_audit.audits.stage_names import TITLES
+from ai_geo_audit.checks.models import CheckResult, CheckResultPage
+from ai_geo_audit.checks.summary import summary
+from ai_geo_audit.checks.verdict import Status
+from ai_geo_audit.queue import ring
+from ai_geo_audit.reports.source import PAGE_ORDER
+from ai_geo_audit.reports.state import State, file_state, read_xls
+from ai_geo_audit.storage.engine import get_engine
 from ai_geo_audit.storage.session import session_scope
 
 #: Наибольшее целое `bigint`: край номеров и смещения.
 BIGINT_MAX: Final = 2**63 - 1
 LIMIT_MAX: Final = 100
+KEY_HEADER: Final = "Idempotency-Key"
+CREATE_ROUTE: Final = "POST /api/audits"
+Working = Annotated[access.Visitor, Security(access.working_user)]
+RequestKey = Annotated[UUID, Header(alias=KEY_HEADER)]
+XLSX_MIME: Final = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_SAFE_XLSX_NAME: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*\.xlsx")
 
 router = APIRouter(prefix="/api/audits", dependencies=[Security(access.working_user)])
 
@@ -45,6 +71,24 @@ Moment = Annotated[
     datetime,
     PlainSerializer(lambda v: v.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), return_type=str),
 ]
+
+
+class CreateBody(RequestModel):
+    """Номер набора проверяет схема. Типы и значения полей ввода проверяет ядро Ч3.1а."""
+
+    domain: object = None
+    priority_pages: object = None
+    queries: object = None
+    competitors: object = None
+    language: object = None
+    country: object = None
+    mode: object = None
+    page_limit: object = None
+    ignore_robots: object = None
+    sc_sitemap_submitted: object = None
+    sc_video_indexed: object = None
+    logs_ai_bots: object = None
+    set_id: Annotated[int, Field(strict=True, ge=1, le=BIGINT_MAX)]
 
 
 class ListQuery(RequestModel):
@@ -107,8 +151,21 @@ class SetRef(BaseModel):
     version: int
 
 
+class CardResults(BaseModel):
+    """Редакция аудита, сводка сайта и сохранённые статусы по кодам проверок."""
+
+    edition: int
+    score: int | None
+    checked: int
+    total: int
+    counts: dict[Status, int]
+    statuses: dict[str, Status]
+    #: Выводы проверок на листе «Страницы» без строки заголовков.
+    page_rows: int
+
+
 class AuditCard(ListItem):
-    """Карточка: поля элемента и свои; имена параметров ввода — как в базе."""
+    """Карточка с параметрами ввода. Поле `results` есть только у готового аудита."""
 
     set: SetRef
     page_limit: int
@@ -122,6 +179,9 @@ class AuditCard(ListItem):
     launched_by: None = None
     started_at: Moment | None
     reason: str | None
+    #: Состояние книги без сведений о версии и причине удержания.
+    file_state: State
+    results: CardResults | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Queue(BaseModel):
@@ -194,8 +254,38 @@ async def list_audits(query: Annotated[ListQuery, Query()]) -> AuditList:
     return await listed(query)
 
 
-def _card(found: Card) -> AuditCard:
-    """Карточка из чтения: поля элемента — как в списке, вид `current` (без `results`)."""
+async def _results(session: AsyncSession, found: Card) -> CardResults | None:
+    """Сводка и статусы читаются до закрытия снимка карточки."""
+    if found.item.status is not AuditStatus.DONE:
+        return None
+    number = found.item.id
+    query = select(CheckResult.code, CheckResult.status).where(CheckResult.audit_id == number)
+    statuses: dict[str, Status] = dict((await session.execute(query)).all())
+    pages = (
+        select(func.count())
+        .select_from(CheckResultPage)
+        .join(CheckResult, CheckResult.id == CheckResultPage.result_id)
+        .where(
+            CheckResult.audit_id == number,
+            CheckResult.pages_ok.is_not(None),
+            CheckResultPage.status.in_(PAGE_ORDER),
+        )
+    )
+    page_rows = (await session.execute(pages)).scalar_one()
+    total = await summary(session, number)
+    return CardResults(
+        edition=found.edition,
+        score=total.site.value,
+        checked=total.site.checked,
+        total=total.site.total,
+        counts=dict(total.counts),
+        statuses=statuses,
+        page_rows=page_rows,
+    )
+
+
+def _card(found: Card, state: State, results: CardResults | None = None) -> AuditCard:
+    """Общие поля карточки собираются тем же способом, что у элемента списка."""
     return AuditCard(
         **dict(_item(found.item, View.CURRENT)),
         set=SetRef(id=found.set_id, name=found.set_name, version=found.version),
@@ -209,19 +299,127 @@ def _card(found: Card) -> AuditCard:
         logs_ai_bots=found.logs_ai_bots,
         started_at=found.started_at,
         reason=found.reason,
+        file_state=state,
+        results=results,
     )
 
 
 async def opened(number: int) -> AuditCard:
     """Тело маршрута карточки без декоратора — его видят порчи."""
-    async with session_scope() as session:
-        found = await read_card(session, number)
-    if found is None:
-        raise Refusal("not-found")
-    return _card(found)
+    async with session_scope() as session, card_snapshot(session, number) as found:
+        if found is None:
+            raise Refusal("not-found")
+        state = (await file_state(session, number)).state
+        results = await _results(session, found)
+    return _card(found, state, results)
 
 
 @router.get("/{id}")
 async def read_audit(id: AuditNumber) -> AuditCard:
     """Карточка аудита; номера нет — 404 `not-found`."""
     return await opened(id)
+
+
+class _RefusalReason(TypedDict):
+    field: str | None
+    text: str
+
+
+def _refused(refused: AuditRefusedError) -> JSONResponse:
+    reasons: list[_RefusalReason]
+    if isinstance(refused, create.FormError):
+        reasons = [{"field": k, "text": v} for k, v in refused.reasons.items()]
+    else:
+        reasons = [{"field": None, "text": line} for line in str(refused).splitlines()]
+    return JSONResponse(
+        status_code=400,
+        content={
+            "kind": "audit-refused",
+            "retry": False,
+            "detail": "; ".join(str(reason["text"]) for reason in reasons),
+            "reasons": reasons,
+        },
+    )
+
+
+def _same(done: create.Created, card: AuditCard) -> JSONResponse:
+    words = WORDS[done.status]
+    detail = f"Такой же аудит уже идёт — № {done.number}, «{words}», {card.domain}"
+    return JSONResponse(
+        status_code=409,
+        content={
+            "kind": "same-audit",
+            "retry": False,
+            "detail": detail + "; дождитесь его конца",
+            "audit": {"id": done.number, "status": done.status, "domain": card.domain},
+        },
+    )
+
+
+async def posted(body: CreateBody, key: UUID, visitor: access.Visitor) -> AuditCard | JSONResponse:
+    """Отпечаток включает set_id и только действительно переданные поля формы."""
+    given = body.model_dump(exclude_unset=True)
+    try:
+        digest = request_keys.fingerprint(given)
+    except (ValueError, RecursionError):
+        raise RequestValidationError([{"loc": ("body",), "type": "json_invalid"}]) from None
+    launch = request_keys.Launch(visitor.actor, key, CREATE_ROUTE, digest, body.set_id)
+    del given["set_id"]
+    try:
+        async with AsyncSession(get_engine("api"), expire_on_commit=False) as session:
+            done = await create.create_audit(session, given, launch=launch)
+    except request_keys.KeyTakenError:
+        error = {"loc": ("header", KEY_HEADER), "type": "key_reused"}
+        raise RequestValidationError([error]) from None
+    except create.AuditBusyError:
+        raise Refusal("busy") from None
+    except (create.AuditWriteError, create.AuditCommitError, create.AuditUnsetError):
+        raise Refusal("internal") from None
+    except AuditRefusedError as refused:
+        return _refused(refused)
+    if not done.written and not isinstance(done, create.Replayed):
+        return _same(done, await opened(done.number))
+    # Создание уже зафиксировано, а повтор прочитал сохранённый ключ под AUDIT_START.
+    # Синхронный клиент RQ работает вне цикла API и вне транзакции PostgreSQL.
+    if done.status is AuditStatus.QUEUED:
+        await asyncio.to_thread(
+            ring.after_creation,
+            config.storage.redis_url.get_secret_value(),
+            done.number,
+            request_keys.LIFETIME,
+        )
+    return await opened(done.number)
+
+
+@router.post("", status_code=201, response_model=AuditCard)
+async def post_audit(
+    body: CreateBody, key: RequestKey, visitor: Working
+) -> AuditCard | JSONResponse:
+    """Создание и повтор возвращают карточку тем же путём, что GET."""
+    return await posted(body, key, visitor)
+
+
+async def downloaded(number: int) -> Response:
+    """Выдача сохранённой книги без пересборки. Недоступные файлы дают общий отказ."""
+    async with session_scope() as session:
+        found = await read_xls(session, number)
+    if found is None:
+        raise Refusal("not-found")
+    name, body = found
+    if not _SAFE_XLSX_NAME.fullmatch(name):
+        name = f"audit-{number}.xlsx"
+    return Response(
+        content=body,
+        media_type=XLSX_MIME,
+        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+    )
+
+
+@router.get(
+    "/{id}/xls",
+    response_class=Response,
+    responses={200: {"content": {XLSX_MIME: {"schema": {"type": "string", "format": "binary"}}}}},
+)
+async def download_xls(id: AuditNumber) -> Response:
+    """Книга завершённого аудита. Заголовок `no-store` ставит прослойка входа."""
+    return await downloaded(id)

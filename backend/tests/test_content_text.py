@@ -23,14 +23,17 @@ EMPTY = Finding(Status.NO_DATA, Basis.EMPTY)
             {"same_text": 3},
             Finding(Status.ERROR, Basis.FINDING, detail="тот же текст у других страниц: 3"),
         ),
-        ({}, OK),
+        ({}, EMPTY),
+        ({"same_text": None}, EMPTY),
     ],
-    ids=["unique", "repeated", "no_key"],
+    ids=["unique", "repeated", "no_key", "empty_count"],
 )
 def test_a1475_same_text(facts: dict[str, object], expected: Finding) -> None:
-    """A1475: `same_text` 0 — «ОК»; 3 — «Ошибка», «тот же текст у других страниц: 3»; ключа нет —
-    «ОК»."""
-    assert judged("18", facts) == expected
+    """A1475. Ноль повторов — «ОК», три — «Ошибка», без счётчика — «Нет данных», `empty`."""
+    found = judged("18", facts)
+    assert found == expected
+    if expected == EMPTY:
+        assert describe(found) == "у источника нет данных"
 
 
 @pytest.mark.parametrize(

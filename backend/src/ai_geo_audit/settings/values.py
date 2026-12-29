@@ -15,12 +15,14 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import Row, insert, select
+from sqlalchemy import Row, func, insert, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ai_geo_audit.audits.models import Audit
 from ai_geo_audit.settings import registry
 from ai_geo_audit.settings.models import SettingVersion
+from ai_geo_audit.storage import locks
 
 #: Один логгер пакета — его называют A223 и A235; поля записи закреплены спекой.
 log = logging.getLogger("ai_geo_audit.settings")
@@ -36,6 +38,7 @@ __all__ = [
     "Versioned",
     "current",
     "put_setting",
+    "score_rule_for_audit",
 ]
 
 
@@ -94,13 +97,36 @@ async def current(session: AsyncSession, name: str) -> Versioned:
     """Значение последней версии или умолчание реестра с версией 0. Негодное в базе —
     `SettingInvalid` и запись ERROR `setting-invalid` без значения (A235)."""
     spec = _spec(name)
-    row = await _latest(session, name)
+    return _validated(spec, await _latest(session, name))
+
+
+async def score_rule_for_audit(session: AsyncSession, audit_id: object) -> Versioned:
+    """A759. Правило на момент создания аудита, уже проверенного через check_rows.
+
+    Граница — сохранённое время создания аудита. Версия с тем же временем входит
+    в выборку. До первой записи действует версия 0. Новая версия правила получает
+    время вставки под AUDIT_START, даже если транзакция правки началась раньше.
+    Время аудита и значение настройки читаются одним запросом.
+    """
+    spec = _spec("score_rule")
+    created = select(Audit.created_at).where(Audit.id == audit_id).scalar_subquery()
+    query = (
+        select(SettingVersion.value, SettingVersion.version)
+        .where(SettingVersion.name == spec.name, SettingVersion.created_at <= created)
+        .order_by(SettingVersion.version.desc())
+        .limit(1)
+    )
+    return _validated(spec, (await session.execute(query)).one_or_none())
+
+
+def _validated(spec: registry.SettingSpec, row: Row[tuple[Any, int]] | None) -> Versioned:
+    """Общая проверка текущей и исторической версии по реестру (A235)."""
     if row is None:
         return Versioned(spec.fit(registry.default_of(spec)), 0)
     try:
         value = spec.fit(row.value)
     except registry.Unfit as unfit:
-        fields = {"event": "setting-invalid", "setting": name}
+        fields = {"event": "setting-invalid", "setting": spec.name}
         log.exception("настройка в базе не годится: %s — %s", spec.word, unfit.found, extra=fields)
         found = f"{spec.word}: в базе {_shown(row.value)} — {unfit.found}"
         raise SettingInvalid(found) from None
@@ -128,6 +154,13 @@ async def put_setting(
     new = insert(SettingVersion).values(name=name, version=version + 1, value=fitted)
     try:
         async with session.begin_nested():
+            if name == "score_rule":
+                # A759. Создание аудита и смена правила упорядочены до фиксации.
+                # Транзакция могла начаться задолго до получения замка.
+                await session.execute(
+                    text("SELECT pg_advisory_xact_lock(:key)"), {"key": locks.AUDIT_START}
+                )
+                new = new.values(created_at=func.clock_timestamp())
             await session.execute(new)
     except IntegrityError as error:
         if _constraint(error) != SAME_VERSION:

@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from time import perf_counter
@@ -38,8 +38,8 @@ PER_FILE = 200
 HALF = 25
 PAGE_LIMIT = 2500
 MAX_BYTES = 8 * 1024 * 1024
-# Продолжение включает новый захват, 25 фиксаций файлов и запись общего итога.
-MAX_RESUME_QUERIES = 300
+# Захват и восстановление — 30, каждый файл — 5, итог — 2, возврат в очередь — 5.
+MAX_RESUME_QUERIES = 162
 # Пять запросов карточки ждущего аудита и одна выборка статусов всех путей.
 MAX_CARD_QUERIES = 6
 FILE_ROWS = (
@@ -149,6 +149,7 @@ async def test_crawl_sitemap_heavy(
     committed: AsyncEngine,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    record_testsuite_property: Callable[[str, object], None],
 ) -> None:
     """10 000 путей сохраняются один раз и доступны карточке после смены задачи."""
     started = perf_counter()
@@ -193,6 +194,8 @@ async def test_crawl_sitemap_heavy(
         assert card is not None
         assert card.sitemap == SitemapSummary(10_000, None, ())
         elapsed = perf_counter() - started
+        record_testsuite_property("sitemap_resume_queries", resume_queries.total)
+        record_testsuite_property("sitemap_card_queries", card_queries.total)
         with capsys.disabled():
             sys.stdout.write(
                 f"\nsitemap_heavy files={files} urls={card.sitemap.count} rows={rows}"
@@ -204,3 +207,6 @@ async def test_crawl_sitemap_heavy(
         assert 0 < size <= MAX_BYTES
         assert 0 < resume_queries.total <= MAX_RESUME_QUERIES
         assert 0 < card_queries.total <= MAX_CARD_QUERIES
+        # Фиксированный сценарий позволяет сверить контрольный замер без запаса.
+        measured = (resume_queries.total, card_queries.total)
+        assert measured == (MAX_RESUME_QUERIES, MAX_CARD_QUERIES)

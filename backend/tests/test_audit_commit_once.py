@@ -64,7 +64,8 @@ COUNTS = (
 RECORD = (
     "SELECT a.id, a.status, a.check_set_version_id, t.from_status, t.to_status,"
     " t.author_id, k.user_id, k.key, k.route, k.fingerprint, k.response_code,"
-    " a.created_at = k.created_at AND t.at = k.created_at,"
+    # A759. Ключ и переход датируются началом транзакции, аудит — моментом вставки.
+    " t.at = k.created_at AND a.created_at >= k.created_at,"
     " a.xmin = k.xmin AND k.xmin = t.xmin"
     " FROM audits a JOIN request_keys k ON k.audit_id = a.id"
     " JOIN audit_transitions t ON t.audit_id = a.id"
@@ -174,6 +175,7 @@ async def test_two_simultaneous_posts_commit_one_audit_and_one_key(
     card = await site.card(1)
     assert card.status_code == 200
     assert responses[0].json() == responses[1].json() == card.json()
+    assert responses[0].json()["file_state"] == "none"
     assert (card.json()["domain"], card.json()["status"]) == (SHOWN, "queued")
     assert card.json()["set"] == {"id": site.body["set_id"], "name": NAME, "version": 1}
     assert card.json()["page_limit"] == ONE.page_limit_default
@@ -502,6 +504,7 @@ async def test_post_dispatch_observes_committed_rows(
     assert site.queue.job_ids == [job.id]
     repeat = await site.post()
     assert (repeat.status_code, repeat.json()) == (201, response.json())
+    assert repeat.json()["file_state"] == "none"
     assert observed == [([saved], [])]
     assert site.queue.job_ids == [job.id]
 

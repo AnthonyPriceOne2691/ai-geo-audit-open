@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Final
 
-from ai_geo_audit.crawl.sitemap_parse import TOO_MANY, Kind
+from ai_geo_audit.crawl.sitemap_parse import TOO_MANY, Drop, Kind
 
 #: Место страницы в списке страниц и во множестве путей чтения, байт (с запасом к замеру 51).
 _SLOTS: Final = 64
@@ -18,7 +18,11 @@ _SLOTS: Final = 64
 _XML_BROKEN: Final = "XML не разобран"
 _GZIP_BROKEN: Final = "сжатый файл (gzip) не распаковывается"
 _JUNK_AFTER: Final = "после сжатых данных — не gzip"
-_GAP_SIGNS: Final = (TOO_MANY, _XML_BROKEN, _GZIP_BROKEN, _JUNK_AFTER)
+DTD_REFUSALS: Final = (
+    "объявление сущностей в DTD — не читается",
+    "объявление атрибутов в DTD — не читается",
+)
+_GAP_SIGNS: Final = (TOO_MANY, _XML_BROKEN, _GZIP_BROKEN, _JUNK_AFTER, *DTD_REFUSALS)
 
 
 class Source(StrEnum):
@@ -116,8 +120,9 @@ class SitemapRecord:
     @property
     def complete(self) -> bool:
         """Полная — найдена, причины конца чтения нет, и ни один файл её не гасит: «не прочитан»,
-        «обрезан», признак предела записей, «XML не разобран», битого сжатия или не gzip после
-        сжатого; «не карта» и «закрыт» из индекса или robots.txt. Не гасят: «нет»; «не карта» и
+        «обрезан», предел записей, «XML не разобран», отказ DTD, отсев сущности, битое сжатие
+        или не gzip после сжатого, «не карта» и «закрыт» из индекса или robots.txt. Не гасят:
+        «нет», «не карта» и
         «закрыт» типичного адреса; отсев «карта чужого сайта» (спека, In scope; решения ведущей
         2026-12-07 и 2026-12-08)."""
         return _complete(self)
@@ -126,7 +131,13 @@ class SitemapRecord:
 def _complete(record: SitemapRecord) -> bool:
     """Тело `SitemapRecord.complete` — вне `property`: декорированную функцию mutmut 3.8.1 не
     портит (правило ведущей 2026-12-02)."""
-    return record.found and not record.end and not any(map(_gap, record.files))
+    # При внешнем DTD пропущенная сущность может дать только отсев без признака файла.
+    return (
+        record.found
+        and not record.end
+        and not record.dropped.get(Drop.ENTITY.value, 0)
+        and not any(map(_gap, record.files))
+    )
 
 
 def _gap(file: FileRecord) -> bool:

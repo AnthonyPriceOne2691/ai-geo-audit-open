@@ -40,6 +40,9 @@ from ai_geo_audit.worker import stages
 
 log = logging.getLogger("ai_geo_audit.worker")
 
+# Имена из очереди могут содержать адреса и параметры. В журнал и причину идёт только вид отказа.
+REFUSED_TASK: Final = "задача не из списка"
+REFUSED_CALLBACK: Final = "колбэк не из списка"
 NO_ARGUMENTS: Final = "у задачи аудита нет аргументов"
 BAD_NUMBER: Final = "номер задачи не по образцу"
 CEILING: Final = "этап {}: срок задачи вышел"
@@ -65,7 +68,7 @@ class AuditJob(Job):
         """Колбэк по имени — только из списка; вне списка — «колбэка нет» и строка журнала. Логика —
         здесь, а не в свойствах: декорированное mutmut не портит."""
         if self._unlisted(name):
-            log.warning("колбэк не из списка: %s", name)
+            log.warning(REFUSED_CALLBACK)
             return None
         return getattr(super(), attr)
 
@@ -90,9 +93,9 @@ class AuditJob(Job):
         )
         for name in callbacks:
             if self._unlisted(name):
-                raise JobRefusedError(f"колбэк не из списка: {name}")
+                raise JobRefusedError(REFUSED_CALLBACK)
         if self.func_name not in self.allowed:
-            raise JobRefusedError(f"задача не из списка: {self.func_name}")
+            raise JobRefusedError(REFUSED_TASK)
         return super().perform()
 
 

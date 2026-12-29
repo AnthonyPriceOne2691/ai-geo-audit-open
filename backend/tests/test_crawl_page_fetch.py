@@ -275,6 +275,10 @@ async def test_a774_error_answer_is_recorded_without_its_body(site: PageSite, co
     заголовки записаны, тело не прочитано ни байтом, копии нет."""
     site.serve(ROOT, page(bytes(MIB), status=code))
     fetched = await fetch("/")
+    expected_requests = 2 if code in (429, 503) else 1
+    assert site.asked(ROOT) == expected_requests
+    assert [hop.status for hop in fetched.chain] == [code] * expected_requests
+    assert not fetched.retry
     assert (fetched.outcome, fetched.status) == ("error", code)
     assert fetched.headers == (
         ("content-type", "text/html; charset=utf-8"),

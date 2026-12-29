@@ -41,4 +41,14 @@ def hide(data: ReportData, stoplist: StopList) -> ReportData:
         for row in data.pages:
             yield replace(detailed(row), path=cell(row.path))
 
-    return replace(data, checks=tuple(map(detailed, data.checks)), pages=pages(), hidden=hidden)
+    sitemap = data.sitemap
+    if sitemap is not None:
+        missing = tuple(replace(row, path=cell(row.path)) for row in sitemap.missing)
+        sitemap = replace(sitemap, missing=missing)
+    return replace(
+        data,
+        checks=tuple(map(detailed, data.checks)),
+        pages=pages(),
+        hidden=hidden,
+        sitemap=sitemap,
+    )

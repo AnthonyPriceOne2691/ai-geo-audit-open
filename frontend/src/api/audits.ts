@@ -37,6 +37,23 @@ export interface AuditItem {
 export type LaunchRole = 'user' | 'manager' | 'admin';
 export type AiBots = 'served' | 'blocked';
 
+const FILE_STATES = ['none', 'building', 'ready', 'withheld'] as const;
+const CHECK_STATUSES = ['ok', 'attention', 'error', 'no_data'] as const;
+
+export type FileState = (typeof FILE_STATES)[number];
+export type CheckStatus = (typeof CHECK_STATUSES)[number];
+
+/** Сводка сервера. Сохранённые статусы и число проверок в оценке могут различаться. */
+export interface CardResults {
+  edition: number;
+  score: number | null;
+  checked: number;
+  total: number;
+  counts: Record<CheckStatus, number>;
+  statuses: Record<string, CheckStatus>;
+  page_rows: number;
+}
+
 /** Карточка аудита: поля строки и параметры запуска; отметки специалиста `null` — «не отмечено». */
 export interface AuditCard extends AuditItem {
   set: { id: number; name: string; version: number };
@@ -51,6 +68,9 @@ export interface AuditCard extends AuditItem {
   launched_by: { role: LaunchRole; email: string | null } | null;
   started_at: string | null;
   reason: string | null;
+  file_state: FileState;
+  /** Сервер включает сводку только для завершённого аудита со статусом done. */
+  results?: CardResults;
 }
 
 /** Очередь целиком: предел одновременных, числа по статусам, граница отмены, выключатель. */
@@ -186,10 +206,52 @@ const isCardOwn = shape({
   ),
   started_at: orNull(isMoment),
   reason: orNull(isString),
+  file_state: oneOf(FILE_STATES),
 });
 
-/** Ответ `GET /api/audits/{id}` по договору — или нет (A817). */
-export const isAuditCard = (body: unknown): body is AuditCard => isItem(body) && isCardOwn(body);
+function isMap(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const isCount = whole(0);
+const isCheckStatus = oneOf(CHECK_STATUSES);
+const isCheckCode = matches(/^[0-9]{1,2}(?:\.[0-9]{1,2})?$/);
+
+const isCounts: Check = (value) =>
+  isMap(value) &&
+  Object.keys(value).length === CHECK_STATUSES.length &&
+  CHECK_STATUSES.every((status) => isCount(value[status]));
+
+const isStatuses: Check = (value) =>
+  isMap(value) &&
+  Object.entries(value).every(([code, status]) => isCheckCode(code) && isCheckStatus(status));
+
+const isResultsShape = shape({
+  edition: whole(1),
+  score: orNull(whole(0, 100)),
+  checked: isCount,
+  total: isCount,
+  counts: isCounts,
+  statuses: isStatuses,
+  page_rows: isCount,
+} satisfies Record<keyof CardResults, Check>);
+
+/** Оценка и счётчики приходят готовыми. Проверяем границы без вычисления оценки по статусам. */
+function isResults(value: unknown): value is CardResults {
+  if (!isMap(value) || !isResultsShape(value)) return false;
+  const { checked, total } = value;
+  return typeof checked === 'number' && typeof total === 'number' && checked <= total;
+}
+
+/** Ответ `GET /api/audits/{id}` с согласованным состоянием книги и сводкой (A817). */
+export function isAuditCard(body: unknown): body is AuditCard {
+  if (!isMap(body) || !isItem(body) || !isCardOwn(body)) return false;
+  const { status, stage, file_state: state, results } = body;
+  if (status === 'done') return state !== 'building' && isResults(results);
+  if ('results' in body) return false;
+  const building = status === 'running' && isMap(stage) && stage.name === 'file';
+  return state === (building ? 'building' : 'none');
+}
 
 /** Путь карточки аудита № `id`: номер — из проверенных данных, безопасное целое от 1. */
 export const cardPath = (id: number): string => `/api/audits/${String(id)}`;

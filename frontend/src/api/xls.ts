@@ -1,0 +1,103 @@
+// Книга аудита — двоичный ответ GET /api/audits/{id}/xls под текущим входом.
+import { words } from '../words';
+
+import { cardPath } from './audits';
+import { ApiError } from './client';
+import { dropPass, readPass } from './pass';
+
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const TIMEOUT_MS = 30_000;
+const ATTACHMENT = /^attachment;\s*filename="([A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*\.xlsx)"$/;
+
+export interface XlsFile {
+  name: string;
+  blob: Blob;
+}
+
+/** Имя берём только из заголовка вложения по договору сервера. */
+function fileName(response: Response): string {
+  const type = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+  const disposition = response.headers.get('content-disposition') ?? '';
+  const name = ATTACHMENT.exec(disposition)?.[1];
+  if (response.status !== 200 || type !== XLSX_MIME || !name) {
+    throw new ApiError('not-service', words.xls.invalid, { status: response.status });
+  }
+  return name;
+}
+
+/** Причину удержания и произвольное тело отказа на экран не передаём. */
+function refusalError(response: Response, token: string | undefined): ApiError {
+  const { status } = response;
+  if (status === 401) return new ApiError('proxy-password', words.api.proxyPassword, { status });
+  if (status === 403) {
+    const refusal = response.headers.get('x-access-refusal');
+    if (refusal === 'signed-out') {
+      if (token !== undefined) dropPass(token);
+      return new ApiError('signed-out', words.session.reasons.ended, { status, refusal });
+    }
+    const text = refusal === 'change-password' ? words.login.changePassword : words.xls.forbidden;
+    return new ApiError('refused', text, { status, refusal });
+  }
+  if (status === 404) return new ApiError('server', words.xls.missing, { status });
+  if (status === 409) return new ApiError('server', words.xls.conflict, { status });
+  if (status === 429) return new ApiError('server', words.api.tooMany(status), { status });
+  const text = status >= 500 ? words.api.failed(status) : words.api.unexpected(status);
+  return new ApiError('server', text, { status });
+}
+
+async function download(id: number, signal: AbortSignal): Promise<XlsFile> {
+  const token = readPass()?.token;
+  const headers: Record<string, string> = { Accept: XLSX_MIME };
+  if (token !== undefined) headers['X-Access-Token'] = token;
+  const response = await fetch(`${cardPath(id)}/xls`, {
+    method: 'GET',
+    headers,
+    credentials: 'same-origin',
+    cache: 'no-store',
+    redirect: 'manual',
+    signal,
+  });
+  const { status } = response;
+  if (response.type === 'opaqueredirect' || (status >= 300 && status < 400)) {
+    throw new ApiError('redirect', words.api.redirect, { status });
+  }
+  if (!response.ok) throw refusalError(response, token);
+  const name = fileName(response);
+  const blob = await response.blob();
+  const length = response.headers.get('content-length');
+  const encoded = response.headers.has('content-encoding');
+  if (blob.size === 0 || (!encoded && length !== null && Number(length) !== blob.size)) {
+    throw new ApiError('no-response', words.xls.interrupted);
+  }
+  return { name, blob };
+}
+
+/** Один срок на заголовки и тело. Отмена вызывающего сохраняет исходную причину. */
+export async function fetchXls(id: number, caller?: AbortSignal): Promise<XlsFile> {
+  if (!Number.isSafeInteger(id) || id < 1) throw new ApiError('path', words.api.path);
+  if (caller?.aborted) throw caller.reason as Error;
+  const controller = new AbortController();
+  const { signal } = controller;
+  const abort = (): void => controller.abort();
+  const stopped = new Promise<never>((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason as Error), { once: true });
+  });
+  caller?.addEventListener('abort', abort);
+  const timer = setTimeout(abort, TIMEOUT_MS);
+  try {
+    // Даже если чтение Blob не реагирует на сигнал, ожидание завершится по общему сроку.
+    return await Promise.race([download(id, signal), stopped]);
+  } catch (error) {
+    if (caller?.aborted) throw caller.reason as Error;
+    if (signal.aborted) throw new ApiError('timeout', words.xls.timeout);
+    controller.abort();
+    if (error instanceof ApiError) throw error;
+    if (error instanceof TypeError || (error instanceof Error && error.name === 'AbortError')) {
+      throw new ApiError('no-response', words.xls.interrupted);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    caller?.removeEventListener('abort', abort);
+  }
+}

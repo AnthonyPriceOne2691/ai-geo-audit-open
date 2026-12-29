@@ -183,6 +183,14 @@ const CARD_VALID: readonly Case[] = [
 ];
 
 const CARD_BROKEN: readonly Case[] = [
+  ['нет состояния книги', 'file_state', undefined],
+  ['неизвестное состояние книги', 'file_state', 'published'],
+  ['состояние книги null', 'file_state', null],
+  ['готовая книга до завершения', 'file_state', 'ready'],
+  ['удержанная книга до завершения', 'file_state', 'withheld'],
+  ['сборка на этапе обхода', 'file_state', 'building'],
+  ['сводка до завершения', 'results', CARDS.done.results],
+  ['пустая сводка до завершения', 'results', null],
   ['`set` без `version`', 'set.version', undefined],
   ['`logs_ai_bots` "maybe"', 'logs_ai_bots', 'maybe'],
   ['`sc_video_indexed` "yes"', 'sc_video_indexed', 'yes'],
@@ -192,6 +200,88 @@ const CARD_BROKEN: readonly Case[] = [
   ['`finished_at` без `Z`', 'finished_at', '2026-12-10T14:15:00'],
   ['`priority_pages` не список', 'priority_pages', '/'],
 ];
+
+const RESULTS_BROKEN: readonly Case[] = [
+  ['сборка после завершения', 'file_state', 'building'],
+  ['нет сводки', 'results', undefined],
+  ['сводка null', 'results', null],
+  ['сводка списком', 'results', []],
+  ['редакция 0', 'results.edition', 0],
+  ['редакция дробью', 'results.edition', 1.5],
+  ['нет оценки', 'results.score', undefined],
+  ['оценка строкой', 'results.score', '73'],
+  ['оценка меньше нуля', 'results.score', -1],
+  ['оценка больше ста', 'results.score', 101],
+  ['оценка дробью', 'results.score', 3.5],
+  ['отрицательное число проверенных', 'results.checked', -1],
+  ['проверенных больше общего числа', 'results.checked', 6],
+  ['небезопасное целое', 'results.total', 2 ** 53],
+  ['нет общего числа', 'results.total', undefined],
+  ['счётчики списком', 'results.counts', []],
+  ['нет счётчика', 'results.counts.no_data', undefined],
+  ['лишний статус в счётчиках', 'results.counts.pending', 1],
+  ['отрицательный счётчик', 'results.counts.error', -1],
+  ['дробный счётчик', 'results.counts.attention', 0.5],
+  ['статусы списком', 'results.statuses', []],
+  ['статусы null', 'results.statuses', null],
+  ['чужой статус', 'results.statuses', { '1': 'pending' }],
+  ['чужой код', 'results.statuses', { constructor: 'ok' }],
+  ['нет числа строк', 'results.page_rows', undefined],
+  ['число строк меньше нуля', 'results.page_rows', -1],
+];
+
+describe('Сводка и состояние книги в карточке', () => {
+  it.each(['none', 'ready', 'withheld'])('готовый аудит, книга %s', async (state) => {
+    const card = { ...CARDS.done, file_state: state };
+    const received = await readCard(card);
+    expect(received).toEqual(card);
+    expect(received.results?.score).toBe(73);
+    expect(received.results?.checked).toBe(3);
+    expect(received.results?.total).toBe(5);
+  });
+
+  it('удержание следующей версии сохраняет всю сводку', async () => {
+    const ready = await readCard(CARDS.done);
+    const withheld = await readCard({ ...CARDS.done, file_state: 'withheld' });
+    expect(withheld).toEqual({ ...ready, file_state: 'withheld' });
+    expect(withheld.results).toEqual(CARDS.done.results);
+  });
+
+  it('сборка на этапе file без сводки', async () => {
+    const card = {
+      ...CARDS.running,
+      stage: { name: 'file', title: null },
+      file_state: 'building',
+    };
+    await expect(readCard(card)).resolves.toEqual(card);
+    await expect(readCard({ ...card, file_state: 'none' })).rejects.toMatchObject(NOT_SERVICE);
+  });
+
+  it('нет записанных итогов — оценка null сохраняется', async () => {
+    const results = {
+      edition: 1,
+      score: null,
+      checked: 0,
+      total: 5,
+      counts: { ok: 0, attention: 0, error: 0, no_data: 0 },
+      statuses: {},
+      page_rows: 0,
+    };
+    const card = { ...CARDS.done, results, file_state: 'none' };
+    await expect(readCard(card)).resolves.toEqual(card);
+  });
+
+  it.each([0, 100])('граница оценки %i передаётся без пересчёта', async (score) => {
+    const card = changed('results.score', score, CARDS.done);
+    await expect(readCard(card)).resolves.toEqual(card);
+  });
+
+  it.each(RESULTS_BROKEN)('неверный ответ — %s', async (_what, path, value) => {
+    const card = changed(path, value, CARDS.done);
+    expect(isAuditCard(card)).toBe(false);
+    await expect(readCard(card)).rejects.toMatchObject(NOT_SERVICE);
+  });
+});
 
 describe('A817: договор карточки', () => {
   it.each(STATUSES)('A817: образец `C(%s)` — данные', async (status) => {

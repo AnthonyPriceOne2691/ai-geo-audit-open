@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import csv
+import logging
 import re
 import sys
 from collections.abc import Sequence
@@ -27,6 +28,10 @@ from ai_geo_audit.reference.models import ReferenceCheck
 from ai_geo_audit.sets.models import CheckSet, CheckSetItem, CheckSetVersion, ItemKind, SetKind
 from ai_geo_audit.storage import build_engine
 
+log = logging.getLogger("ai_geo_audit.monthly")
+# Без настроенных обработчиков стандартный lastResort дублирует ошибку в stderr.
+log.addHandler(logging.NullHandler())
+
 MOSCOW: Final = ZoneInfo("Europe/Moscow")
 JUDGED: Final = (Status.OK, Status.ATTENTION, Status.ERROR)
 PROG: Final = "python -m ai_geo_audit.monthly"
@@ -47,9 +52,13 @@ def bounds(month: str, now: datetime) -> tuple[datetime, datetime]:
 
 def _audits(start: datetime, end: datetime) -> CTE:
     """Дата окончания общая со списком аудитов. Без даты строка в интервал не попадает."""
-    query = select(Audit.id, Audit.reference_revision_id, Audit.check_set_version_id)
-    joined, finished, _ = timeline.attach(query.where(Audit.status == AuditStatus.DONE))
-    return joined.where(finished >= start, finished < end).cte("monthly_audits")
+    query = select(Audit.id).where(Audit.status == AuditStatus.DONE)
+    joined, finished, _ = timeline.attach(query)
+    return (
+        joined.add_columns(Audit.reference_revision_id, Audit.check_set_version_id)
+        .where(finished >= start, finished < end)
+        .cte("monthly_audits")
+    )
 
 
 def _expected(audits: CTE) -> CTE:
@@ -100,7 +109,7 @@ def _results(expected: CTE) -> CTE:
     )
 
 
-def _count(start: datetime, end: datetime) -> Select[tuple[int]]:
+def _count(start: datetime, end: datetime) -> Select[int]:
     """Счёт в базе. Область каждой проверки задают записанные выводы её страниц."""
     results = _results(_expected(_audits(start, end)))
     complete = (
@@ -130,7 +139,8 @@ async def count_pages(engine: AsyncEngine, start: datetime, end: datetime) -> in
     async with AsyncSession(engine) as session:
         await session.connection(execution_options=SNAPSHOT)
         try:
-            return (await session.execute(_count(start, end))).scalar_one()
+            result = await session.execute(_count(start, end))
+            return result.scalar_one()
         finally:
             await session.rollback()
 
@@ -173,7 +183,9 @@ def main(argv: Sequence[str], *, now: datetime | None = None) -> int:
         count = asyncio.run(_read(start, end))
         _write(call.path, call.name, call.month, count)
     except Exception as failure:
-        sys.stderr.write(f"Сбой выгрузки ({type(failure).__name__})\n")
+        kind = type(failure).__name__
+        log.log(logging.ERROR, "%s", kind)
+        sys.stderr.write(f"Сбой выгрузки ({kind})\n")
         return 3
     return 0
 

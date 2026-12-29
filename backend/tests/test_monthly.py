@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import runpy
 import sys
 from datetime import UTC, datetime, timedelta
@@ -235,10 +236,16 @@ def test_refusal_precedes_database_and_file(
 
 
 def test_database_failure_keeps_file_and_hides_detail(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    marker = "маркер внутренней ошибки"
+    caplog.set_level(logging.ERROR, logger="ai_geo_audit.monthly")
+
     def broken(_: str) -> AsyncEngine:
-        raise RuntimeError("маркер внутренней ошибки")
+        raise RuntimeError(marker)
 
     monkeypatch.setattr(monthly, "build_engine", broken)
     target = tmp_path / "monthly.csv"
@@ -246,6 +253,12 @@ def test_database_failure_keeps_file_and_hides_detail(
     assert monthly.main(["2027-01", "Аудит", str(target)], now=NOW) == 3
     assert target.read_bytes() == b"previous"
     assert capsys.readouterr().err == "Сбой выгрузки (RuntimeError)\n"
+    [record] = [item for item in caplog.records if item.name == "ai_geo_audit.monthly"]
+    assert record.levelno == logging.ERROR
+    assert record.getMessage() == "RuntimeError"
+    assert record.exc_info is None
+    assert record.exc_text is None
+    assert marker not in caplog.text
 
 
 def test_command_usage_and_module_entry(monkeypatch: pytest.MonkeyPatch) -> None:

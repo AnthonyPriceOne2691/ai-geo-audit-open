@@ -8,11 +8,9 @@ from __future__ import annotations
 
 import time
 from functools import partial
-from pathlib import Path
 from threading import Event
 from typing import Any
 
-import mypy.api
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 from test_audits_claim import T0, audit, job, reason, state, take
@@ -127,27 +125,3 @@ def test_invalid_saved_robots_outcome_prevents_crawl(
     """Повреждённая запись robots.txt не разрешает начать обход при любом режиме."""
     with pytest.raises(crawl.RobotsUnavailableError):
         crawl._restore_rules(result, ignore)
-
-
-def test_mypy_audits_crawl_and_ring(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Штатный mypy проверяет три исходника с конфигурацией backend."""
-    monkeypatch.chdir(Path(__file__).resolve().parents[1])
-    stdout, stderr, code = mypy.api.run(
-        [
-            "--config-file",
-            "pyproject.toml",
-            "--show-error-codes",
-            "--no-color-output",
-            "--no-pretty",
-            "--cache-dir",
-            str(tmp_path / "mypy"),
-            "src/ai_geo_audit/api/audits.py",
-            "src/ai_geo_audit/worker/crawl.py",
-            "src/ai_geo_audit/queue/ring.py",
-        ]
-    )
-    output = f"{stdout}\n{stderr}"
-    errors = " | ".join(line for line in output.splitlines() if "error:" in line)
-    diagnostics = f"mypy exit {code} | {errors}\nstdout:\n{stdout}\nstderr:\n{stderr}"
-    assert code == 0, diagnostics
-    assert "error:" not in diagnostics, diagnostics

@@ -58,6 +58,19 @@ describe('Получение книги аудита', () => {
     });
   });
 
+  it('сохраняет номер аудита и версию в имени книги из заголовка', async () => {
+    const name = 'n21.example.test_2026-12-11_a21_v2.xlsx';
+    answer('GET', PATH, () => book(name));
+    const file = await fetchXls(21);
+    expect(file.name).toBe(name);
+    expect(new Uint8Array(await file.blob.arrayBuffer())).toEqual(BYTES);
+  });
+
+  it('отклоняет путь даже при правильном номере аудита и версии', async () => {
+    answer('GET', PATH, () => book('../example.test_2026-12-11_a21_v2.xlsx'));
+    await expect(fetchXls(21)).rejects.toMatchObject({ kind: 'not-service' });
+  });
+
   it('каждое скачивание читает актуальный пропуск и имя', async () => {
     savePass(PASS);
     answer('GET', PATH, () => book());

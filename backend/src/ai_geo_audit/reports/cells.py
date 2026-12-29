@@ -12,16 +12,20 @@ from __future__ import annotations
 
 import re
 import sys
+from datetime import datetime
 from decimal import Decimal
 from typing import Final
 from xml.sax.saxutils import escape
 
 #: Предел текста ячейки таблицы — в единицах `utf-16`.
 LIMIT: Final = 32_767
-#: Индексы `cellXfs` в `xl/styles.xml`: обычный, с `quotePrefix`, шапка жирным.
+#: Индексы `cellXfs` в `xl/styles.xml`: обычный, с `quotePrefix`, шапка жирным, дата со временем.
 PLAIN: Final = 0
 QUOTED: Final = 1
 HEAD: Final = 2
+DATE_TIME: Final = 3
+#: Начало отсчёта Excel для современных дат в системе 1900 с учётом фиктивного 29 февраля.
+_EXCEL_EPOCH: Final = datetime(1899, 12, 30)
 
 _DANGER: Final = ("=", "+", "-", "@", "\t", "\r", "\n")
 #: Пределы `double`: конечное `Decimal` вне них таблица не прочтёт, а огромный порядок дал бы
@@ -71,7 +75,7 @@ def number(ref: str, value: int | Decimal) -> str:
     return f'<c r="{ref}"><v>{shown}</v></c>'
 
 
-def cell(ref: str, value: str | int | Decimal | None, *, style: int = PLAIN) -> str:
+def cell(ref: str, value: str | int | Decimal | datetime | None, *, style: int = PLAIN) -> str:
     """Ячейка по виду значения; `None`, пустой текст, нечисло, бесконечность и число вне `double` —
     ячейки нет.
 
@@ -84,6 +88,9 @@ def cell(ref: str, value: str | int | Decimal | None, *, style: int = PLAIN) -> 
         return ""
     if isinstance(value, str):
         return text(ref, value, style=style)
+    if isinstance(value, datetime):
+        serial = (value - _EXCEL_EPOCH).total_seconds() / 86_400
+        return f'<c r="{ref}" s="{DATE_TIME}"><v>{serial}</v></c>'
     if not _fits(value):
         return ""
     return number(ref, value)

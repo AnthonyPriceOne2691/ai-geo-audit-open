@@ -14,7 +14,7 @@ import tempfile
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from fractions import Fraction
 from io import BytesIO
@@ -236,6 +236,13 @@ async def _download(site: commit.Site, number: int, who: str = "u") -> bytes:
     assert response.headers["cache-control"] == "no-store"
     assert response.headers["x-content-type-options"] == "nosniff"
     name = saved["name"]
+    [(finished,)] = await fetch(
+        "SELECT max(finished_at) FROM audit_steps WHERE audit_id = $1 AND kind = 'check'",
+        number,
+    )
+    day = finished.astimezone(UTC).date().isoformat()
+    assert name == f"site.example_{day}_a{number}_v1.xlsx"
+    assert len(name.encode()) <= 255
     assert response.headers["content-disposition"] == f'attachment; filename="{name}"'
     assert response.content == body
     assert await files() == [saved]
@@ -276,7 +283,11 @@ async def _assert_passport(
     assert card["results"]["edition"] == sheet["Редакция справочника"] == edition
     assert sheet["Версия файла"] == file_version == 1
     assert sheet["Скрыто ячеек"] == 0
-    built = datetime.strptime(sheet["Файл собран (UTC)"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
+    local = sheet["Файл собран (МСК)"]
+    assert isinstance(local, datetime)
+    assert local.tzinfo is None
+    assert local.microsecond == 0
+    built = local.replace(tzinfo=timezone(timedelta(hours=3))).astimezone(UTC)
     assert started.replace(microsecond=0) <= built <= written
     assert card["started_at"] == started.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 

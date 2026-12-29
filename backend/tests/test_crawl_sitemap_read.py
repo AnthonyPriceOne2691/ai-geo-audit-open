@@ -475,6 +475,59 @@ async def test_files_argument_wins_over_the_setting(
     assert (len(requested(site)), record.end) == (3, "не дочитан: файлов больше 3")
 
 
+async def test_redirected_same_host_index_skips_self_and_resumes(site: RobotsSite) -> None:
+    """№2837. При лимите два файла самоссылка индекса оставляет место для m.xml."""
+    child = at("/m.xml")
+    routes: Routes = {
+        "s.xml": moved(I_XML),
+        "i.xml": index(I_XML, child),
+        "m.xml": urlset(at("/first"), at("/second")),
+    }
+    rules = lines(S_XML)
+    expected = [S_XML, I_XML, child]
+    serve(site, routes)
+    uninterrupted = await read(rules, files=2)
+    assert requested(site) == expected
+    assert uninterrupted.files == (
+        FileRecord(S_XML, Source.ROBOTS, Outcome.READ, "", 200, I_XML, Kind.INDEX, 2),
+        FileRecord(child, Source.INDEX, Outcome.READ, "", 200, child, Kind.MAP, 2),
+    )
+    assert uninterrupted.pages == (
+        Page(at("/first"), "/first"),
+        Page(at("/second"), "/second"),
+    )
+    assert uninterrupted.complete and not uninterrupted.interrupted
+    assert (uninterrupted.end, uninterrupted.dropped) == ("", {})
+
+    site.requests.clear()
+    serve(site, routes)
+    history: list[dict[str, Any]] = []
+
+    async def save(number: int, result: dict[str, object]) -> None:
+        assert number == len(history) + 1
+        history.append(json.loads(json.dumps(result)))
+
+    stopped = await read(rules, files=2, halt=lambda: bool(history), checkpoint=save)
+    assert (stopped.interrupted, stopped.end) == (True, HALTED)
+    assert requested(site) == [S_XML, I_XML]
+    assert stopped.files == uninterrupted.files[:1]
+    assert stopped.pages == ()
+    [first] = history
+    assert (first["requests"], first["files_left"], first["over"]) == (1, 1, False)
+    assert json.loads(first["queue"]) == [[child, Source.INDEX]]
+    assert json.loads(first["seen"]) == sorted([S_XML, child])
+    assert json.loads(first["pages"]) == []
+
+    resumed = await read(rules, files=2, history=tuple(history), checkpoint=save)
+    assert requested(site) == expected
+    assert resumed == uninterrupted
+    assert len(history) == 2
+    second = history[1]
+    assert (second["requests"], second["files_left"], second["over"]) == (2, 0, False)
+    assert json.loads(second["queue"]) == []
+    assert second["urls_left"] == config.crawl.sitemap_max_urls - 2
+
+
 async def test_resume_after_second_file_preserves_order_and_limits(site: RobotsSite) -> None:
     """Индекс и первая карта уже записаны. Продолжение читает только остаток очереди."""
     urls = maps(site, 4)

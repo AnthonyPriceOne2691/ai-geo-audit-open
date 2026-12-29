@@ -17,6 +17,7 @@ import hashlib
 import io
 import signal
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import FrameType
@@ -34,13 +35,14 @@ from test_audits_models import seed
 from test_sets_create import ids_of, raw_set
 from test_sets_models import NAME, connect
 
+from ai_geo_audit.audits.sitemap_summary import MissingPage, SitemapSummary
 from ai_geo_audit.checks.basis import describe
 from ai_geo_audit.checks.summary import summary
 from ai_geo_audit.checks.verdict import WORDS as CHECK_WORDS
 from ai_geo_audit.checks.verdict import Basis, Finding, Status, Tally
 from ai_geo_audit.reference.models import UNIT_WORDS, Importance, Scope, Unit
 from ai_geo_audit.reference.models import WORDS as REFERENCE_WORDS
-from ai_geo_audit.reports import source
+from ai_geo_audit.reports import numbers, source
 from ai_geo_audit.reports.data import Block, CheckRow, Counts, ReportData, Score, Summary
 from ai_geo_audit.reports.hide import hide
 from ai_geo_audit.reports.readback import Verdict, inspect
@@ -501,6 +503,37 @@ async def test_a1710_entries_in_site_details_from_the_base_leave_the_file_releas
         data = hide(await report_data(session, number), stoplist)
         body = await asyncio.to_thread(build, data)
     assert (data.hidden.cells, inspect(body, stoplist)) == (6, Verdict(ok=True))
+
+
+async def test_sitemap_paths_are_hidden_and_checked_in_the_book(
+    committed: AsyncEngine, audit_params: params_sample.Sample
+) -> None:
+    number = await audit_r(committed)
+    stoplist = parse("sensitive-example\n")
+    missing = (MissingPage("/sensitive-example", 404), MissingPage("/gone", 410))
+    async with AsyncSession(committed) as session:
+        original = await report_data(session, number)
+        assert original.sitemap is None
+        data = hide(replace(original, sitemap=SitemapSummary(3, None, missing)), stoplist)
+        body = await asyncio.to_thread(build, data)
+    assert data.hidden.cells == 1
+    assert inspect(body, stoplist) == Verdict(ok=True)
+    assert numbers.verify(body, data) == Verdict(ok=True)
+    with io.BytesIO(body) as stream, contextlib.closing(load_workbook(stream)) as book:
+        sheet = book["Сводка"]
+        rows = list(sheet.iter_rows(max_col=2, values_only=True))
+        assert rows[-5:] == [
+            ("Адресов из карты сайта", 3),
+            ("Чтение карты", "Карта прочитана полностью"),
+            ("Ответ сайта", "Страница из карты"),
+            (404, "[скрыто]"),
+            (410, "/gone"),
+        ]
+        sheet.cell(len(rows) - 4, 2).value = 4
+        changed = io.BytesIO()
+        book.save(changed)
+    verdict = numbers.verify(changed.getvalue(), data)
+    assert not verdict.ok and verdict.reason == numbers.DATA + f" — Сводка!B{len(rows) - 4}"
 
 
 def basis_text(code: str, path: str, _: str) -> str:

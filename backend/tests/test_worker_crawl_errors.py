@@ -98,7 +98,7 @@ async def test_sitemap_step_failure_never_starts_pages(
         async with AsyncSession(committed) as session:
             step = await claim_step(session, work.audit, StepKind.PAGE, "sitemaps")
             assert step.state is ClaimState.RUNNING
-            save.assert_awaited_once_with(step.number, {"paths": []})
+            save.assert_awaited_once_with(step.number, {"paths": [], "reading": "absent"})
     else:
         save.assert_not_called()
 

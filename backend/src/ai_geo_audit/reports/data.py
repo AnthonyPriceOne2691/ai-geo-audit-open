@@ -15,6 +15,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Final
 
+from ai_geo_audit.audits.sitemap_summary import SitemapSummary
 from ai_geo_audit.reports.cells import clean
 
 Number = int | Decimal
@@ -163,4 +164,5 @@ class ReportData:
     pages: Iterator[PageRow]
     words: Words
     hidden: Hidden = field(default_factory=Hidden)
+    sitemap: SitemapSummary | None = None
     page_order: PageOrder = field(default_factory=PageOrder, init=False, repr=False, compare=False)

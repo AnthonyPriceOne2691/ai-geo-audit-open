@@ -23,6 +23,7 @@ from ai_geo_audit.audits import forecast, reasons, timeline
 from ai_geo_audit.audits.listing import REPEATABLE, SNAPSHOT, Item, item_of
 from ai_geo_audit.audits.models import Audit, AuditStep, LogsAiBots, StepStatus
 from ai_geo_audit.audits.ordering import places
+from ai_geo_audit.audits.sitemap_summary import SitemapSummary, saved_sitemap, sitemap_summary
 from ai_geo_audit.reference.models import ReferenceRevision
 from ai_geo_audit.sets.models import CheckSet, CheckSetVersion, VersionStatus
 
@@ -60,6 +61,7 @@ class Card:
     logs_ai_bots: LogsAiBots | None
     started_at: datetime | None
     reason: str | None
+    sitemap: SitemapSummary | None = None
 
 
 def _row(number: int) -> Select[Any]:
@@ -100,13 +102,15 @@ async def card_snapshot(session: AsyncSession, number: int) -> AsyncIterator[Car
         pair = tuple_(AuditStep.kind, AuditStep.target)
         done = func.count(pair.distinct()).filter(AuditStep.status == StepStatus.DONE)
         counting = select(func.count(pair.distinct()), done).where(AuditStep.audit_id == number)
-        targets, made = (await session.execute(counting)).one()
+        query = counting.add_columns(saved_sitemap(number))
+        targets, made, saved = (await session.execute(query)).one()
         dates = {}
         if r.status in forecast.DATED:
             dates = await forecast.dates(session, await forecast.current_parallel(session))
         item = item_of(r, made, targets, dates)
         own = {column.key: getattr(r, column.key) for column in OWN}
         own["reason"] = reasons.in_words(r.status, r.reason)
+        own["sitemap"] = await sitemap_summary(session, number, saved)
         yield Card(item, r.set_id, r.set_name, r.version, r.edition, **own)
     finally:
         await session.rollback()

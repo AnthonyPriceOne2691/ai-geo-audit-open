@@ -157,8 +157,23 @@ def _expect(
     words: bool,
 ) -> _Expect:
     """Ожидаемое: числа — из `total` и `pages`; коды и слова статусов — из данных, когда `words`."""
-    return _Expect(reason, tuple(_summary(total)), tuple(_checks(data, pages, words=words)),
-                   _rows(data, pages))  # fmt: skip
+    cells = tuple(_summary(total))
+    if words and data.sitemap is not None:
+        cells += tuple(_sitemap(data))
+    return _Expect(reason, cells, tuple(_checks(data, pages, words=words)), _rows(data, pages))
+
+
+def _sitemap(data: ReportData) -> Iterator[tuple[str, Expected]]:
+    """Сверить итог чтения и каждую пару код/путь после применения стоп-листа."""
+    sitemap = data.sitemap
+    assert sitemap is not None
+    first = len(sheets.PASSPORT) + 13 + len(data.summary.blocks)
+    yield f"B{first}", sitemap.count
+    yield f"B{first + 1}", sitemap.reason or "Карта прочитана полностью"
+    for number, page in enumerate(sitemap.missing, first + 3):
+        yield f"A{number}", page.status
+        yield f"B{number}", page.path
+    yield f"A{first + 3 + len(sitemap.missing)}", None
 
 
 def _summary(total: Summary) -> Iterator[tuple[str, Expected]]:

@@ -171,6 +171,8 @@ async def test_done_card_returns_only_its_own_check_statuses(api: httpx.AsyncCli
     first = await api.get("/api/audits/1")
     second = await api.get("/api/audits/2")
     assert (first.status_code, second.status_code) == (200, 200)
+    assert "sitemap" not in first.json()["results"]
+    assert "sitemap" not in second.json()["results"]
     assert first.json()["results"]["statuses"] == {"13": "ok", "18": "no_data"}
     assert second.json()["results"]["statuses"] == {"13": "no_data", "29": "ok"}
 

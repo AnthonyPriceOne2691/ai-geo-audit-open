@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ai_geo_audit.audits.domain import display
 from ai_geo_audit.audits.models import MODE_WORDS, Audit
+from ai_geo_audit.audits.sitemap_summary import saved_sitemap, sitemap_summary
 from ai_geo_audit.audits.steps import AUDIT_NUMBER, checked_number
 from ai_geo_audit.checks.basis import describe
 from ai_geo_audit.checks.models import CheckResult, CheckResultPage
@@ -113,7 +114,9 @@ async def report_data(
         for row, check in zip(rows, checks, strict=True)
         if check.pages is not None
     )
+    saved = await session.scalar(select(saved_sitemap(number)))
     return ReportData(
+        sitemap=await sitemap_summary(session, number, saved),
         passport=await _passport(session, number),
         summary=await _summary(session, number),
         checks=checks,

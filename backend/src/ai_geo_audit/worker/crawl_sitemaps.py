@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ai_geo_audit.audits.closing import finish_step
 from ai_geo_audit.audits.hold import hold
 from ai_geo_audit.audits.models import AuditStep, StepKind, StepStatus
+from ai_geo_audit.audits.sitemap_summary import reading_status
 from ai_geo_audit.audits.steps import Claim, ClaimState, claim_step
 from ai_geo_audit.checks.stage import Work
 from ai_geo_audit.crawl.frontier import Frontier
@@ -125,7 +126,8 @@ async def load_sitemaps(
             return None
         next_at = asyncio.get_running_loop().time() + pause
         paths = [page.path for page in maps.pages]
-        if not await save(claim.number, {"paths": paths}):
+        result: dict[str, object] = {"paths": paths, "reading": reading_status(maps)}
+        if not await save(claim.number, result):
             return None
     else:
         raise MissingPageError

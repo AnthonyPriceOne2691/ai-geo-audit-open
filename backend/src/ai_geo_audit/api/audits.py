@@ -42,6 +42,7 @@ from ai_geo_audit.audits.domain import AuditRefusedError, display
 from ai_geo_audit.audits.listing import Item, Listing, ListRequest, read_list
 from ai_geo_audit.audits.models import WORDS, AuditMode, AuditStatus, LogsAiBots
 from ai_geo_audit.audits.ordering import STATUSES, View
+from ai_geo_audit.audits.sitemap_summary import SitemapSummary
 from ai_geo_audit.audits.stage_names import TITLES
 from ai_geo_audit.checks.models import CheckResult, CheckResultPage
 from ai_geo_audit.checks.summary import summary
@@ -162,6 +163,7 @@ class CardResults(BaseModel):
     statuses: dict[str, Status]
     #: Выводы проверок на листе «Страницы» без строки заголовков.
     page_rows: int
+    sitemap: SitemapSummary | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class AuditCard(ListItem):
@@ -281,6 +283,7 @@ async def _results(session: AsyncSession, found: Card) -> CardResults | None:
         counts=dict(total.counts),
         statuses=statuses,
         page_rows=page_rows,
+        sitemap=found.sitemap,
     )
 
 

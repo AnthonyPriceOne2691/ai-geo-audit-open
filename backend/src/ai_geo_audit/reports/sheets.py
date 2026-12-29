@@ -94,6 +94,15 @@ def summary(data: ReportData) -> Iterator[Line]:
         score = block.score
         note = () if score.value is not None else (NO_SCORE_WORDS,)
         yield Line((block.name, *_score(score), score.checked, score.total, *note))
+    sitemap = data.sitemap
+    if sitemap is not None:
+        yield Line()
+        yield Line(("Адресов из карты сайта", sitemap.count))
+        yield Line(("Чтение карты", sitemap.reason or "Карта прочитана полностью"))
+        if sitemap.missing:
+            yield Line(("Ответ сайта", "Страница из карты"), head=True)
+            for page in sitemap.missing:
+                yield Line((page.status, page.path))
 
 
 def checks(data: ReportData) -> Iterator[Line]:

@@ -107,7 +107,26 @@ def _pages(patch: pytest.MonkeyPatch) -> None:
     transport.serve(NEXT, page(other))
 
 
-def _worker(database: str, redis_url: str, stoplist: Path, identifier: str) -> None:
+def _partial_map(patch: pytest.MonkeyPatch) -> None:
+    """Одна карта повреждена. Адрес /linked встречается только на главной."""
+    transport = install_pages(patch)
+    rules = f"User-agent: *\nDisallow: /closed\nSitemap: {SITE}/bad\nSitemap: {SITE}/good\n"
+    transport.serve(f"{SITE}/robots.txt", page(rules.encode(), ("Content-Type", "text/plain")))
+    transport.serve(f"{SITE}/bad", page(b"\x1f\x8bbroken"))
+    urls = [NEXT, f"{SITE}/gone", f"{SITE}/lost", NEXT, f"{SITE}/closed", "https://else.example/"]
+    entries = "".join(f"<url><loc>{url}</loc></url>" for url in urls)
+    xml = f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{entries}</urlset>'
+    transport.serve(f"{SITE}/good", page(xml.encode(), ("Content-Type", "application/xml")))
+    transport.serve(HOME, page(b'<html><body><a href="/linked">link</a></body></html>'))
+    transport.serve(NEXT, page())
+    transport.serve(f"{SITE}/gone", page(status=410))
+    transport.serve(f"{SITE}/lost", page(status=404))
+    transport.serve(f"{SITE}/linked", page(status=404))
+
+
+def _worker(
+    database: str, redis_url: str, stoplist: Path, identifier: str, partial_map: bool
+) -> None:
     """В отдельном процессе RQ сам устанавливает сигналы и запускает процесс задачи."""
     with pytest.MonkeyPatch.context() as patch:
         storage = config.StorageSettings(database_url=database, redis_url=redis_url)
@@ -115,7 +134,10 @@ def _worker(database: str, redis_url: str, stoplist: Path, identifier: str) -> N
         patch.setattr(tempfile, "tempdir", str(stoplist.parent / "tmp"))
         params_sample.use(patch)
         use_stoplist(patch, stoplist)
-        _pages(patch)
+        if partial_map:
+            _partial_map(patch)
+        else:
+            _pages(patch)
         assert [stage.name for stage in stages.STAGES] == ["crawl", "parse", "checks", "file"]
         with service.rq_client(redis_url) as connection:
             assert contract.audit_queue(connection).job_ids == [identifier]
@@ -124,11 +146,13 @@ def _worker(database: str, redis_url: str, stoplist: Path, identifier: str) -> N
             assert worked
 
 
-def _consume(database: str, redis_url: str, stoplist: Path, identifier: str) -> None:
+def _consume(
+    database: str, redis_url: str, stoplist: Path, identifier: str, *, partial_map: bool = False
+) -> None:
     """Новый интерпретатор исключает наследование цикла API и его соединений."""
     process = get_context("spawn").Process(
         target=_worker,
-        args=(database, redis_url, stoplist, identifier),
+        args=(database, redis_url, stoplist, identifier, partial_map),
     )
     process.start()
     try:
@@ -367,6 +391,38 @@ async def test_http_audit_to_xls_same_id(
     sheet, checks = _open_book(body)
     await _assert_passport(number, set_id, card, sheet)
     await _assert_results(number, card["results"], sheet, checks)
+
+
+async def test_broken_sitemap_keeps_link_crawl_and_matches_saved_book(
+    site: commit.Site, redis_url: str, report_settings: Path
+) -> None:
+    number, _ = await _create(site)
+    job = commit._job(site, number)
+    await asyncio.to_thread(
+        _consume, dbtools.own_url(), redis_url, report_settings, job.id, partial_map=True
+    )
+    assert await fetch(AUDIT) == [(number, "done", job.id, "file", None)]
+    pages = await fetch(
+        "SELECT path, status FROM audit_pages WHERE audit_id = $1 ORDER BY path", number
+    )
+    assert pages == [("/", 200), ("/a", 200), ("/gone", 410), ("/linked", 404), ("/lost", 404)]
+    response = await site.card(number)
+    assert response.status_code == 200
+    result = response.json()["results"]["sitemap"]
+    assert result == {
+        "count": 4,
+        "reason": "Файл карты повреждён или имеет неверный формат",
+        "missing": [{"path": "/gone", "status": 410}, {"path": "/lost", "status": 404}],
+    }
+    body = await _download(site, number)
+    with closing(load_workbook(BytesIO(body))) as book:
+        rows = list(book["Сводка"].iter_rows(max_col=2, values_only=True))
+    assert rows[-5:] == [
+        ("Адресов из карты сайта", result["count"]),
+        ("Чтение карты", result["reason"]),
+        ("Ответ сайта", "Страница из карты"),
+        *((item["status"], item["path"]) for item in result["missing"]),
+    ]
 
 
 async def _assert_access_denied(site: commit.Site, path: str, body: bytes) -> None:

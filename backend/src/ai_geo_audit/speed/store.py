@@ -197,7 +197,7 @@ async def form_stop(session: AsyncSession, audit_id: int, count: int) -> int | N
     )
     recent = (await session.execute(query)).all()
     if len(recent) == count and all(row.kind is Kind.FORM for row in recent):
-        return recent[0].id
+        return int(recent[0].id)
     return None
 
 

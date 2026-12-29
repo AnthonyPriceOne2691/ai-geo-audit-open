@@ -149,6 +149,7 @@ def _book(body: bytes, statuses: dict[str, str], pages: list[tuple[str, str, str
         values = {label: value for label, value in summary if label is not None}
         check_head, *checks = book["Проверки"].iter_rows(values_only=True)
         page_head, *findings = book["Страницы"].iter_rows(values_only=True)
+        assert len(findings) == 2
         assert (check_head[0], check_head[5]) == ("Код", "Статус")
         assert page_head[:4] == ("Код", "Проверка", "Страница", "Статус")
         assert [(row[0], row[5]) for row in checks] == [

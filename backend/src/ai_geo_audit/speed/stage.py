@@ -59,7 +59,7 @@ from ai_geo_audit.speed.store import (
     psi_key,
     speed_plan,
 )
-from ai_geo_audit.worker.stages import ANSWER_MARGIN_SECONDS
+from ai_geo_audit.worker.timing import ANSWER_MARGIN_SECONDS
 
 log = logging.getLogger("ai_geo_audit.speed")
 
@@ -254,35 +254,50 @@ async def _measured(
     deadline = _clock() + run.limit
     waiting = run.shots
     while waiting:
-        again = []
+        again: list[_Shot] = []
         for shot in waiting:
-            if stopping():
-                if _clock() >= deadline:
-                    reason = TOO_LONG.format(run.limit)
-                    return await _close_rest(run, Kind.DEADLINE, reason, stopping)
-                raise _ReleasedError(STOPPING)
-            claim = await _taken(run, shot, attempts)
-            if claim.state is not ClaimState.TAKEN:
-                again += [shot] if claim.state is ClaimState.RUNNING else []
-                continue
-            if await _expired(run, shot, claim, deadline):
-                return await _close_rest(run, Kind.DEADLINE, TOO_LONG.format(run.limit), stopping)
-            read = await measure(client, shot.url, key=key.value, strategy=shot.strategy)
-            last = claim.attempt >= attempts
-            await _close(run, shot, claim, _worded(read, last), last=last, key=key)
-            if read.stop and read.kind is not None:
-                left = await _alarm(run, read.kind, read.reason)
-                return StageEnd(End.STOPPED, f"стоп: {read.reason}", read.kind, read.reason, left)
-            if read.kind is Kind.FORM and await _form_stopped(run):
-                return await _close_rest(run, Kind.FORM, BAD_FORM, stopping)
-            if read.retry and not last:
-                again.append(shot)
+            result = await _measure_shot(run, shot, key, client, stopping, attempts, deadline)
+            if isinstance(result, StageEnd):
+                return result
+            if result is not None:
+                again.append(result)
         if again and _clock() + pause >= deadline:
             return await _close_rest(run, Kind.DEADLINE, TOO_LONG.format(run.limit), stopping)
         if again:
             await _rest(pause, stopping)
         waiting = tuple(again)
     return StageEnd(End.DONE, "кончен")
+
+
+async def _measure_shot(
+    run: _Run,
+    shot: _Shot,
+    key: PsiKey,
+    client: httpx.AsyncClient,
+    stopping: Callable[[], bool],
+    attempts: int,
+    deadline: float,
+) -> StageEnd | _Shot | None:
+    """Один замер возвращает итог этапа, цель следующего прохода или None без повтора."""
+    if stopping():
+        if _clock() >= deadline:
+            reason = TOO_LONG.format(run.limit)
+            return await _close_rest(run, Kind.DEADLINE, reason, stopping)
+        raise _ReleasedError(STOPPING)
+    claim = await _taken(run, shot, attempts)
+    if claim.state is not ClaimState.TAKEN:
+        return shot if claim.state is ClaimState.RUNNING else None
+    if await _expired(run, shot, claim, deadline):
+        return await _close_rest(run, Kind.DEADLINE, TOO_LONG.format(run.limit), stopping)
+    read = await measure(client, shot.url, key=key.value, strategy=shot.strategy)
+    last = claim.attempt >= attempts
+    await _close(run, shot, claim, _worded(read, last), last=last, key=key)
+    if read.stop and read.kind is not None:
+        left = await _alarm(run, read.kind, read.reason)
+        return StageEnd(End.STOPPED, f"стоп: {read.reason}", read.kind, read.reason, left)
+    if read.kind is Kind.FORM and await _form_stopped(run):
+        return await _close_rest(run, Kind.FORM, BAD_FORM, stopping)
+    return shot if read.retry and not last else None
 
 
 async def _form_stopped(run: _Run) -> bool:

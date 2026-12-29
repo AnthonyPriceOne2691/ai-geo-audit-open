@@ -41,7 +41,8 @@ from ai_geo_audit.crawl.page_fetch import Outcome, PageFetch, fetch_page, page_c
 from ai_geo_audit.crawl.robots_read import RobotsRecord, read_robots
 from ai_geo_audit.facts.decode import decode
 from ai_geo_audit.facts.parse_pass import COPY_MAX
-from ai_geo_audit.worker import stages, stop
+from ai_geo_audit.worker import stop
+from ai_geo_audit.worker.timing import ANSWER_MARGIN_SECONDS
 
 Reserve = Callable[[str, int, int], Awaitable[Claim | None]]
 Save = Callable[[int, dict[str, object]], Awaitable[bool]]
@@ -175,7 +176,7 @@ class _Walk:
         while await self.wait():
             claim = await _reserve(self.reserve, item.path, seconds, PAGE_ATTEMPTS)
             if claim is None:
-                return False
+                break
             if claim.state is ClaimState.DONE:
                 return True
             if claim.state is not ClaimState.TAKEN:
@@ -184,10 +185,10 @@ class _Walk:
                 fetched = await self.request(item, claim)
             except PageClaimLostError:
                 # _request_guard уже закрыл прерванную попытку под hold_answer.
-                return False
+                break
             status = await _close(self.work, item, claim, fetched)
             if status is None:
-                return False
+                break
             if status is StepStatus.DONE:
                 return True
         return False
@@ -242,7 +243,7 @@ async def _settled_paths(work: Work) -> set[str] | None:
         AuditStep.status == StepStatus.RUNNING,
     )
     paths = select(AuditPage.path).where(AuditPage.audit_id == work.audit)
-    seconds = math.ceil(config.crawl.page_seconds) + stages.ANSWER_MARGIN_SECONDS
+    seconds = math.ceil(config.crawl.page_seconds) + ANSWER_MARGIN_SECONDS
     while not stop.stop_requested():
         async with AsyncSession(work.engine) as session, session.begin():
             if not (await hold(session, work.audit, work.job)).holds:
@@ -286,7 +287,7 @@ async def run_crawl(work: Work, reserve: Reserve, save: Save) -> str | None:
             if item is None:
                 return frontier.end
             if not await walk.visit(item):
-                return None
+                break
     return None
 
 

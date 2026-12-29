@@ -1,4 +1,4 @@
-"""Статическая проверка длины исходников и обработки Exception в backend/src.
+"""Статическая проверка длины, обработки Exception, импортов и возвратов в backend/src.
 
 Считаются физические строки, включая пустые и комментарии. Обработчики разбираются
 через AST, пометки silent-ok — через токены комментариев. Исходники не исполняются.
@@ -12,6 +12,7 @@ import io
 import re
 import tokenize
 from collections.abc import Iterator, Mapping
+from importlib.util import resolve_name
 from pathlib import Path
 from typing import NamedTuple
 
@@ -143,6 +144,62 @@ def test_source_rules() -> None:
     """Ни один исходник не получает дополнительного допуска на рост."""
     problems = differences(scan(SOURCE), BASELINE)
     assert not problems, "\n".join(problems)
+
+
+def _module_tree(module: str) -> ast.Module:
+    path = SOURCE.joinpath(*module.split(".")).with_suffix(".py")
+    with tokenize.open(path) as stream:
+        return ast.parse(stream.read(), filename=str(path))
+
+
+def _imports(module: str) -> set[str]:
+    """Абсолютные имена импортов, включая относительные и переименованные."""
+    package = module.rpartition(".")[0]
+    names: set[str] = set()
+    for node in ast.walk(_module_tree(module)):
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            source = resolve_name("." * node.level + (node.module or ""), package)
+            names.add(source)
+            names.update(f"{source}.{alias.name}" for alias in node.names)
+    return names
+
+
+def test_worker_import_direction() -> None:
+    """Исполнитель вызывает обход. Общий модуль сроков независим от обоих этапов."""
+    stages = "ai_geo_audit.worker.stages"
+    crawl = "ai_geo_audit.worker.crawl"
+    timing = "ai_geo_audit.worker.timing"
+    speed = "ai_geo_audit.speed.stage"
+    for module in (crawl, speed):
+        imports = _imports(module)
+        assert stages not in imports, module
+        assert timing in imports, module
+    assert timing in _imports(stages)
+    assert not _imports(timing).intersection({stages, crawl, speed})
+
+
+def _return_lines(function: ast.AsyncFunctionDef) -> list[int]:
+    """Считаем возвраты самой функции, включая обработчики, без вложенных областей."""
+    pending: list[ast.AST] = list(function.body)
+    lines = []
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.Return):
+            lines.append(node.lineno)
+        elif not isinstance(node, SCOPES):
+            pending.extend(ast.iter_child_nodes(node))
+    return sorted(lines)
+
+
+def test_crawl_return_limit() -> None:
+    tree = _module_tree("ai_geo_audit.worker.crawl")
+    [walk] = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "_Walk"]
+    for body, name in ((tree.body, "run_crawl"), (walk.body, "download")):
+        [function] = [n for n in body if isinstance(n, ast.AsyncFunctionDef) and n.name == name]
+        lines = _return_lines(function)
+        assert len(lines) <= 6, f"{name} — возвраты в строках {lines}"
 
 
 def test_empty_tree_is_refused(tmp_path: Path) -> None:

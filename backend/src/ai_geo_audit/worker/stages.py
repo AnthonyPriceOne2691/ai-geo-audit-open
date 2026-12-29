@@ -46,6 +46,7 @@ from ai_geo_audit.facts.supplier import audit_facts
 from ai_geo_audit.reports.stage import run_file
 from ai_geo_audit.reports.state import FILE_STAGE
 from ai_geo_audit.worker import crawl, stop
+from ai_geo_audit.worker.timing import ANSWER_MARGIN_SECONDS as ANSWER_MARGIN_SECONDS
 
 log = logging.getLogger("ai_geo_audit.worker")
 
@@ -53,9 +54,6 @@ NO_STAGES: Final = "этапов аудита ещё нет"
 NOT_LISTED: Final = "этап {}: нет в списке этапов"
 SOFT_LATE: Final = "этап {}: мягкий срок вышел"
 STAGE_FAILED: Final = "этап {}: сбой {}"
-#: Запас на запись ответа сверх срока запроса, с: вдвое больше предела ожидания замка действия
-#: (Ч3.5а) — ответ у самого срока не проигрывает закрытию попытки новой задачей.
-ANSWER_MARGIN_SECONDS: Final = 10
 
 
 class Ended(enum.Enum):
